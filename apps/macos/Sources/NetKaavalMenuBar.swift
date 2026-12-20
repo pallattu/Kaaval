@@ -190,9 +190,18 @@ final class DaemonController: ObservableObject {
     }
 
     private func dashboardBaseURL() -> URL {
+        Self.readDashboardBaseURL(from: configURL)
+    }
+
+    static func readDashboardBaseURL(from configURL: URL? = nil) -> URL {
+        let resolvedURL: URL = configURL ?? {
+            let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
+            return base.appendingPathComponent("NetKaaval", isDirectory: true).appendingPathComponent("netkaaval.conf")
+        }()
         var host = "127.0.0.1:8080"
         var useTLS = false
-        if let raw = try? String(contentsOf: configURL, encoding: .utf8) {
+        if let raw = try? String(contentsOf: resolvedURL, encoding: .utf8) {
             for line in raw.split(whereSeparator: \.isNewline) {
                 let trimmed = line.trimmingCharacters(in: .whitespaces)
                 if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
@@ -208,7 +217,7 @@ final class DaemonController: ObservableObject {
             }
         }
         let scheme = useTLS ? "https" : "http"
-        return URL(string: "\(scheme)://\(host)") ?? URL(string: "http://127.0.0.1:8080")!
+        return URL(string: "\(scheme)://\(host)/") ?? URL(string: "http://127.0.0.1:8080/")!
     }
 
     private final class LocalSelfSignedDelegate: NSObject, URLSessionDelegate {
@@ -392,9 +401,16 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
     private var allowedHost: String?
     private var allowedPort: Int?
 
+    private static func effectivePort(for url: URL) -> Int {
+        if let port = url.port {
+            return port
+        }
+        return url.scheme?.lowercased() == "https" ? 443 : 80
+    }
+
     func show(url: URL) {
         allowedHost = url.host?.lowercased()
-        allowedPort = url.port
+        allowedPort = Self.effectivePort(for: url)
 
         if let existing = window, let wv = webView {
             wv.load(URLRequest(url: url))
@@ -436,13 +452,61 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
             decisionHandler(.cancel)
             return
         }
+        if target.scheme?.lowercased() == "about" {
+            decisionHandler(.allow)
+            return
+        }
         let targetHost = target.host?.lowercased()
-        let targetPort = target.port
+        let targetPort = Self.effectivePort(for: target)
         if targetHost == allowedHost && targetPort == allowedPort {
             decisionHandler(.allow)
             return
         }
         decisionHandler(.cancel)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        didFailProvisionalNavigation navigation: WKNavigation!,
+        withError error: Error
+    ) {
+        showLoadError(in: webView, error: error)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        showLoadError(in: webView, error: error)
+    }
+
+    private func showLoadError(in webView: WKWebView, error: Error) {
+        let nsErr = error as NSError
+        if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
+            return
+        }
+        let msg = error.localizedDescription
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+        let urlStr = (webView.url?.absoluteString ?? allowedHost ?? "NetKaaval")
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+        let html = """
+        <!doctype html>
+        <html>
+        <head><meta charset="utf-8"><style>
+        body { font-family: -apple-system, sans-serif; padding: 3rem; background: #0f172a; color: #e2e8f0; }
+        h1 { font-size: 1.4rem; }
+        code { background: #1e293b; padding: 0.2rem 0.4rem; border-radius: 4px; }
+        p { color: #cbd5e1; line-height: 1.5; }
+        </style></head>
+        <body>
+          <h1>Could not load NetKaaval Dashboard</h1>
+          <p>Target: <code>\(urlStr)</code></p>
+          <p>Error: \(msg)</p>
+          <p>Make sure the NetKaaval background service is running, or click <strong>Open in Browser</strong> from the NetKaaval menu-bar shield icon.</p>
+        </body>
+        </html>
+        """
+        webView.loadHTMLString(html, baseURL: nil)
     }
 
     // Trust self-signed local cert only for the configured NetKaaval host.
@@ -462,8 +526,28 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
     }
 }
 
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            Task { @MainActor in
+                DashboardWindowController.shared.show(url: DaemonController.readDashboardBaseURL())
+            }
+        }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            Task { @MainActor in
+                DashboardWindowController.shared.show(url: DaemonController.readDashboardBaseURL())
+            }
+        }
+        return true
+    }
+}
+
 @main
 struct NetKaavalMenuBarApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var wifi = WifiMonitor()
     @StateObject private var daemon = DaemonController()
 
