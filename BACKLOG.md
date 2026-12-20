@@ -7,7 +7,7 @@ Use the IDs in pull requests. Check an item only after its acceptance test passe
 - [x] **NK-001** Create a ten-crate Cargo workspace, an offline CLI and a policy default test. Run all workspace tests locally.
 - [x] **NK-002** Add the Apache 2.0 license, contribution guide, agent instructions, product requirements, architecture, security plan and test plan.
 - [x] **NK-003** Define CI jobs for formatting, Clippy, tests and CLI smoke checks on Linux and macOS.
-- [ ] **NK-004** Verify both CI runners on GitHub. Record platform failures and resolve them before tagging a release.
+- [x] **NK-004** Verify formatting, Clippy, all five tests and CLI startup on [Ubuntu and macOS in GitHub Actions](https://github.com/pallattu/netkaaval/actions/runs/50572169464).
 - [ ] **NK-005** Review the proposed Tokio, Hickory DNS, Axum, Askama and SQLite bindings. Record license compatibility, target support, build footprint and feature choices as each dependency is introduced.
 
 ## v0.1 — Local DNS filtering
