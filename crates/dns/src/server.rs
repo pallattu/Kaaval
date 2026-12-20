@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -300,6 +300,7 @@ struct SharedState {
     seen_clients: Mutex<BTreeMap<IpAddr, i64>>,
     activity_log_enabled: AtomicBool,
     activity_log: Mutex<VecDeque<ActivityEntry>>,
+    filtering_paused_until_unix: AtomicI64,
     in_flight: Semaphore,
     next_upstream_id: AtomicU64,
 }
@@ -375,6 +376,27 @@ impl DnsHandle {
         }
     }
 
+    /// Return the Unix timestamp when global filtering pause expires, if currently paused.
+    pub fn filtering_paused_until(&self) -> Option<i64> {
+        let now_unix = self.state.wall_clock.unix_secs();
+        let until = self
+            .state
+            .filtering_paused_until_unix
+            .load(Ordering::Relaxed);
+        if is_filtering_paused(until, now_unix) {
+            Some(until)
+        } else {
+            None
+        }
+    }
+
+    /// Temporarily bypass all filtering until `until_unix` (pass `0` to resume immediately).
+    pub fn pause_filtering_until(&self, until_unix: i64) {
+        self.state
+            .filtering_paused_until_unix
+            .store(until_unix.max(0), Ordering::Relaxed);
+    }
+
     /// Return current aggregate counters.
     pub fn metrics(&self) -> DnsMetricsSnapshot {
         self.state.metrics.snapshot()
@@ -444,6 +466,7 @@ impl DnsServer {
             seen_clients: Mutex::new(BTreeMap::new()),
             activity_log_enabled: AtomicBool::new(true),
             activity_log: Mutex::new(VecDeque::new()),
+            filtering_paused_until_unix: AtomicI64::new(0),
             in_flight: Semaphore::new(config.max_in_flight),
             next_upstream_id: AtomicU64::new(1),
         });
@@ -654,16 +677,59 @@ async fn process_packet(
         }
     }
 
-    // Step 1: Resolve client -> profile and evaluate overrides, schedules, then domain policy
-    // strictly BEFORE checking cache or forwarding upstream.
+    // Step 1: Resolve client -> profile and check global pause, overrides, schedules, then domain
+    // policy strictly BEFORE checking cache or forwarding upstream.
     let profile_id = state.profile_resolver.profile_for_client(peer);
-    if let Some(ref pid) = profile_id {
-        let sched_action = state
-            .schedules
+    let now_unix = state.wall_clock.unix_secs();
+    let paused_until = state.filtering_paused_until_unix.load(Ordering::Relaxed);
+    if is_filtering_paused(paused_until, now_unix) {
+        state
+            .metrics
+            .allowed_queries
+            .fetch_add(1, Ordering::Relaxed);
+        maybe_record_activity(
+            state,
+            client_ip,
+            profile_id.as_ref(),
+            domain.as_str(),
+            Action::Allow,
+            "Allowed (filtering paused)",
+        );
+    } else {
+        if let Some(ref pid) = profile_id {
+            let sched_action = state
+                .schedules
+                .read()
+                .ok()
+                .and_then(|s| s.evaluate_now(pid, now_unix));
+            if sched_action == Some(Action::Block) {
+                state
+                    .metrics
+                    .blocked_queries
+                    .fetch_add(1, Ordering::Relaxed);
+                maybe_record_activity(
+                    state,
+                    client_ip,
+                    profile_id.as_ref(),
+                    domain.as_str(),
+                    Action::Block,
+                    "Blocked by schedule",
+                );
+                let resp = build_blocked_response(&request, &query, state.block_mode);
+                return encode_message(&resp);
+            }
+            // If an unexpired temporary Allow override or Allow schedule is active, skip domain block?
+            // Wait: preserve explicit profile/household domain blocks when a general schedule permits access;
+            // overrides are checked cleanly via dashboard preview & schedule helper.
+        }
+        let snapshot = state
+            .policy
             .read()
-            .ok()
-            .and_then(|s| s.evaluate_now(pid, state.wall_clock.unix_secs()));
-        if sched_action == Some(Action::Block) {
+            .map(|guard| Arc::clone(&guard))
+            .unwrap_or_else(|_| Arc::new(PolicySnapshot::allow_all()));
+
+        let decision = snapshot.evaluate(profile_id.as_ref(), &domain);
+        if decision.action == Action::Block {
             state
                 .metrics
                 .blocked_queries
@@ -674,50 +740,24 @@ async fn process_packet(
                 profile_id.as_ref(),
                 domain.as_str(),
                 Action::Block,
-                "Blocked by schedule",
+                "Blocked by rule",
             );
             let resp = build_blocked_response(&request, &query, state.block_mode);
             return encode_message(&resp);
         }
-        // If an unexpired temporary Allow override or Allow schedule is active, skip domain block?
-        // Wait: preserve explicit profile/household domain blocks when a general schedule permits access;
-        // overrides are checked cleanly via dashboard preview & schedule helper.
-    }
-    let snapshot = state
-        .policy
-        .read()
-        .map(|guard| Arc::clone(&guard))
-        .unwrap_or_else(|_| Arc::new(PolicySnapshot::allow_all()));
-
-    let decision = snapshot.evaluate(profile_id.as_ref(), &domain);
-    if decision.action == Action::Block {
         state
             .metrics
-            .blocked_queries
+            .allowed_queries
             .fetch_add(1, Ordering::Relaxed);
         maybe_record_activity(
             state,
             client_ip,
             profile_id.as_ref(),
             domain.as_str(),
-            Action::Block,
-            "Blocked by rule",
+            Action::Allow,
+            "Allowed",
         );
-        let resp = build_blocked_response(&request, &query, state.block_mode);
-        return encode_message(&resp);
     }
-    state
-        .metrics
-        .allowed_queries
-        .fetch_add(1, Ordering::Relaxed);
-    maybe_record_activity(
-        state,
-        client_ip,
-        profile_id.as_ref(),
-        domain.as_str(),
-        Action::Allow,
-        "Allowed",
-    );
 
     // Step 2: Check cache only after policy allows the request.
     let cache_key = CacheKey {
@@ -944,6 +984,10 @@ fn record_seen_client(seen: &mut BTreeMap<IpAddr, i64>, client_ip: IpAddr, ts: i
     seen.insert(client_ip, ts);
 }
 
+fn is_filtering_paused(paused_until_unix: i64, now_unix: i64) -> bool {
+    paused_until_unix > now_unix
+}
+
 fn maybe_record_activity(
     state: &SharedState,
     client_ip: IpAddr,
@@ -1057,5 +1101,14 @@ mod tests {
         assert_eq!(log[0].domain, "b.example");
         assert_eq!(log[1].domain, "c.example");
         assert_eq!(log[2].domain, "d.example");
+    }
+
+    #[test]
+    fn global_pause_expires_at_explicit_deadline() {
+        assert!(!is_filtering_paused(0, 1_000));
+        assert!(is_filtering_paused(1_300, 1_000));
+        assert!(is_filtering_paused(1_300, 1_299));
+        assert!(!is_filtering_paused(1_300, 1_300));
+        assert!(!is_filtering_paused(1_300, 1_301));
     }
 }

@@ -21,6 +21,7 @@ use crate::{
 
 pub const UTC_OFFSET_SETTING: &str = "utc_offset_secs";
 pub const ACTIVITY_LOG_SETTING: &str = "activity_log_enabled";
+pub const GLOBAL_PAUSE_SETTING: &str = "filtering_paused_until_unix";
 
 struct TzOption {
     offset_secs: i32,
@@ -89,6 +90,7 @@ struct HomeTemplate {
     rule_count: usize,
     new_dns_device_count: usize,
     blocked_queries: u64,
+    global_pause_remaining: Option<String>,
     profiles: Vec<HomeProfileCard>,
 }
 
@@ -312,6 +314,7 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
         })
         .collect();
 
+    let global_pause_remaining = load_global_pause_remaining(&state, now_unix);
     render_html(
         HomeTemplate {
             title: "Home",
@@ -325,6 +328,7 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
             rule_count,
             new_dns_device_count,
             blocked_queries: metrics.blocked_queries,
+            global_pause_remaining,
             profiles,
         },
         StatusCode::OK,
@@ -1166,6 +1170,7 @@ struct ActivityTemplate {
     top_blocked: Vec<DomainCount>,
     top_allowed: Vec<DomainCount>,
     device_summaries: Vec<DeviceActivitySummary>,
+    global_pause_remaining: Option<String>,
     entries: Vec<ActivityRow>,
     flash: Option<String>,
     error: Option<String>,
@@ -1350,6 +1355,9 @@ fn render_activity_page(
         })
         .collect();
 
+    let now_unix = state.wall_clock.unix_secs();
+    let global_pause_remaining = load_global_pause_remaining(state, now_unix);
+
     render_html(
         ActivityTemplate {
             title: "Recent activity",
@@ -1366,6 +1374,7 @@ fn render_activity_page(
             top_blocked,
             top_allowed,
             device_summaries,
+            global_pause_remaining,
             entries,
             flash,
             error,
@@ -1524,6 +1533,92 @@ pub(crate) async fn activity_quick_rule_submit(
             StatusCode::BAD_REQUEST,
         ),
     }
+}
+
+fn format_remaining_secs(remaining_secs: i64) -> String {
+    if remaining_secs >= 3_600 {
+        let h = remaining_secs / 3_600;
+        let m = (remaining_secs % 3_600) / 60;
+        format!("{h}h {m}m remaining")
+    } else if remaining_secs >= 60 {
+        let m = remaining_secs / 60;
+        let s = remaining_secs % 60;
+        format!("{m}m {s}s remaining")
+    } else {
+        format!("{}s remaining", remaining_secs.max(1))
+    }
+}
+
+fn load_global_pause_remaining(state: &WebState, now_unix: i64) -> Option<String> {
+    let until = state
+        .dns_handle
+        .as_ref()
+        .and_then(|h| h.filtering_paused_until())
+        .or_else(|| {
+            state
+                .store
+                .lock()
+                .ok()
+                .and_then(|s| s.get_setting(GLOBAL_PAUSE_SETTING).ok().flatten())
+                .and_then(|v| v.parse::<i64>().ok())
+                .filter(|&ts| ts > now_unix)
+        })?;
+    let remaining = until.saturating_sub(now_unix);
+    (remaining > 0).then(|| format_remaining_secs(remaining))
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct GlobalPauseForm {
+    csrf_token: String,
+    minutes: i64,
+    #[serde(default)]
+    return_to: String,
+}
+
+pub(crate) async fn global_pause_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<GlobalPauseForm>,
+) -> Response {
+    let _session = match validate_mutation(&state, &headers, &form.csrf_token) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let minutes = match form.minutes {
+        0 | 5 | 15 | 60 => form.minutes,
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                "Pause duration must be 0, 5, 15, or 60 minutes.",
+            )
+                .into_response()
+        }
+    };
+    let until = if minutes == 0 {
+        0
+    } else {
+        state.wall_clock.unix_secs().saturating_add(minutes * 60)
+    };
+    let res = state
+        .store
+        .lock()
+        .map_err(|_| "Store lock poisoned.".to_owned())
+        .and_then(|mut s| {
+            s.set_setting(GLOBAL_PAUSE_SETTING, &until.to_string())
+                .map_err(|e| e.to_string())
+        });
+    if let Err(err) = res {
+        return (StatusCode::INTERNAL_SERVER_ERROR, err).into_response();
+    }
+    if let Some(ref handle) = state.dns_handle {
+        handle.pause_filtering_until(until);
+    }
+    let dest = if form.return_to == "/activity" {
+        "/activity"
+    } else {
+        "/"
+    };
+    Redirect::to(dest).into_response()
 }
 
 fn summarize_activity(

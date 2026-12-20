@@ -10,11 +10,25 @@
 </div>
 {% endif %}
 
+{% if let Some(pause_text) = global_pause_remaining %}
+<div class="notice notice-warn" role="status">
+  <strong>Filtering is paused</strong> ({{ pause_text }}). All DNS lookups are temporarily allowed.
+  <form class="inline-form" method="post" action="/filtering/pause">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="minutes" value="0">
+    <input type="hidden" name="return_to" value="/">
+    <button class="btn btn-primary btn-sm" type="submit">Resume filtering now</button>
+  </form>
+</div>
+{% endif %}
+
 <section class="panel">
   <h2>Network overview</h2>
   <p>
     Status:
-    {% if healthy %}
+    {% if global_pause_remaining.is_some() %}
+    <span class="badge badge-warn">[||] Paused</span>
+    {% else if healthy %}
     <span class="badge badge-allow">[+] Running</span>
     {% else %}
     <span class="badge badge-warn">[!] Needs attention</span>
@@ -29,6 +43,29 @@
     <a class="btn btn-secondary" href="/rules">Block or allow a website</a>
     <a class="btn btn-secondary" href="/profiles">Manage family profiles</a>
   </div>
+  {% if global_pause_remaining.is_none() %}
+  <div class="btn-row spacer-top">
+    <span class="hint">Pause filtering:</span>
+    <form class="inline-form" method="post" action="/filtering/pause">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="minutes" value="5">
+      <input type="hidden" name="return_to" value="/">
+      <button class="btn btn-secondary btn-sm" type="submit">5 min</button>
+    </form>
+    <form class="inline-form" method="post" action="/filtering/pause">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="minutes" value="15">
+      <input type="hidden" name="return_to" value="/">
+      <button class="btn btn-secondary btn-sm" type="submit">15 min</button>
+    </form>
+    <form class="inline-form" method="post" action="/filtering/pause">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="minutes" value="60">
+      <input type="hidden" name="return_to" value="/">
+      <button class="btn btn-secondary btn-sm" type="submit">1 hour</button>
+    </form>
+  </div>
+  {% endif %}
 </section>
 
 <div class="stats-grid" aria-label="Home summary">

@@ -219,6 +219,13 @@ impl WebState {
                 .map(|v| v != "false")
                 .unwrap_or(true);
             handle.set_activity_log_enabled(activity_enabled);
+            let pause_until = store
+                .get_setting(routes_v2::GLOBAL_PAUSE_SETTING)
+                .ok()
+                .flatten()
+                .and_then(|v| v.parse::<i64>().ok())
+                .unwrap_or(0);
+            handle.pause_filtering_until(pause_until);
         }
         if let Some(ref resolver) = self.profile_resolver {
             if let Ok(reg) = store.load_device_registry() {
@@ -289,6 +296,7 @@ pub fn build_router(state: Arc<WebState>) -> Router {
             "/activity/rule",
             post(routes_v2::activity_quick_rule_submit),
         )
+        .route("/filtering/pause", post(routes_v2::global_pause_submit))
         .route(
             "/devices/{id}/delete",
             post(routes_v2::delete_device_submit),
@@ -1723,5 +1731,46 @@ mod tests {
         )
         .await;
         assert!(rules_after_quick.contains("ads.example"));
+
+        // NK-703: Global temporary pause (15m) shows banner on Home, resumes immediately on 0.
+        let gp_body = format!("csrf_token={csrf}&minutes=15&return_to=/");
+        let gp_resp = raw_http(
+            addr,
+            &format!(
+                "POST /filtering/pause HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{gp_body}",
+                gp_body.len()
+            ),
+        )
+        .await;
+        assert!(gp_resp.starts_with("HTTP/1.1 303"));
+
+        let home_paused = raw_http(
+            addr,
+            &format!(
+                "GET / HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(home_paused.contains("Filtering is paused"));
+
+        let gr_body = format!("csrf_token={csrf}&minutes=0&return_to=/");
+        let gr_resp = raw_http(
+            addr,
+            &format!(
+                "POST /filtering/pause HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{gr_body}",
+                gr_body.len()
+            ),
+        )
+        .await;
+        assert!(gr_resp.starts_with("HTTP/1.1 303"));
+
+        let home_resumed = raw_http(
+            addr,
+            &format!(
+                "GET / HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(!home_resumed.contains("Filtering is paused"));
     }
 }

@@ -10,6 +10,18 @@
 <div class="notice notice-error" role="alert">{{ msg }}</div>
 {% endif %}
 
+{% if let Some(pause_text) = global_pause_remaining %}
+<div class="notice notice-warn" role="status">
+  <strong>Filtering is paused</strong> ({{ pause_text }}). Lookups are temporarily allowed until it resumes.
+  <form class="inline-form" method="post" action="/filtering/pause">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="minutes" value="0">
+    <input type="hidden" name="return_to" value="/activity">
+    <button class="btn btn-primary btn-sm" type="submit">Resume filtering now</button>
+  </form>
+</div>
+{% endif %}
+
 <section class="panel">
   <h2>Activity log</h2>
   <p>
