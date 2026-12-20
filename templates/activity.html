@@ -12,6 +12,10 @@
   </ol>
 </nav>
 <h1 id="main-content" tabindex="-1">Recent activity</h1>
+<nav class="subnav" aria-label="Activity view">
+  <a href="/activity?view=list&amp;device={{ selected_device }}&amp;decision={{ selected_decision }}&amp;q={{ search_query }}"{% if view_mode != "grouped" %} aria-current="page"{% endif %}>All lookups</a>
+  <a href="/activity?view=grouped&amp;device={{ selected_device }}&amp;decision={{ selected_decision }}&amp;q={{ search_query }}"{% if view_mode == "grouped" %} aria-current="page"{% endif %}>Grouped by domain</a>
+</nav>
 <p class="lead">Requested domain names from the last 24 hours, kept in memory only. Shows domains (like <code>youtube.com</code>), not full URLs, search terms, or screen time. Nothing is written to disk or backups.</p>
 
 {% if let Some(msg) = flash %}
@@ -54,10 +58,16 @@
       <button class="btn btn-primary" type="submit">Resume activity log</button>
       {% endif %}
     </form>
-    <form method="post" action="/activity/clear">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <button class="btn btn-danger" type="submit">Clear log now</button>
-    </form>
+    <details class="confirm-inline">
+      <summary class="btn btn-danger">Clear log now</summary>
+      <div class="confirm-box">
+        <span>Delete all in-memory activity entries?</span>
+        <form class="inline-form" method="post" action="/activity/clear">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button class="btn btn-danger btn-sm" type="submit">Confirm clear</button>
+        </form>
+      </div>
+    </details>
   </div>
 </section>
 
@@ -136,6 +146,59 @@
 {% endif %}
 
 <section class="panel">
+  {% if view_mode == "grouped" %}
+  <div tabindex="0" role="region" aria-labelledby="grouped-caption" class="table-wrapper">
+    <table>
+      <caption id="grouped-caption">Unique domains ({{ grouped_entries.len() }})</caption>
+      <thead>
+        <tr>
+          <th scope="col">Domain</th>
+          <th scope="col">Hits</th>
+          <th scope="col">Last seen</th>
+          <th scope="col">Latest decision</th>
+          <th scope="col">Quick action</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% if grouped_entries.is_empty() %}
+        <tr>
+          <td colspan="5">No matching domains recorded yet.</td>
+        </tr>
+        {% else %}
+        {% for row in grouped_entries %}
+        <tr>
+          <td><code>{{ row.domain }}</code></td>
+          <td>{{ row.hit_count }}{% if row.blocked_count > 0 %} <span class="meta-muted">({{ row.blocked_count }} blocked)</span>{% endif %}</td>
+          <td>{{ row.last_time_label }} <span class="meta-muted">({{ row.last_age_label }})</span></td>
+          <td>
+            {% if row.is_allow %}
+            <span class="badge badge-allow">[+] {{ row.reason }}</span>
+            {% else %}
+            <span class="badge badge-block">[x] {{ row.reason }}</span>
+            {% endif %}
+          </td>
+          <td>
+            <form method="post" action="/activity/rule">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="domain" value="{{ row.domain }}">
+              <input type="hidden" name="profile_id" value="{{ row.profile_id }}">
+              <input type="hidden" name="include_subdomains" value="true">
+              {% if row.is_allow %}
+              <input type="hidden" name="action" value="block">
+              <button class="btn btn-danger btn-sm" type="submit">Block site</button>
+              {% else %}
+              <input type="hidden" name="action" value="allow">
+              <button class="btn btn-secondary btn-sm" type="submit">Allow site</button>
+              {% endif %}
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+        {% endif %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
   <div tabindex="0" role="region" aria-labelledby="activity-caption" class="table-wrapper">
     <table>
       <caption id="activity-caption">Recent DNS lookups ({{ entries.len() }})</caption>
@@ -163,7 +226,7 @@
         {% else %}
         {% for row in entries %}
         <tr>
-          <td>{{ row.time_label }}</td>
+          <td>{{ row.time_label }}<br><span class="meta-muted">{{ row.age_label }}</span></td>
           <td><a href="/activity?device={{ row.client_ip }}">{{ row.device_label }}</a></td>
           <td><code>{{ row.domain }}</code></td>
           <td>{{ row.profile_label }}</td>
@@ -196,6 +259,7 @@
       </tbody>
     </table>
   </div>
+  {% endif %}
   <p class="hint spacer-top">Note: Phones, TVs, and laptops send many background DNS requests even while idle. Devices using Private Relay, encrypted DNS (DoH/DoT), VPNs, or cellular data bypass NetKaaval.</p>
 </section>
 {% endblock %}

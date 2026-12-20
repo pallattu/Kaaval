@@ -1283,11 +1283,13 @@ fn render_device_detail(
         profile_id.clone()
     };
 
+    let now_unix = state.wall_clock.unix_secs();
     let recent: Vec<ActivityRow> = raw_entries
         .into_iter()
         .take(40)
         .map(|e| ActivityRow {
             time_label: format_unix_hhmmss(e.timestamp_unix, utc_offset_secs),
+            age_label: format_relative_age(e.timestamp_unix, now_unix),
             client_ip: e.client_ip.to_string(),
             device_label: dev.display_name.clone(),
             domain: e.domain,
@@ -1656,11 +1658,23 @@ struct ActivityDeviceOption {
 
 struct ActivityRow {
     time_label: String,
+    age_label: String,
     client_ip: String,
     device_label: String,
     domain: String,
     profile_id: String,
     profile_label: String,
+    is_allow: bool,
+    reason: String,
+}
+
+struct GroupedActivityRow {
+    domain: String,
+    hit_count: usize,
+    blocked_count: usize,
+    last_time_label: String,
+    last_age_label: String,
+    profile_id: String,
     is_allow: bool,
     reason: String,
 }
@@ -1696,7 +1710,9 @@ struct ActivityTemplate {
     top_allowed: Vec<DomainCount>,
     device_summaries: Vec<DeviceActivitySummary>,
     global_pause_remaining: Option<String>,
+    view_mode: String,
     entries: Vec<ActivityRow>,
+    grouped_entries: Vec<GroupedActivityRow>,
     flash: Option<String>,
     error: Option<String>,
 }
@@ -1709,6 +1725,8 @@ pub(crate) struct ActivityQuery {
     decision: String,
     #[serde(default)]
     q: String,
+    #[serde(default)]
+    view: String,
     #[serde(default)]
     flash: String,
 }
@@ -1738,6 +1756,19 @@ fn load_activity_enabled(state: &WebState) -> bool {
         .and_then(|s| s.get_setting(ACTIVITY_LOG_SETTING).ok().flatten())
         .map(|v| v != "false")
         .unwrap_or(true)
+}
+
+fn format_relative_age(ts_unix: i64, now_unix: i64) -> String {
+    let diff = now_unix.saturating_sub(ts_unix).max(0);
+    if diff < 10 {
+        "just now".to_owned()
+    } else if diff < 60 {
+        format!("{diff}s ago")
+    } else if diff < 3_600 {
+        format!("{}m ago", diff / 60)
+    } else {
+        format!("{}h ago", diff / 3_600)
+    }
 }
 
 fn format_unix_hhmmss(unix_secs: i64, utc_offset_secs: i32) -> String {
@@ -1849,7 +1880,13 @@ fn render_activity_page(
     let has_filters =
         !selected_device.is_empty() || selected_decision != "all" || !search_query.is_empty();
 
-    let entries: Vec<ActivityRow> = raw_entries
+    let view_mode = if query.view.trim() == "grouped" {
+        "grouped".to_owned()
+    } else {
+        "list".to_owned()
+    };
+    let now_unix = state.wall_clock.unix_secs();
+    let filtered: Vec<netkaaval_dns::ActivityEntry> = raw_entries
         .into_iter()
         .filter(|e| match selected_ip {
             Some(ip) => e.client_ip == ip,
@@ -1863,6 +1900,12 @@ fn render_activity_page(
         .filter(|e| {
             search_query.is_empty() || e.domain.to_ascii_lowercase().contains(&search_query)
         })
+        .collect();
+
+    let grouped_entries = group_activity_by_domain(&filtered, now_unix, utc_offset_secs);
+
+    let entries: Vec<ActivityRow> = filtered
+        .into_iter()
         .map(|e| {
             let device_label = device_names
                 .get(&e.client_ip)
@@ -1880,6 +1923,7 @@ fn render_activity_page(
             };
             ActivityRow {
                 time_label: format_unix_hhmmss(e.timestamp_unix, utc_offset_secs),
+                age_label: format_relative_age(e.timestamp_unix, now_unix),
                 client_ip: e.client_ip.to_string(),
                 device_label,
                 domain: e.domain,
@@ -1891,7 +1935,6 @@ fn render_activity_page(
         })
         .collect();
 
-    let now_unix = state.wall_clock.unix_secs();
     let global_pause_remaining = load_global_pause_remaining(state, now_unix);
 
     render_html(
@@ -1912,7 +1955,9 @@ fn render_activity_page(
             top_allowed,
             device_summaries,
             global_pause_remaining,
+            view_mode,
             entries,
+            grouped_entries,
             flash,
             error,
         },
@@ -2518,6 +2563,62 @@ pub(crate) async fn global_pause_submit(
     Redirect::to(dest).into_response()
 }
 
+fn group_activity_by_domain(
+    entries: &[netkaaval_dns::ActivityEntry],
+    now_unix: i64,
+    utc_offset_secs: i32,
+) -> Vec<GroupedActivityRow> {
+    let mut map: std::collections::BTreeMap<String, (usize, usize, i64, String, bool, String)> =
+        std::collections::BTreeMap::new();
+    for e in entries {
+        let slot = map.entry(e.domain.clone()).or_insert_with(|| {
+            (
+                0,
+                0,
+                e.timestamp_unix,
+                e.profile_id
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .unwrap_or_default(),
+                e.action == Action::Allow,
+                e.reason.clone(),
+            )
+        });
+        slot.0 += 1;
+        if e.action == Action::Block {
+            slot.1 += 1;
+        }
+        if e.timestamp_unix >= slot.2 {
+            slot.2 = e.timestamp_unix;
+            slot.4 = e.action == Action::Allow;
+            slot.5 = e.reason.clone();
+        }
+    }
+    let mut rows: Vec<GroupedActivityRow> = map
+        .into_iter()
+        .map(
+            |(domain, (hit_count, blocked_count, last_ts, profile_id, is_allow, reason))| {
+                GroupedActivityRow {
+                    domain,
+                    hit_count,
+                    blocked_count,
+                    last_time_label: format_unix_hhmmss(last_ts, utc_offset_secs),
+                    last_age_label: format_relative_age(last_ts, now_unix),
+                    profile_id,
+                    is_allow,
+                    reason,
+                }
+            },
+        )
+        .collect();
+    rows.sort_by(|a, b| {
+        b.hit_count
+            .cmp(&a.hit_count)
+            .then_with(|| a.domain.cmp(&b.domain))
+    });
+    rows
+}
+
 fn summarize_activity(
     entries: &[netkaaval_dns::ActivityEntry],
     device_names: &std::collections::BTreeMap<IpAddr, String>,
@@ -2662,5 +2763,37 @@ mod activity_tests {
         assert_eq!(rows[0].ssid, "HomeWiFi");
         assert!(!rows[1].active);
         assert_eq!(rows[1].ssid, "GuestNet");
+    }
+
+    #[test]
+    fn formats_relative_age_and_groups_by_domain() {
+        assert_eq!(format_relative_age(1_000, 1_005), "just now");
+        assert_eq!(format_relative_age(1_000, 1_042), "42s ago");
+        assert_eq!(format_relative_age(1_000, 1_185), "3m ago");
+        assert_eq!(format_relative_age(1_000, 8_200), "2h ago");
+
+        let ip = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10));
+        let mk = |ts, domain: &str, action| netkaaval_dns::ActivityEntry {
+            timestamp_unix: ts,
+            client_ip: ip,
+            profile_id: None,
+            domain: domain.to_owned(),
+            action,
+            reason: "test".to_owned(),
+        };
+        let grouped = group_activity_by_domain(
+            &[
+                mk(1_000, "chatgpt.com", Action::Allow),
+                mk(1_030, "chatgpt.com", Action::Block),
+                mk(1_010, "example.com", Action::Allow),
+            ],
+            1_060,
+            0,
+        );
+        assert_eq!(grouped[0].domain, "chatgpt.com");
+        assert_eq!(grouped[0].hit_count, 2);
+        assert_eq!(grouped[0].blocked_count, 1);
+        assert!(!grouped[0].is_allow);
+        assert_eq!(grouped[0].last_age_label, "30s ago");
     }
 }
