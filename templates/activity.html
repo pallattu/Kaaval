@@ -1,23 +1,20 @@
 {% extends "base.html" %}
 {% block content %}
+{% if !selected_device_label.is_empty() %}
 <nav class="breadcrumb" aria-label="Breadcrumb">
   <ol>
-    <li><a href="/">Home</a></li>
-    {% if selected_device_label.is_empty() %}
-    <li aria-current="page">Activity</li>
-    {% else %}
     <li><a href="/activity">Activity</a></li>
     <li aria-current="page">{{ selected_device_label }}</li>
-    {% endif %}
   </ol>
 </nav>
-<h1 id="main-content" tabindex="-1">Recent activity</h1>
+{% endif %}
+<h1 id="main-content" tabindex="-1">Activity</h1>
 <nav class="subnav" aria-label="Activity view">
-  <a href="/activity?view=list&amp;device={{ selected_device }}&amp;decision={{ selected_decision }}&amp;q={{ search_query }}"{% if view_mode != "grouped" %} aria-current="page"{% endif %}>All lookups</a>
-  <a href="/activity?view=grouped&amp;device={{ selected_device }}&amp;decision={{ selected_decision }}&amp;q={{ search_query }}"{% if view_mode == "grouped" %} aria-current="page"{% endif %}>Grouped by domain</a>
-  <a href="/alerts">Security alerts</a>
+  <a href="/activity?view=list&amp;device={{ selected_device }}&amp;decision={{ selected_decision }}&amp;q={{ search_query }}"{% if view_mode != "grouped" %} aria-current="page"{% endif %}>Lookups</a>
+  <a href="/activity?view=grouped&amp;device={{ selected_device }}&amp;decision={{ selected_decision }}&amp;q={{ search_query }}"{% if view_mode == "grouped" %} aria-current="page"{% endif %}>By domain</a>
+  <a href="/alerts">Alerts</a>
 </nav>
-<p class="lead">Requested domain names from the last 24 hours, stored in a separate local SQLite file (<code>activity.db</code>). Shows domains (like <code>youtube.com</code>), not full URLs, search terms, or screen time. Never included in policy backups.</p>
+<p class="lead">Recent domain lookups (last 24 hours, stored in separate <code>activity.db</code>, excluded from policy backups).</p>
 
 {% if let Some(msg) = flash %}
 <div class="notice notice-ok" role="status">{{ msg }}</div>

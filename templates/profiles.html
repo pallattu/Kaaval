@@ -1,13 +1,12 @@
 {% extends "base.html" %}
 {% block content %}
-<nav class="breadcrumb" aria-label="Breadcrumb">
-  <ol>
-    <li><a href="/">Home</a></li>
-    <li aria-current="page">Profiles</li>
-  </ol>
+<h1 id="main-content" tabindex="-1">Profiles</h1>
+<nav class="subnav" aria-label="Devices sections">
+  <a href="/devices">All devices</a>
+  <a href="/profiles" aria-current="page">Profiles</a>
+  <a href="/schedules">Schedules</a>
 </nav>
-<h1 id="main-content" tabindex="-1">Family profiles</h1>
-<p>Group devices under separate rules, toggle entertainment platforms, or pause internet lookups temporarily.</p>
+<p class="lead">Group devices under shared rules, app blocks, or temporary pauses.</p>
 
 {% if let Some(msg) = flash %}
 <div class="notice notice-ok" role="status">{{ msg }}</div>

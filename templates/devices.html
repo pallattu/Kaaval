@@ -1,13 +1,12 @@
 {% extends "base.html" %}
 {% block content %}
-<nav class="breadcrumb" aria-label="Breadcrumb">
-  <ol>
-    <li><a href="/">Home</a></li>
-    <li aria-current="page">Devices</li>
-  </ol>
+<h1 id="main-content" tabindex="-1">Devices</h1>
+<nav class="subnav" aria-label="Devices sections">
+  <a href="/devices" aria-current="page">All devices</a>
+  <a href="/profiles">Profiles</a>
+  <a href="/schedules">Schedules</a>
 </nav>
-<h1 id="main-content" tabindex="-1">Devices on your network</h1>
-<p class="lead">Scan your Wi-Fi to find connected devices automatically, give them friendly names, and assign each one to a profile.</p>
+<p class="lead">Find connected devices, name them, and assign each one to a profile.</p>
 
 {% if let Some(msg) = flash %}
 <div class="notice notice-ok" role="status">{{ msg }}</div>

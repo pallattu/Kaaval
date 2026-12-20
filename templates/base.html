@@ -8,40 +8,90 @@
 </head>
 <body>
   <a href="#main-content" class="skip-link visually-hidden">Skip to main content</a>
-  <header class="site-header">
-    <div class="header-inner">
-      <a class="brand" href="/">
-        <svg class="brand-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M12 2.5L4.5 5.8v5.9c0 5.1 3.2 8.9 7.5 10.3 4.3-1.4 7.5-5.2 7.5-10.3V5.8L12 2.5z"/>
-        </svg>
-        <span>NetKaaval</span>
-      </a>
-      {% if authenticated %}
-      <nav aria-label="Primary">
-        <ul>
-          <li><a href="/"{% if active_nav == "home" %} aria-current="page"{% endif %}>Home</a></li>
-          <li><a href="/activity"{% if active_nav == "activity" %} aria-current="page"{% endif %}>Activity</a></li>
-          <li><a href="/devices"{% if active_nav == "devices" %} aria-current="page"{% endif %}>Devices</a></li>
-          <li><a href="/profiles"{% if active_nav == "profiles" %} aria-current="page"{% endif %}>Profiles</a></li>
-          <li><a href="/rules"{% if active_nav == "rules" %} aria-current="page"{% endif %}>Rules</a></li>
-          <li><a href="/schedules"{% if active_nav == "schedules" %} aria-current="page"{% endif %}>Schedules</a></li>
-          <li><a href="/status"{% if active_nav == "status" || active_nav == "guide" %} aria-current="page"{% endif %}>Status</a></li>
+  <div class="{% if authenticated %}app-shell{% else %}auth-shell{% endif %}">
+    {% if authenticated %}
+    <aside class="sidebar">
+      <div class="sidebar-top">
+        <a class="brand" href="/">
+          <svg class="brand-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 2.5L4.5 5.8v5.9c0 5.1 3.2 8.9 7.5 10.3 4.3-1.4 7.5-5.2 7.5-10.3V5.8L12 2.5z"/>
+          </svg>
+          <span>NetKaaval</span>
+        </a>
+      </div>
+      <nav aria-label="Primary" class="sidebar-nav">
+        <ul class="nav-list">
           <li>
-            <form class="inline-form" method="post" action="/logout">
+            <a href="/"{% if active_nav == "home" %} aria-current="page"{% endif %}>
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5L12 3l9 7.5"/><path d="M5.5 9.5V20h13V9.5"/></svg>
+              <span>Home</span>
+            </a>
+          </li>
+          <li>
+            <a href="/activity"{% if active_nav == "activity" || active_nav == "alerts" %} aria-current="page"{% endif %}>
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 20 9 4 6 12 2 12"/></svg>
+              <span>Activity</span>
+            </a>
+          </li>
+          <li>
+            <a href="/devices"{% if active_nav == "devices" || active_nav == "profiles" || active_nav == "schedules" %} aria-current="page"{% endif %}>
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="14" height="10" rx="2"/><path d="M7 18h6"/><rect x="17" y="8" width="4" height="10" rx="1"/></svg>
+              <span>Devices</span>
+            </a>
+          </li>
+          <li>
+            <a href="/rules"{% if active_nav == "rules" || active_nav == "lists" %} aria-current="page"{% endif %}>
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2.5L4.5 5.8v5.9c0 5.1 3.2 8.9 7.5 10.3 4.3-1.4 7.5-5.2 7.5-10.3V5.8L12 2.5z"/><polyline points="9 12 11 14 15.5 9.5"/></svg>
+              <span>Protection</span>
+            </a>
+          </li>
+        </ul>
+        <div class="sidebar-divider" aria-hidden="true"></div>
+        <ul class="nav-list nav-utility">
+          <li>
+            <a href="/guide"{% if active_nav == "guide" || active_nav == "wizard" || active_nav == "verify" %} aria-current="page"{% endif %}>
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 0 1 4.9.7c0 1.8-2.4 2.2-2.4 3.8"/><circle cx="12" cy="17" r="0.6" fill="currentColor"/></svg>
+              <span>Setup</span>
+            </a>
+          </li>
+          <li>
+            <a href="/status"{% if active_nav == "status" %} aria-current="page"{% endif %}>
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"/></svg>
+              <span>Settings</span>
+            </a>
+          </li>
+          <li>
+            <form class="sidebar-logout-form" method="post" action="/logout">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-              <button class="nav-button" type="submit">Sign out</button>
+              <button class="nav-button" type="submit">
+                <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+                <span>Sign out</span>
+              </button>
             </form>
           </li>
         </ul>
       </nav>
-      {% endif %}
+    </aside>
+    {% else %}
+    <header class="site-header">
+      <div class="header-inner">
+        <a class="brand" href="/">
+          <svg class="brand-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 2.5L4.5 5.8v5.9c0 5.1 3.2 8.9 7.5 10.3 4.3-1.4 7.5-5.2 7.5-10.3V5.8L12 2.5z"/>
+          </svg>
+          <span>NetKaaval</span>
+        </a>
+      </div>
+    </header>
+    {% endif %}
+    <div class="app-main">
+      <main class="container">
+        {% block content %}{% endblock %}
+      </main>
+      <footer class="site-footer">
+        Local-first DNS filtering. No cloud account required.
+      </footer>
     </div>
-  </header>
-  <main class="container">
-    {% block content %}{% endblock %}
-  </main>
-  <footer class="site-footer">
-    Local-first DNS filtering. No cloud account required.
-  </footer>
+  </div>
 </body>
 </html>

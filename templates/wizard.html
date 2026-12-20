@@ -1,13 +1,12 @@
 {% extends "base.html" %}
 {% block content %}
-<nav class="breadcrumb" aria-label="Breadcrumb">
-  <ol>
-    <li><a href="/">Home</a></li>
-    <li aria-current="page">Setup wizard</li>
-  </ol>
+<h1 id="main-content" tabindex="-1">Setup wizard</h1>
+<nav class="subnav" aria-label="Setup sections">
+  <a href="/guide">Device guide</a>
+  <a href="/wizard" aria-current="page">Setup wizard</a>
+  <a href="/verify">Verify device</a>
 </nav>
-<h1 id="main-content" tabindex="-1">Household setup wizard</h1>
-<p class="lead">Step {{ step }} of 4. Progress saves automatically; you can leave and resume anytime.</p>
+<p class="lead">Step {{ step }} of 4. Progress saves automatically.</p>
 
 <nav class="subnav" aria-label="Wizard steps">
   <a href="/wizard?step=1&amp;mode={{ mode }}"{% if step == 1 %} aria-current="page"{% endif %}>1. Choose mode</a>

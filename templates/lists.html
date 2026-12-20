@@ -1,18 +1,11 @@
 {% extends "base.html" %}
 {% block content %}
-<nav class="breadcrumb" aria-label="Breadcrumb">
-  <ol>
-    <li><a href="/">Home</a></li>
-    <li><a href="/rules">Rules</a></li>
-    <li aria-current="page">Blocklists</li>
-  </ol>
-</nav>
-<nav class="subnav" aria-label="Rules sections">
-  <a href="/rules">Rules &amp; local hostnames</a>
+<h1 id="main-content" tabindex="-1">Blocklists</h1>
+<nav class="subnav" aria-label="Protection sections">
+  <a href="/rules">Rules &amp; hostnames</a>
   <a href="/lists" aria-current="page">Blocklists</a>
 </nav>
-<h1 id="main-content" tabindex="-1">Blocklists</h1>
-<p class="lead">Import hosts-file or plain domain lists for adult content, malware, or ads. Bad lines fail safely without replacing your last working version. Explicit allow rules always override lists.</p>
+<p class="lead">Import and manage bulk domain lists for malware, ads, or adult content. Allow rules always override lists.</p>
 
 {% if let Some(msg) = flash %}
 <div class="notice notice-ok" role="status">{{ msg }}</div>

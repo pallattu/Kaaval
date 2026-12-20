@@ -1,19 +1,12 @@
 {% extends "base.html" %}
 {% block content %}
-<nav class="breadcrumb" aria-label="Breadcrumb">
-  <ol>
-    <li><a href="/">Home</a></li>
-    <li><a href="/activity">Activity</a></li>
-    <li aria-current="page">Security alerts</li>
-  </ol>
-</nav>
 <h1 id="main-content" tabindex="-1">Security alerts</h1>
 <nav class="subnav" aria-label="Activity sections">
-  <a href="/activity">All lookups</a>
-  <a href="/activity?view=grouped">Grouped by domain</a>
-  <a href="/alerts" aria-current="page">Security alerts{% if unacked_count > 0 %} ({{ unacked_count }}){% endif %}</a>
+  <a href="/activity">Lookups</a>
+  <a href="/activity?view=grouped">By domain</a>
+  <a href="/alerts" aria-current="page">Alerts{% if unacked_count > 0 %} ({{ unacked_count }}){% endif %}</a>
 </nav>
-<p class="lead">Household threat blocks grouped by device, domain, and category within a 10-minute window. Kept in memory only, never included in backups or peer sync. An upstream DNS failure is never labeled as malware.</p>
+<p class="lead">Grouped threat blocks from the last 10 minutes. Upstream failures are never labeled as malware.</p>
 
 {% if let Some(msg) = flash %}
 <div class="notice notice-ok" role="status">{{ msg }}</div>

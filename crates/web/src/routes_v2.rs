@@ -1992,7 +1992,7 @@ pub(crate) async fn wizard_page(
         WizardTemplate {
             title: "Setup wizard",
             authenticated: true,
-            active_nav: "home",
+            active_nav: "guide",
             csrf_token: session.csrf_token,
             step,
             mode,
@@ -2125,7 +2125,7 @@ pub(crate) async fn verify_page(
         VerifyTemplate {
             title: "Verify filtering",
             authenticated: true,
-            active_nav: "devices",
+            active_nav: "guide",
             csrf_token: session.csrf_token,
             selected_ip,
             known_devices,

@@ -1,16 +1,13 @@
 {% extends "base.html" %}
 {% block content %}
-<nav class="breadcrumb" aria-label="Breadcrumb">
-  <ol>
-    <li><a href="/">Home</a></li>
-    <li aria-current="page">Status</li>
-  </ol>
+<h1 id="main-content" tabindex="-1">Settings</h1>
+<nav class="subnav" aria-label="Settings sections">
+  <a href="#protective-dns">Health &amp; DNS</a>
+  <a href="#privacy-heading">Privacy &amp; backups</a>
+  <a href="#passkeys">Sign-in &amp; sync</a>
+  <a href="#recovery-uninstall">Recovery</a>
 </nav>
-<nav class="subnav" aria-label="System sections">
-  <a href="/status" aria-current="page">Status &amp; backups</a>
-  <a href="/guide">Setup guide</a>
-</nav>
-<h1 id="main-content" tabindex="-1">Resolver status</h1>
+<p class="lead">System health, upstream DNS, backups, passkeys, and safe recovery options.</p>
 
 {% if let Some(msg) = flash %}
 <div class="notice notice-ok" role="status">{{ msg }}</div>

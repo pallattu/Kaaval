@@ -1,13 +1,12 @@
 {% extends "base.html" %}
 {% block content %}
-<nav class="breadcrumb" aria-label="Breadcrumb">
-  <ol>
-    <li><a href="/">Home</a></li>
-    <li aria-current="page">Schedules</li>
-  </ol>
-</nav>
 <h1 id="main-content" tabindex="-1">Schedules</h1>
-<p class="lead">Automatically block or allow internet lookups during bedtime, homework, or weekends.</p>
+<nav class="subnav" aria-label="Devices sections">
+  <a href="/devices">All devices</a>
+  <a href="/profiles">Profiles</a>
+  <a href="/schedules" aria-current="page">Schedules</a>
+</nav>
+<p class="lead">Pause or allow lookups automatically for bedtime, homework, or weekends.</p>
 
 {% if let Some(msg) = flash %}
 <div class="notice notice-ok" role="status">{{ msg }}</div>

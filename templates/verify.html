@@ -1,13 +1,12 @@
 {% extends "base.html" %}
 {% block content %}
-<nav class="breadcrumb" aria-label="Breadcrumb">
-  <ol>
-    <li><a href="/">Home</a></li>
-    <li aria-current="page">Verify filtering</li>
-  </ol>
+<h1 id="main-content" tabindex="-1">Verify device</h1>
+<nav class="subnav" aria-label="Setup sections">
+  <a href="/guide">Device guide</a>
+  <a href="/wizard">Setup wizard</a>
+  <a href="/verify" aria-current="page">Verify device</a>
 </nav>
-<h1 id="main-content" tabindex="-1">Verify filtering on a device</h1>
-<p class="lead">A running service alone does not prove a phone or laptop is protected. Select a device below to confirm NetKaaval is actually receiving its DNS lookups.</p>
+<p class="lead">Confirm a phone, laptop, or TV is actually sending its DNS lookups through NetKaaval.</p>
 
 <section class="panel">
   <h2>Check a client</h2>

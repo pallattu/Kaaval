@@ -2220,7 +2220,8 @@ mod tests {
         )
         .await;
         assert!(guide.starts_with("HTTP/1.1 200"));
-        assert!(guide.contains("Guided home setup"));
+        assert!(guide.contains("Device guide"));
+        assert!(guide.contains("Setup wizard"));
 
         // Activity log is enabled by default and protected by CSRF.
         let activity_default = raw_http(
