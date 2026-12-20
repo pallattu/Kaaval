@@ -1,44 +1,169 @@
 # NetKaaval backlog
 
-Use the IDs in pull requests. Check an item only after its acceptance test passes. Items are in suggested implementation order within each milestone. Release gates are in [ROADMAP.md](ROADMAP.md).
+NetKaaval protects a household through its network. A Mac or Linux computer can host the resolver. Phones, tablets, computers, consoles, smart TVs, cameras and other connected devices can use it without installing an app on each device.
 
-## Foundation
+| Capability | What a household administrator can do | Start here |
+| --- | --- | --- |
+| [Network security](#network-security) | Block known malicious destinations for the whole household. | NK-801 through NK-805 |
+| [Parental controls](#parental-controls) | Choose content, schedules and time budgets by family profile. | NK-821 and NK-206 |
+| [Device management](#device-management) | Identify clients, review new arrivals and limit smart-device access. | NK-201, NK-202 and NK-841 |
+| [Threat detection and response](#threat-detection-and-response) | Investigate alerts, contain a device and safely restore access. | NK-861 and NK-862 |
+| [Shared platform](#shared-platform) | Run, synchronize, recover and distribute NetKaaval. | NK-112 and NK-301 |
 
-- [x] **NK-001** Create a ten-crate Cargo workspace, an offline CLI and a policy default test. Run all workspace tests locally.
-- [x] **NK-002** Add the Apache 2.0 license, contribution guide, agent instructions, product requirements, architecture, security plan and test plan.
-- [x] **NK-003** Define CI jobs for formatting, Clippy, tests and CLI smoke checks on Linux and macOS.
-- [x] **NK-004** Verify formatting, Clippy, all five tests and CLI startup on [Ubuntu and macOS in GitHub Actions](https://github.com/pallattu/netkaaval/actions/runs/50572169464).
-- [x] **NK-005** Review the proposed Tokio, Hickory DNS, Axum, Askama and SQLite bindings. Record license compatibility, target support, build footprint and feature choices as each dependency is introduced ([ADR 0002](specs/adr/0002-runtime-dependencies.md)).
+## First acceptance test
 
-## v0.1 — Local DNS filtering
+Use a fake upstream and an explicit clock. Put `threat.example` on the security list and block `game.example` only for a child profile. Repeat each lookup from each client.
 
-- [x] **NK-101** Build a loopback-only DNS forwarding prototype with a configurable high port. Use a local fake upstream to test UDP, TCP fallback, A and AAAA, timeouts and invalid packets. No administrator privileges needed.
-- [x] **NK-102** Add explicit upstream selection, loop detection, bounded retries and predictable failure responses. A failed upstream must never silently disable filtering.
+| DNS question | Before pause | During a 15-minute family pause | After expiry |
+| --- | --- | --- | --- |
+| Child requests `game.example` | Block | Allow | Block |
+| Adult or unassigned device requests `game.example` | Allow | Allow | Allow |
+| Any client requests `threat.example` | Block | Block | Block |
+| Any client requests `school.example` | Allow | Allow | Allow |
+
+Repeat with a family allow rule for `threat.example`. The security decision must still win.
+
+**Current behavior.** The global pause in NK-703 can skip imported malicious-domain checks. NK-801 and NK-821 track the change. A completed checkbox records the original scope of that item. The new requirements below remain open until verified.
+
+## How to read this backlog
+
+- **P0** establishes baseline household protection. **P1** adds investigation and enforcement. **P2** covers advanced features that need further validation. These priorities describe order, not promised release dates.
+- **DNS** covers new lookups sent to NetKaaval. **Gateway** requires traffic to pass through a supported Linux gateway. **Router** requires compatible equipment. A connected device may use a different path. DNS alone cannot scan files, stop every active connection or certify a device as malware-free.
+- Use the task ID in pull requests. Check an item only after its acceptance test passes. Use synthetic data, local test resolvers and isolated gateway labs. Never use live malware or change a contributor's network during automated tests.
+- The [roadmap](ROADMAP.md) defines release gates. Existing IDs retain their milestones across sections. NK-1xx covers DNS, NK-2xx family features, NK-3xx redundancy, NK-4xx gateways, NK-5xx release readiness, NK-6xx investigations and NK-7xx dashboard improvements. NK-8xx adds household protection work.
+
+## Network security
+
+Apply protection to every covered client, including adults, guests, unknown clients and smart devices. Family profiles can add restrictions. Only a separate, authenticated security decision may relax a threat block.
+
+### Household threat prevention
+
+- [ ] **NK-801** **P0 · Separate security decisions from family rules.** Keep the category, source and revision of each threat match. Evaluate security before family allow rules, pauses, local rewrites and cached answers. Test a domain that appears on both a family allowlist and a threat list. The security block must win.
+- [ ] **NK-802** **P0 · Malware protection.** Block DNS lookups for known malware distribution domains. Test A and AAAA queries, an existing cache entry, a benign sibling domain and a clean control. A locally blocked lookup must never reach the upstream.
+- [ ] **NK-803** **P0 · Phishing protection.** Give known credential-theft and scam domains a distinct block reason. Verify normalized names and label boundaries. Explain that a single malicious page on a shared domain cannot be reliably filtered by DNS.
+- [ ] **NK-804** **P0 · Botnet protection.** Block known command-and-control and callback domains. Use an isolated smart-TV fixture to verify that repeated requests stay blocked and feed one grouped incident in NK-862. A lookup alone does not establish infection.
+- [ ] **NK-805** **P0 · Automatic threat intelligence updates.** Extend NK-205 and NK-708 with opt-in licensed sources, scheduled refresh, authenticated downloads, integrity checks and atomic activation. Display source, version, last success and staleness. Reject malformed or unexpectedly empty updates, keep the last good list through restart and test rollback.
+- [ ] **NK-806** **P0 · Protective DNS setup.** Offer a clearly labeled malware-filtering upstream alongside custom and local-list options. Show which provider receives queries and how fallback works. Report missing coverage if no source is active. Test provider failure without silently switching to an unfiltered resolver.
+- [ ] **NK-807** **P0 · False positives and exceptions.** Require an authenticated administrator, exact domain, scope, reason and expiry for a security exception. Preview its impact, allow immediate revocation and test automatic re-blocking. Explain when an upstream provider still blocks the domain.
+- [ ] **NK-808** **P1 · Keep peers consistent.** Extend NK-303 and NK-304 with threat-list revisions and exception expiry. With the controller offline, each resolver must retain protection, show stale data and converge after reconnecting. Keep raw client activity local.
+
+### DNS policy and security coverage
+
 - [x] **NK-103** Validate and normalize domain names. Cover case, trailing dots, international names, malformed input and label boundaries. A suffix match must exclude unrelated lookalikes.
 - [x] **NK-104** Implement exact allow and block rules, wildcard subdomains and allowlist-only profiles. Test conflicting and unmatched rules against the documented precedence.
 - [x] **NK-105** Apply rules before forwarding or returning cached results. Respect TTLs, isolate decisions between profiles and verify that a blocked name never reaches the upstream.
+- [ ] **NK-205** Add optional adult-content, malicious-domain and educational lists. Check source licenses, freshness, exceptions, failed imports and rollback to a known-good version.
+- [x] **NK-704** Per-profile bypass protection toggle for well-known encrypted DNS / relay canary domains (`use-application-dns.net`, `mask.icloud.com`, `mask-h2.icloud.com`) with clear side-effect guidance.
+- [x] **NK-707** Optional encrypted upstream DNS (DNS-over-TLS using existing `rustls` dependency) with explicit hostname verification, failover, and no silent plaintext downgrade.
+- [x] **NK-708** Dashboard `/lists` UI wired to `crates/policy/src/lists.rs` for managing adult-content, ad/tracker, malware, and educational domain lists (paste/upload import, exceptions, freshness, and rollback to last known good).
+- [ ] **NK-407** Evaluate alternative resolvers, encrypted DNS, VPNs, independent Wi-Fi paths and cellular access. Show coverage gaps without inspecting private TLS content.
+
+### Gateway boundaries
+
+- [ ] **NK-809** **P1 · Inbound firewall policy.** On a supported gateway, deny unsolicited inbound traffic by default and preserve established replies, required network services and local administrator recovery. Verify IPv4 and IPv6 in an isolated lab. Preview changes and roll back if health checks fail. Depends on NK-402.
+- [ ] **NK-810** **P2 · Network segmentation.** Separate trusted, guest and IoT networks on compatible routers or gateways. Document VLAN or SSID prerequisites. Verify guest-to-private and IoT-to-admin isolation, an explicit local service exception and safe rollback. Report unsupported topologies instead of claiming isolation.
+
+- [ ] **NK-401** Specify a routed Linux deployment with upstream and downstream connectivity, DHCP ownership, AP mode and administration access. Test the topology in an isolated lab before home deployment.
+- [ ] **NK-402** Introduce a least-privilege nftables adapter. Preview and validate atomic IPv4 and IPv6 rule changes, preserve unrelated rules and automatically revert a failed health check.
+
+## Parental controls
+
+Manage what a family profile can access and when. The administrator must be able to distinguish relaxing a family restriction from stopping internet access.
+
+### Independent controls and schedules
+
+- [ ] **NK-821** **P0 · Replace ambiguous pause controls.** Update the web dashboard, CLI and macOS menu bar. Label the action “Pause family restrictions”, show scope and expiry, and keep security checks active. Preserve the separate activity-log control. Migrate existing pause state safely and run the [first acceptance test](#first-acceptance-test) after a restart.
+- [ ] **NK-822** **P0 · Explain policy decisions.** Preview a device, domain and time. Show whether security, a family rule, a schedule or a temporary exception decided the result. Verify that the preview and live DNS agree during a pause and that a one-click family allow cannot override a threat block.
+- [ ] **NK-823** **P1 · Distinguish internet cutoff from DNS filtering.** Offer “Pause internet” only when the gateway can enforce it. Otherwise show “Block new lookups” and explain cached answers and active streams. Confirm expiry, manual resume and no effect on other profiles. Depends on NK-207 and NK-403.
+
+- [x] **NK-203** Apply household and profile policies. Show the winning rule in a preview. Confirm two clients can receive opposite decisions for the same lookup.
+- [ ] **NK-206** Support local time zones, daily, weekday and weekend access windows, including overnight ranges. Test daylight-saving transitions, restarts and clock changes.
+- [ ] **NK-207** Add pause, resume and time-limited exceptions with an expiry display. In DNS mode, explain the effect on future lookups and existing streams before applying.
+- [x] **NK-208** Build a phone-friendly profile editor and quick controls. Test keyboard navigation, non-color status indicators, error recovery and long device names. *(Verified live at 390x844 with icon+text badges and keyboard focus rings.)*
+- [x] **NK-703** Temporary global filtering pause (5 min, 15 min, 1 hour, or resume now) with an expiry countdown banner on Home and `/activity`, tested with an explicit clock.
+
+### Content and service rules
+
+- [x] **NK-204** Add service groups for video, social and gaming platforms including YouTube, TikTok and Roblox. Test both browsers and apps. Document shared-domain side effects and unsupported individual video filtering. *(Domain matching, UI toggles, and side-effect notes verified; real browser/app field trials still recommended.)*
+- [x] **NK-701** One-click Block / Allow actions directly on each row of `/activity` (targeting either Everyone at home or the device's profile) with instant live policy reload and flash confirmation.
+- [x] **NK-705** Per-profile Safe Search enforcement via DNS rewriting (Google, Bing, YouTube, DuckDuckGo) without TLS interception, with clear unit tests and UI toggles.
+- [ ] **NK-605** Explore extensible policy providers and optional managed-device controls where DNS alone cannot express the requested rule. Document consent, permissions and limits.
+
+### Time budgets and internet access
+
+- [x] **NK-209** Define network activity versus screen time, idle thresholds and overlapping devices. Never infer actual screen time from DNS requests. Reserve enforced usage quotas for the gateway ([activity-vs-screen-time.md](docs/activity-vs-screen-time.md)).
+- [ ] **NK-403** Add per-device and profile internet pause, resume and scheduled cutoff. Test active streams, new connections and local administration. Provide emergency recovery.
+- [ ] **NK-405** Enforce daily internet-time budgets across devices with reset times and temporary extensions. Document limitations of per-app estimates and encrypted traffic.
+- [ ] **NK-602** Assess optional router integrations for Wi-Fi radio schedules and device controls. Document supported models, vendor APIs and fallback behavior.
+
+## Device management
+
+Show which clients use NetKaaval, how they are identified and which controls actually cover them.
+
+### Discovery and enrollment
+
+- [ ] **NK-841** **P1 · Unknown device detection.** Extend NK-201 and NK-202 with a first-seen alert and choices to recognize, assign or leave a device unassigned. Apply household security while waiting. Deduplicate reconnects and never silently transfer a trusted identity after an address change.
+- [ ] **NK-842** **P0 · Coverage per device.** Distinguish discovered, DNS observed, gateway managed and unknown. Show last seen, profile and identity confidence. Test a phone, laptop, console, smart TV and camera using synthetic clients, including a shared router proxy. Label uncertain attribution clearly.
+- [ ] **NK-843** **P1 · IoT protection.** Let an administrator review required destinations for a smart device before applying a narrow allowlist. Verify normal operation and firmware updates, denied unrelated traffic and one-click rollback. Explain which limits require a gateway and which require segmentation in NK-810.
+
+- [ ] **NK-201** Discover devices through available lease and neighbor information. Support manual naming and IP reservations. Flag uncertain mappings, private MAC addresses, shared DNS proxies and changing IPv6 addresses.
+- [ ] **NK-202** Register devices, notify admins of new ones and assign multiple devices to a family profile. Define an explicit unknown-device policy and test reassignment. *(Passive IP-only DNS new-device inbox added on Home and Devices pages; full unknown-device UI enforcement still pending.)*
+- [x] **NK-712** Web UI polish batch 2: dedicated device detail page (`/devices/{id}`) with inline profile reassignment, device top domains, recent lookups, and grouped **By Profile** view on `/devices`.
+- [x] **NK-706** Local DNS rewrites (custom household hostnames such as `netkaaval.home` or `nas.home` mapped to IPv4/IPv6 addresses) managed in the dashboard and served before upstream forwarding.
+
+### Traffic and bandwidth
+
+- [ ] **NK-404** Measure upload, download and activity by device and profile. Test counter resets, roaming and double-counting. Make data retention configurable.
+- [ ] **NK-406** Add configurable bandwidth limits with fairness tests. Measure throughput, latency and CPU impact on representative hardware.
+
+## Threat detection and response
+
+Help an administrator understand what happened and choose a reversible response. Distinguish a DNS request that was blocked from a confirmed incident on a device.
+
+### Alerts and investigation
+
+- [ ] **NK-861** **P0 · Security alerts.** Show a local alert with the device or unknown client, category, source, time, action taken and recommended next step. Separate family blocks from security events. An upstream lookup failure alone must never be labeled as malware.
+- [ ] **NK-862** **P0 · Repeated attempts.** Group events by device, threat and time window. Simulate 27 blocked callbacks in 10 minutes and verify one alert with the correct count and first and last timestamps. Test cooldown, acknowledgement and a new incident after the window.
+- [ ] **NK-863** **P0 · Private event history.** Follow [ADR 0003](specs/adr/0003-activity-log-default.md) for raw DNS data. Keep alert details local, limit retention and let administrators clear them. When activity logging is paused, verify blocking still works without recording identifiable lookup history. Exclude raw data from backups and peer synchronization.
+- [ ] **NK-864** **P1 · Intrusion detection.** On supported gateways, correlate local firewall events with configurable alert thresholds. Test simulated denied inbound attempts and ordinary traffic. Show the evidence and confidence without recording packet contents. Start with alerts only.
+- [ ] **NK-865** **P2 · Anomaly detection.** Learn a local baseline for each device using aggregate activity. Simulate a sustained unusual traffic increase and a legitimate firmware update. Provide a learning period, sensitivity, explanations and feedback to suppress false positives. Never isolate a device solely on an anomaly score.
+
+### Containment and recovery
+
+- [ ] **NK-866** **P1 · Device quarantine.** Require administrator confirmation, a known target and a supported enforcement path. Preview affected traffic, preserve recovery access and apply a time limit. Test isolation and release for IPv4 and IPv6. Show same-network limits and never describe DNS-only blocking as quarantine. Depends on NK-402 and NK-842.
+- [ ] **NK-867** **P1 · Incident response.** Link the alert to device details, safe investigation steps, software updates and endpoint scanning where available. Allow the administrator to acknowledge, review, release and close an incident. Verify that release restores the previous policy and a recurring threat can reopen an alert.
+
+### Existing activity views and research
+
+- [x] **NK-110** Show aggregate allowed and blocked counts and resolver health. Keep resolver diagnostics opt-in and raw data out of logs and backups. Test retention, deletion and opt-in diagnostics. *(Updated per [ADR 0003](specs/adr/0003-activity-log-default.md): added bounded in-memory 24h DNS domain activity log on `/activity`, enabled by default with pause/clear controls.)*
+- [x] **NK-702** Activity search by domain substring, per-device query summary counts, and top blocked/allowed domains on `/activity`, keeping zero required JavaScript.
+- [x] **NK-713** Web UI polish batch 3: grouped-by-domain Activity view (`?view=grouped`), human-friendly relative timestamps (`just now`, `2m ago`, `1h ago`), and inline confirmation drawers for destructive actions.
+- [ ] **NK-604** Assess local traffic classification, intrusion alerts and anomaly detection against privacy, accuracy and resource budgets. Keep packet capture disabled by default.
+
+## Shared platform
+
+These tasks support all four capabilities. DNS redundancy keeps lookups available. Gateway failover protects a separate traffic path.
+
+### v0.1 — Local DNS filtering
+
+- [x] **NK-101** Build a loopback-only DNS forwarding prototype with a configurable high port. Use a local fake upstream to test UDP, TCP fallback, A and AAAA, timeouts and invalid packets. No administrator privileges needed.
+- [x] **NK-102** Add explicit upstream selection, loop detection, bounded retries and predictable failure responses. A failed upstream must never silently disable filtering.
 - [x] **NK-106** Persist policy revisions and settings in SQLite. Validate migrations, atomic edits, backup, restore and recovery from a failed write.
 - [x] **NK-107** Add CLI commands for configuration checks, start, stop, status and reload. Reject invalid settings while continuing to serve the previous revision.
 - [x] **NK-108** Build the local Axum and Askama dashboard with embedded HTML and CSS. Add accessible forms for listing, creating, editing and deleting rules. Verify keyboard and phone layouts. *(Verified live on desktop 1280x800 and phone 390x844; fixed `Referrer-Policy: same-origin` for browser form POSTs and badge wrapping.)*
 - [x] **NK-109** Protect setup, sign-in, sessions and changes. Test unauthorized requests, CSRF rejection, session expiry, recovery and explicit opt-in for secured LAN administration. *(Added opt-in `rustls` TLS listener requiring `web_allow_lan = true`, `web_tls_cert`, and `web_tls_key`; setup guide in [lan-https.md](docs/lan-https.md).)*
-- [x] **NK-110** Show aggregate allowed and blocked counts and resolver health. Keep resolver diagnostics opt-in and raw data out of logs and backups. Test retention, deletion and opt-in diagnostics. *(Updated per [ADR 0003](specs/adr/0003-activity-log-default.md): added bounded in-memory 24h DNS domain activity log on `/activity`, enabled by default with pause/clear controls.)*
 - [x] **NK-111** Guide a user through one-device setup, then optional router DHCP configuration for IPv4 and IPv6. Cover Deco router and access point modes, fixed addresses and restoration of the prior DNS settings ([setup-guide.md](docs/setup-guide.md)).
 - [ ] **NK-112** Package a native executable for macOS and Linux, including Apple Silicon and x86-64 targets where supported. Document launchd, systemd, port 53 conflicts, restricted binding, startup and clean removal. *(Docs, service templates, and release workflow added; multi-target CI build pending.)*
 - [x] **NK-113** Run the [single-client acceptance test](tests/README.md). Verify blocked, allowed and restored behavior, cached responses, restart persistence and an unrelated site as a control. *(Automated loopback suite passing in `crates/cli/tests/acceptance.rs`.)*
 
-## v0.2 — Family profiles and schedules
+### Administration and dashboard
 
-- [ ] **NK-201** Discover devices through available lease and neighbor information. Support manual naming and IP reservations. Flag uncertain mappings, private MAC addresses, shared DNS proxies and changing IPv6 addresses.
-- [ ] **NK-202** Register devices, notify admins of new ones and assign multiple devices to a family profile. Define an explicit unknown-device policy and test reassignment. *(Passive IP-only DNS new-device inbox added on Home and Devices pages; full unknown-device UI enforcement still pending.)*
-- [x] **NK-203** Apply household and profile policies. Show the winning rule in a preview. Confirm two clients can receive opposite decisions for the same lookup.
-- [x] **NK-204** Add service groups for video, social and gaming platforms including YouTube, TikTok and Roblox. Test both browsers and apps. Document shared-domain side effects and unsupported individual video filtering. *(Domain matching, UI toggles, and side-effect notes verified; real browser/app field trials still recommended.)*
-- [ ] **NK-205** Add optional adult-content, malicious-domain and educational lists. Check source licenses, freshness, exceptions, failed imports and rollback to a known-good version.
-- [ ] **NK-206** Support local time zones, daily, weekday and weekend access windows, including overnight ranges. Test daylight-saving transitions, restarts and clock changes.
-- [ ] **NK-207** Add pause, resume and time-limited exceptions with an expiry display. In DNS mode, explain the effect on future lookups and existing streams before applying.
-- [x] **NK-208** Build a phone-friendly profile editor and quick controls. Test keyboard navigation, non-color status indicators, error recovery and long device names. *(Verified live at 390x844 with icon+text badges and keyboard focus rings.)*
-- [x] **NK-209** Define network activity versus screen time, idle thresholds and overlapping devices. Never infer actual screen time from DNS requests. Reserve enforced usage quotas for the gateway ([activity-vs-screen-time.md](docs/activity-vs-screen-time.md)).
+- [x] **NK-709** One-click configuration backup download and validated restore inside `/status` so users never need CLI commands to back up or migrate profiles, devices, and rules.
+- [x] **NK-710** macOS menu-bar polish: show live allowed/blocked counts, quick Pause/Resume toggle, Launch-at-Login option, and optional local Wi-Fi SSID handoff to `/devices`.
+- [x] **NK-711** Web UI polish batch 1: accessible breadcrumbs, section sub-navigation tabs (`Rules | Blocklists`, `Status | Setup`), calmer top navigation, and pure-CSS Allowed/Blocked ratio bars on Home, `/activity`, and `/status`.
+- [ ] **NK-601** Evaluate a PWA or native companion after testing the responsive dashboard. Keep remote administration opt-in and avoid a required cloud account. *(Added thin macOS SwiftUI menu-bar wrapper in `apps/macos/` for start/stop, dashboard launch, and CoreWLAN Wi-Fi names.)*
 
-## v0.3 — Redundant DNS and administration
+### v0.3 — Redundant DNS and administration
 
 - [ ] **NK-301** Support standalone, controller and active-active DNS roles. Run on a Mac and a Linux peer with separate fixed addresses. Both must answer without the controller.
 - [ ] **NK-302** Implement authenticated peer pairing with a short-lived code, trusted peer identities, encrypted transport, revocation and key rotation. Reject expired and untrusted peers.
@@ -49,20 +174,14 @@ Use the IDs in pull requests. Check an item only after its acceptance test passe
 - [ ] **NK-307** Document all-nodes-down recovery, restore previous DNS without the dashboard and test the procedure. Warn that an unfiltered fallback can bypass policy.
 - [ ] **NK-308** Exercise multi-node upgrades, partition recovery, writer handover and conflicting edits. Verify that an isolated node cannot overwrite a newer revision on rejoin.
 
-## v0.4 — Linux gateway and high availability
+### v0.4 — Linux gateway and high availability
 
-- [ ] **NK-401** Specify a routed Linux deployment with upstream and downstream connectivity, DHCP ownership, AP mode and administration access. Test the topology in an isolated lab before home deployment.
-- [ ] **NK-402** Introduce a least-privilege nftables adapter. Preview and validate atomic IPv4 and IPv6 rule changes, preserve unrelated rules and automatically revert a failed health check.
-- [ ] **NK-403** Add per-device and profile internet pause, resume and scheduled cutoff. Test active streams, new connections and local administration. Provide emergency recovery.
-- [ ] **NK-404** Measure upload, download and activity by device and profile. Test counter resets, roaming and double-counting. Make data retention configurable.
-- [ ] **NK-405** Enforce daily internet-time budgets across devices with reset times and temporary extensions. Document limitations of per-app estimates and encrypted traffic.
-- [ ] **NK-406** Add configurable bandwidth limits with fairness tests. Measure throughput, latency and CPU impact on representative hardware.
-- [ ] **NK-407** Evaluate alternative resolvers, encrypted DNS, VPNs, independent Wi-Fi paths and cellular access. Show coverage gaps without inspecting private TLS content.
 - [ ] **NK-408** Support primary and standby Linux gateways using a virtual gateway address and VRRP health checks. Validate both network paths, routing, forwarding, DNS and policy readiness.
 - [ ] **NK-409** Test gateway power loss, service failure, split brain, failback and both gateways down. Measure outage time. Decide if synchronized connection state is feasible and document session resets.
 - [ ] **NK-410** Document explicit failure behavior, optional bypass and recovery for each topology. Confirm an administrator can recover offline without leaving a permanent policy bypass.
+- [ ] **NK-603** Evaluate a Linux VM on macOS for gateway use, including bridged interfaces, host sleep and recovery. Evaluate Windows support separately.
 
-## v1.0 — Stable open-source release
+### v1.0 — Stable open-source release
 
 - [ ] **NK-501** Automate dependency audits, license checks, attribution, SBOM generation and reproducible release instructions. Review redistributed lists and external tools separately.
 - [ ] **NK-502** Perform a security review of DNS parsing, authorization, peer trust, local storage and privileged adapters. Add regression tests and establish a verified private reporting channel.
@@ -71,26 +190,10 @@ Use the IDs in pull requests. Check an item only after its acceptance test passe
 - [ ] **NK-505** Complete a guided onboarding and accessibility review with nontechnical users. Include troubleshooting, a compatibility table and offline recovery instructions.
 - [ ] **NK-506** Publish project documentation and release notes. Review the proposed netkaaval.pallattu.dev site, contribution process and compatibility policy before launch.
 
-## Optional investigations
+### Foundation
 
-- [ ] **NK-601** Evaluate a PWA or native companion after testing the responsive dashboard. Keep remote administration opt-in and avoid a required cloud account. *(Added thin macOS SwiftUI menu-bar wrapper in `apps/macos/` for start/stop, dashboard launch, and CoreWLAN Wi-Fi names.)*
-- [ ] **NK-602** Assess optional router integrations for Wi-Fi radio schedules and device controls. Document supported models, vendor APIs and fallback behavior.
-- [ ] **NK-603** Evaluate a Linux VM on macOS for gateway use, including bridged interfaces, host sleep and recovery. Evaluate Windows support separately.
-- [ ] **NK-604** Assess local traffic classification, intrusion alerts and anomaly detection against privacy, accuracy and resource budgets. Keep packet capture disabled by default.
-- [ ] **NK-605** Explore extensible policy providers and optional managed-device controls where DNS alone cannot express the requested rule. Document consent, permissions and limits.
-
-## World-class controls and daily usability
-
-- [x] **NK-701** One-click Block / Allow actions directly on each row of `/activity` (targeting either Everyone at home or the device's profile) with instant live policy reload and flash confirmation.
-- [x] **NK-702** Activity search by domain substring, per-device query summary counts, and top blocked/allowed domains on `/activity`, keeping zero required JavaScript.
-- [x] **NK-703** Temporary global filtering pause (5 min, 15 min, 1 hour, or resume now) with an expiry countdown banner on Home and `/activity`, tested with an explicit clock.
-- [x] **NK-704** Per-profile bypass protection toggle for well-known encrypted DNS / relay canary domains (`use-application-dns.net`, `mask.icloud.com`, `mask-h2.icloud.com`) with clear side-effect guidance.
-- [x] **NK-705** Per-profile Safe Search enforcement via DNS rewriting (Google, Bing, YouTube, DuckDuckGo) without TLS interception, with clear unit tests and UI toggles.
-- [x] **NK-706** Local DNS rewrites (custom household hostnames such as `netkaaval.home` or `nas.home` mapped to IPv4/IPv6 addresses) managed in the dashboard and served before upstream forwarding.
-- [x] **NK-707** Optional encrypted upstream DNS (DNS-over-TLS using existing `rustls` dependency) with explicit hostname verification, failover, and no silent plaintext downgrade.
-- [x] **NK-708** Dashboard `/lists` UI wired to `crates/policy/src/lists.rs` for managing adult-content, ad/tracker, malware, and educational domain lists (paste/upload import, exceptions, freshness, and rollback to last known good).
-- [x] **NK-709** One-click configuration backup download and validated restore inside `/status` so users never need CLI commands to back up or migrate profiles, devices, and rules.
-- [x] **NK-710** macOS menu-bar polish: show live allowed/blocked counts, quick Pause/Resume toggle, Launch-at-Login option, and optional local Wi-Fi SSID handoff to `/devices`.
-- [x] **NK-711** Web UI polish batch 1: accessible breadcrumbs, section sub-navigation tabs (`Rules | Blocklists`, `Status | Setup`), calmer top navigation, and pure-CSS Allowed/Blocked ratio bars on Home, `/activity`, and `/status`.
-- [x] **NK-712** Web UI polish batch 2: dedicated device detail page (`/devices/{id}`) with inline profile reassignment, device top domains, recent lookups, and grouped **By Profile** view on `/devices`.
-- [x] **NK-713** Web UI polish batch 3: grouped-by-domain Activity view (`?view=grouped`), human-friendly relative timestamps (`just now`, `2m ago`, `1h ago`), and inline confirmation drawers for destructive actions.
+- [x] **NK-001** Create a ten-crate Cargo workspace, an offline CLI and a policy default test. Run all workspace tests locally.
+- [x] **NK-002** Add the Apache 2.0 license, contribution guide, agent instructions, product requirements, architecture, security plan and test plan.
+- [x] **NK-003** Define CI jobs for formatting, Clippy, tests and CLI smoke checks on Linux and macOS.
+- [x] **NK-004** Verify formatting, Clippy, all five tests and CLI startup on [Ubuntu and macOS in GitHub Actions](https://github.com/pallattu/netkaaval/actions/runs/50572169464).
+- [x] **NK-005** Review the proposed Tokio, Hickory DNS, Axum, Askama and SQLite bindings. Record license compatibility, target support, build footprint and feature choices as each dependency is introduced ([ADR 0002](specs/adr/0002-runtime-dependencies.md)).
