@@ -15,6 +15,7 @@
 <nav class="subnav" aria-label="Activity view">
   <a href="/activity?view=list&amp;device={{ selected_device }}&amp;decision={{ selected_decision }}&amp;q={{ search_query }}"{% if view_mode != "grouped" %} aria-current="page"{% endif %}>All lookups</a>
   <a href="/activity?view=grouped&amp;device={{ selected_device }}&amp;decision={{ selected_decision }}&amp;q={{ search_query }}"{% if view_mode == "grouped" %} aria-current="page"{% endif %}>Grouped by domain</a>
+  <a href="/alerts">Security alerts</a>
 </nav>
 <p class="lead">Requested domain names from the last 24 hours, kept in memory only. Shows domains (like <code>youtube.com</code>), not full URLs, search terms, or screen time. Nothing is written to disk or backups.</p>
 

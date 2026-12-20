@@ -365,6 +365,9 @@ pub fn build_router(state: Arc<WebState>) -> Router {
         )
         .route("/devices/scan", post(routes_v2::scan_devices_submit))
         .route("/activity", get(routes_v2::activity_page))
+        .route("/alerts", get(routes_v2::alerts_page))
+        .route("/alerts/ack", post(routes_v2::ack_alert_submit))
+        .route("/alerts/clear", post(routes_v2::clear_alerts_submit))
         .route("/activity/toggle", post(routes_v2::activity_toggle_submit))
         .route("/activity/clear", post(routes_v2::activity_clear_submit))
         .route(
@@ -2083,5 +2086,23 @@ mod tests {
         .await;
         assert!(override_resp.starts_with("HTTP/1.1 400"));
         assert!(override_resp.contains("Cannot allow"));
+
+        // NK-861: Security alerts page renders cleanly behind auth.
+        let alerts_unauth = raw_http(
+            addr,
+            &format!("GET /alerts HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(alerts_unauth.starts_with("HTTP/1.1 303"));
+
+        let alerts_ok = raw_http(
+            addr,
+            &format!(
+                "GET /alerts HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(alerts_ok.starts_with("HTTP/1.1 200"));
+        assert!(alerts_ok.contains("Security alerts"));
     }
 }

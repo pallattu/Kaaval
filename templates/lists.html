@@ -34,10 +34,14 @@
     <div class="field">
       <label for="category">Category</label>
       <select id="category" name="category">
-        <option value="malicious">Malicious / phishing domains</option>
-        <option value="adult">Adult content</option>
+        <option value="malware">Malware distribution (household security)</option>
+        <option value="phishing">Phishing / credential theft (household security)</option>
+        <option value="botnet">Botnet / C2 callbacks (household security)</option>
+        <option value="malicious">Malicious domains (household security)</option>
+        <option value="adult">Adult content (family filter)</option>
         <option value="educational">Educational reference (not blocked)</option>
       </select>
+      <span class="hint">Security categories stay blocked even during a family pause. DNS cannot filter a single malicious page on a shared domain.</span>
     </div>
 
     <div class="field">

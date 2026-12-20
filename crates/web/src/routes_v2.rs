@@ -2014,6 +2014,9 @@ pub(crate) async fn activity_toggle_submit(
         Ok(()) => {
             if let Some(ref handle) = state.dns_handle {
                 handle.set_activity_log_enabled(enabled);
+                if !enabled {
+                    handle.clear_security_alerts();
+                }
             }
             Redirect::to("/activity").into_response()
         }
@@ -2090,15 +2093,17 @@ pub(crate) fn collect_security_snapshot(
     let mut snap = SecuritySnapshot::empty();
     for (list_id, managed) in lists {
         if let Some(active) = managed.active() {
-            if active.metadata.category == ListCategory::MaliciousDomains {
+            let threat_cat = match active.metadata.category {
+                ListCategory::Malware => Some(ThreatCategory::Malware),
+                ListCategory::Phishing => Some(ThreatCategory::Phishing),
+                ListCategory::Botnet => Some(ThreatCategory::Botnet),
+                ListCategory::MaliciousDomains => Some(ThreatCategory::MaliciousDomain),
+                ListCategory::AdultContent | ListCategory::Educational => None,
+            };
+            if let Some(cat) = threat_cat {
                 for d in active.domains() {
                     if active.matches(d) {
-                        snap.insert_threat(
-                            d,
-                            ThreatCategory::MaliciousDomain,
-                            list_id.clone(),
-                            active.metadata.version,
-                        );
+                        snap.insert_threat(d, cat, list_id.clone(), active.metadata.version);
                     }
                 }
             }
@@ -2155,6 +2160,9 @@ fn render_lists_page(
                     let category_label = match active.metadata.category {
                         ListCategory::AdultContent => "Adult content",
                         ListCategory::MaliciousDomains => "Malicious domains",
+                        ListCategory::Malware => "Malware",
+                        ListCategory::Phishing => "Phishing",
+                        ListCategory::Botnet => "Botnet",
                         ListCategory::Educational => "Educational (reference)",
                     };
                     Some(ListRow {
@@ -2198,6 +2206,9 @@ pub(crate) async fn import_list_submit(
     let id = slugify_id(&form.id, "list");
     let category = match form.category.trim() {
         "adult" => ListCategory::AdultContent,
+        "malware" => ListCategory::Malware,
+        "phishing" => ListCategory::Phishing,
+        "botnet" => ListCategory::Botnet,
         "educational" => ListCategory::Educational,
         _ => ListCategory::MaliciousDomains,
     };
@@ -2315,6 +2326,152 @@ pub(crate) async fn delete_list_submit(
     }
     state.sync_live_state();
     Redirect::to("/lists").into_response()
+}
+
+struct AlertRow {
+    id: u64,
+    client_ip: String,
+    device_label: String,
+    domain: String,
+    category_label: &'static str,
+    source: String,
+    revision: u64,
+    action_taken: String,
+    recommended_step: &'static str,
+    count: u64,
+    first_seen_label: String,
+    last_seen_label: String,
+    last_age_label: String,
+    acknowledged: bool,
+}
+
+#[derive(Template)]
+#[template(path = "alerts.html")]
+struct AlertsTemplate {
+    title: &'static str,
+    authenticated: bool,
+    active_nav: &'static str,
+    csrf_token: String,
+    activity_enabled: bool,
+    unacked_count: usize,
+    alerts: Vec<AlertRow>,
+    flash: Option<String>,
+    error: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct AlertAckForm {
+    csrf_token: String,
+    id: u64,
+}
+
+pub(crate) async fn alerts_page(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !state.is_configured() {
+        return Redirect::to("/setup").into_response();
+    }
+    let Some(session) = current_session(&state, &headers) else {
+        return Redirect::to("/login").into_response();
+    };
+    let activity_enabled = state
+        .dns_handle
+        .as_ref()
+        .map(|h| h.activity_log_enabled())
+        .unwrap_or_else(|| load_activity_enabled(&state));
+    let (devices, utc_offset_secs) = state
+        .store
+        .lock()
+        .map(|s| {
+            let devs = s.load_devices().unwrap_or_default();
+            let offset = s
+                .get_setting(UTC_OFFSET_SETTING)
+                .ok()
+                .flatten()
+                .and_then(|v| v.parse::<i32>().ok())
+                .unwrap_or(0);
+            (devs, offset)
+        })
+        .unwrap_or_default();
+    let device_names: std::collections::BTreeMap<IpAddr, String> = devices
+        .iter()
+        .map(|d| (d.ip, d.display_name.clone()))
+        .collect();
+    let now_unix = state.wall_clock.unix_secs();
+    let raw_alerts = state
+        .dns_handle
+        .as_ref()
+        .map(|h| h.security_alerts())
+        .unwrap_or_default();
+    let unacked_count = raw_alerts.iter().filter(|a| !a.acknowledged).count();
+    let alerts = raw_alerts
+        .into_iter()
+        .map(|a| {
+            let device_label = device_names
+                .get(&a.client_ip)
+                .map(|n| format!("{n} ({})", a.client_ip))
+                .unwrap_or_else(|| a.client_ip.to_string());
+            AlertRow {
+                id: a.id,
+                client_ip: a.client_ip.to_string(),
+                device_label,
+                domain: a.domain,
+                category_label: a.category.as_str(),
+                source: a.source,
+                revision: a.revision,
+                action_taken: a.action_taken,
+                recommended_step: a.recommended_step,
+                count: a.count,
+                first_seen_label: format_unix_hhmmss(a.first_seen_unix, utc_offset_secs),
+                last_seen_label: format_unix_hhmmss(a.last_seen_unix, utc_offset_secs),
+                last_age_label: format_relative_age(a.last_seen_unix, now_unix),
+                acknowledged: a.acknowledged,
+            }
+        })
+        .collect();
+    render_html(
+        AlertsTemplate {
+            title: "Security alerts",
+            authenticated: true,
+            active_nav: "activity",
+            csrf_token: session.csrf_token,
+            activity_enabled,
+            unacked_count,
+            alerts,
+            flash: None,
+            error: None,
+        },
+        StatusCode::OK,
+    )
+}
+
+pub(crate) async fn ack_alert_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<AlertAckForm>,
+) -> Response {
+    if let Err(resp) = validate_mutation(&state, &headers, &form.csrf_token) {
+        return resp;
+    }
+    if let Some(ref handle) = state.dns_handle {
+        handle.acknowledge_alert(form.id);
+    }
+    Redirect::to("/alerts").into_response()
+}
+
+pub(crate) async fn clear_alerts_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<CsrfForm>,
+) -> Response {
+    if let Err(resp) = validate_mutation(&state, &headers, &form.csrf_token) {
+        return resp;
+    }
+    if let Some(ref handle) = state.dns_handle {
+        handle.clear_security_alerts();
+    }
+    Redirect::to("/alerts").into_response()
 }
 
 pub(crate) async fn backup_download_handler(

@@ -10,6 +10,9 @@ use netkaaval_core::{DomainError, DomainName};
 pub enum ListCategory {
     AdultContent,
     MaliciousDomains,
+    Malware,
+    Phishing,
+    Botnet,
     Educational,
 }
 

@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% block content %}
+<nav class="breadcrumb" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="/">Home</a></li>
+    <li><a href="/activity">Activity</a></li>
+    <li aria-current="page">Security alerts</li>
+  </ol>
+</nav>
+<h1 id="main-content" tabindex="-1">Security alerts</h1>
+<nav class="subnav" aria-label="Activity sections">
+  <a href="/activity">All lookups</a>
+  <a href="/activity?view=grouped">Grouped by domain</a>
+  <a href="/alerts" aria-current="page">Security alerts{% if unacked_count > 0 %} ({{ unacked_count }}){% endif %}</a>
+</nav>
+<p class="lead">Household threat blocks grouped by device, domain, and category within a 10-minute window. Kept in memory only, never included in backups or peer sync. An upstream DNS failure is never labeled as malware.</p>
+
+{% if let Some(msg) = flash %}
+<div class="notice notice-ok" role="status">{{ msg }}</div>
+{% endif %}
+{% if let Some(msg) = error %}
+<div class="notice notice-error" role="alert">{{ msg }}</div>
+{% endif %}
+
+{% if !activity_enabled %}
+<div class="notice notice-warn" role="status">
+  <strong>Activity logging is paused.</strong> Security threat blocking stays active, while identifiable alert details are not recorded.
+</div>
+{% endif %}
+
+<section class="panel">
+  <div class="actions-row">
+    <span>Total grouped alerts: <strong>{{ alerts.len() }}</strong> | Unacknowledged: <strong>{{ unacked_count }}</strong></span>
+    <a class="btn btn-secondary btn-sm" href="/alerts">Refresh</a>
+    <details class="confirm-inline">
+      <summary class="btn btn-danger btn-sm">Clear alerts</summary>
+      <div class="confirm-box">
+        <span>Delete all in-memory security alerts?</span>
+        <form class="inline-form" method="post" action="/alerts/clear">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button class="btn btn-danger btn-sm" type="submit">Confirm clear</button>
+        </form>
+      </div>
+    </details>
+  </div>
+</section>
+
+<section class="panel">
+  {% if alerts.is_empty() %}
+  <p>No security alerts recorded. Known malware, phishing, and botnet blocks will appear here grouped by device and domain.</p>
+  {% else %}
+  <div class="device-grid">
+    {% for a in alerts %}
+    <div class="device-card">
+      <div class="actions-row">
+        <span class="badge badge-block">{{ a.category_label }}</span>
+        {% if a.acknowledged %}
+        <span class="badge badge-allow">Acknowledged</span>
+        {% else %}
+        <span class="badge badge-warn">Needs review</span>
+        {% endif %}
+      </div>
+      <div class="device-card-title"><code>{{ a.domain }}</code></div>
+      <div class="device-meta">
+        Device: <a href="/activity?device={{ a.client_ip }}">{{ a.device_label }}</a> |
+        Attempts: <strong>{{ a.count }}</strong>
+      </div>
+      <div class="device-meta">
+        Source: <code>{{ a.source }}</code> (rev {{ a.revision }}) |
+        Action: {{ a.action_taken }}
+      </div>
+      <div class="device-meta">
+        First seen: {{ a.first_seen_label }} | Last seen: {{ a.last_seen_label }} ({{ a.last_age_label }})
+      </div>
+      <p class="hint">{{ a.recommended_step }}</p>
+      {% if !a.acknowledged %}
+      <form class="inline-form" method="post" action="/alerts/ack">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="id" value="{{ a.id }}">
+        <button class="btn btn-secondary btn-sm" type="submit">Acknowledge</button>
+      </form>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

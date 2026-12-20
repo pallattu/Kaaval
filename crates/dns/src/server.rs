@@ -25,6 +25,7 @@ use tokio::sync::{watch, Semaphore};
 use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
 
+use crate::alerts::{SecurityAlert, SecurityAlertStore};
 use crate::cache::{CacheKey, Clock, DnsCache, SystemClock};
 use crate::runtime_policy::{ClientCidr, ScheduleState, SystemWallClock, WallClock};
 
@@ -336,6 +337,7 @@ struct SharedState {
     seen_clients: Mutex<BTreeMap<IpAddr, i64>>,
     activity_log_enabled: AtomicBool,
     activity_log: Mutex<VecDeque<ActivityEntry>>,
+    security_alerts: Mutex<SecurityAlertStore>,
     filtering_paused_until_unix: AtomicI64,
     in_flight: Semaphore,
     next_upstream_id: AtomicU64,
@@ -438,6 +440,40 @@ impl DnsHandle {
     pub fn clear_activity_log(&self) {
         if let Ok(mut guard) = self.state.activity_log.lock() {
             guard.clear();
+        }
+    }
+
+    /// Return grouped in-memory security alerts (newest first).
+    pub fn security_alerts(&self) -> Vec<SecurityAlert> {
+        self.state
+            .security_alerts
+            .lock()
+            .map(|store| store.list())
+            .unwrap_or_default()
+    }
+
+    /// Return the count of unacknowledged security alerts.
+    pub fn unacknowledged_alert_count(&self) -> usize {
+        self.state
+            .security_alerts
+            .lock()
+            .map(|store| store.unacknowledged_count())
+            .unwrap_or(0)
+    }
+
+    /// Acknowledge a security alert by ID.
+    pub fn acknowledge_alert(&self, id: u64) -> bool {
+        self.state
+            .security_alerts
+            .lock()
+            .map(|mut store| store.acknowledge(id))
+            .unwrap_or(false)
+    }
+
+    /// Delete all in-memory security alerts immediately.
+    pub fn clear_security_alerts(&self) {
+        if let Ok(mut store) = self.state.security_alerts.lock() {
+            store.clear();
         }
     }
 
@@ -563,6 +599,7 @@ impl DnsServer {
             seen_clients: Mutex::new(BTreeMap::new()),
             activity_log_enabled: AtomicBool::new(true),
             activity_log: Mutex::new(VecDeque::new()),
+            security_alerts: Mutex::new(SecurityAlertStore::default()),
             filtering_paused_until_unix: AtomicI64::new(0),
             in_flight: Semaphore::new(config.max_in_flight),
             next_upstream_id: AtomicU64::new(1),
@@ -792,6 +829,24 @@ async fn process_packet(
             .metrics
             .security_blocks
             .fetch_add(1, Ordering::Relaxed);
+        let action_label = match state.block_mode {
+            BlockResponseMode::NxDomain => "Blocked (NXDOMAIN)",
+            BlockResponseMode::Refused => "Blocked (Refused)",
+            BlockResponseMode::UnspecifiedIp => "Blocked (0.0.0.0 / ::)",
+        };
+        // NK-863: When activity logging is paused, keep blocking active without recording
+        // identifiable lookup history in either the activity log or alert store.
+        if state.activity_log_enabled.load(Ordering::Relaxed) {
+            if let Ok(mut alerts) = state.security_alerts.lock() {
+                alerts.record(
+                    now_unix,
+                    client_ip,
+                    profile_id.as_ref(),
+                    &sec_match,
+                    action_label,
+                );
+            }
+        }
         maybe_record_activity(
             state,
             client_ip,

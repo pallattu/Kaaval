@@ -252,9 +252,163 @@ async fn first_acceptance_test_security_beats_family_pause_and_allow_rules() {
         query_a(&adult_sock, server_addr, "threat.example.").await,
         ResponseCode::NXDomain
     );
+    // Verify security-blocked queries incremented security_blocks and never hit upstream.
     assert_eq!(upstream_hits.load(Ordering::SeqCst), hits_before_threat);
     assert!(handle.metrics().security_blocks >= 7);
     let _ = hits_before_blocked;
+
+    handle.shutdown();
+    let _ = server_task.await;
+    upstream_task.abort();
+}
+
+async fn query_type(
+    client: &UdpSocket,
+    server: SocketAddr,
+    domain: &str,
+    rtype: RecordType,
+) -> ResponseCode {
+    let mut msg = Message::new(0x5151, MessageType::Query, OpCode::Query);
+    msg.metadata.recursion_desired = true;
+    msg.add_query(Query::query(Name::from_ascii(domain).unwrap(), rtype));
+    let mut wire = Vec::new();
+    let mut enc = BinEncoder::new(&mut wire);
+    msg.emit(&mut enc).unwrap();
+    client.send_to(&wire, server).await.unwrap();
+    let mut buf = [0u8; 2048];
+    let (len, _) = client.recv_from(&mut buf).await.unwrap();
+    Message::from_bytes(&buf[..len])
+        .unwrap()
+        .metadata
+        .response_code
+}
+
+#[tokio::test]
+async fn malware_phishing_botnet_and_paused_logging_preserve_protection() {
+    let (upstream_addr, upstream_hits, upstream_task) = spawn_fake_upstream().await;
+    let wall_clock = Arc::new(ManualWallClock(AtomicI64::new(50_000)));
+    let tv_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+
+    let mut security = SecuritySnapshot::empty();
+    security.insert_threat(
+        &DomainName::parse("drop.malware.example").unwrap(),
+        ThreatCategory::Malware,
+        "malware-feed",
+        2,
+    );
+    security.insert_threat(
+        &DomainName::parse("login.phish.example").unwrap(),
+        ThreatCategory::Phishing,
+        "phish-feed",
+        4,
+    );
+    security.insert_threat(
+        &DomainName::parse("c2.botnet.example").unwrap(),
+        ThreatCategory::Botnet,
+        "botnet-feed",
+        9,
+    );
+
+    let cfg = DnsConfig::loopback(0, vec![upstream_addr]);
+    let server = DnsServer::bind_with_clocks(
+        cfg,
+        PolicySnapshot::allow_all(),
+        Arc::new(netkaaval_dns::StaticProfileResolver::default()),
+        Arc::new(SystemClock),
+        wall_clock.clone(),
+    )
+    .await
+    .unwrap();
+    let handle = server.handle();
+    handle.update_security(security);
+    let server_addr = handle.local_addr();
+    let server_task = tokio::spawn(server.serve());
+
+    // NK-802: Malware blocked for both A and AAAA with zero upstream hits; benign sibling allowed.
+    let hits_start = upstream_hits.load(Ordering::SeqCst);
+    assert_eq!(
+        query_type(
+            &tv_sock,
+            server_addr,
+            "drop.malware.example.",
+            RecordType::A
+        )
+        .await,
+        ResponseCode::NXDomain
+    );
+    assert_eq!(
+        query_type(
+            &tv_sock,
+            server_addr,
+            "drop.malware.example.",
+            RecordType::AAAA
+        )
+        .await,
+        ResponseCode::NXDomain
+    );
+    assert_eq!(upstream_hits.load(Ordering::SeqCst), hits_start);
+    assert_eq!(
+        query_type(
+            &tv_sock,
+            server_addr,
+            "docs.malware.example.",
+            RecordType::A
+        )
+        .await,
+        ResponseCode::NoError
+    );
+
+    // NK-803: Phishing matches case-insensitively with distinct label boundaries.
+    assert_eq!(
+        query_type(&tv_sock, server_addr, "LOGIN.PHISH.EXAMPLE.", RecordType::A).await,
+        ResponseCode::NXDomain
+    );
+    assert_eq!(
+        query_type(
+            &tv_sock,
+            server_addr,
+            "mylogin.phish.example.",
+            RecordType::A
+        )
+        .await,
+        ResponseCode::NoError
+    );
+
+    // NK-804 & NK-862: Repeated botnet callbacks from a smart TV produce one grouped alert.
+    for i in 0..5 {
+        wall_clock.0.store(50_000 + i * 30, Ordering::SeqCst);
+        assert_eq!(
+            query_type(&tv_sock, server_addr, "c2.botnet.example.", RecordType::A).await,
+            ResponseCode::NXDomain
+        );
+    }
+    let botnet_alert = handle
+        .security_alerts()
+        .into_iter()
+        .find(|a| a.domain == "c2.botnet.example")
+        .unwrap();
+    assert_eq!(botnet_alert.category, ThreatCategory::Botnet);
+    assert_eq!(botnet_alert.count, 5);
+    assert_eq!(botnet_alert.source, "botnet-feed");
+    assert_eq!(botnet_alert.revision, 9);
+
+    // NK-863: Pausing activity logging clears/suppresses identifiable history while keeping blocking active.
+    handle.set_activity_log_enabled(false);
+    handle.clear_security_alerts();
+    let sec_blocks_before = handle.metrics().security_blocks;
+    assert_eq!(
+        query_type(
+            &tv_sock,
+            server_addr,
+            "drop.malware.example.",
+            RecordType::A
+        )
+        .await,
+        ResponseCode::NXDomain
+    );
+    assert_eq!(handle.metrics().security_blocks, sec_blocks_before + 1);
+    assert!(handle.security_alerts().is_empty());
+    assert!(handle.activity_log().is_empty());
 
     handle.shutdown();
     let _ = server_task.await;
