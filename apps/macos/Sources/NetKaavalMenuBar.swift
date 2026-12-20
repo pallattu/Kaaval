@@ -13,7 +13,16 @@ enum DeviceAuthHelper {
     private static let account = "admin"
 
     static func hasSavedPassword() -> Bool {
-        loadPassword() != nil
+        // Query attributes only so checking existence never triggers a Keychain password prompt.
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var result: AnyObject?
+        return SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess
     }
 
     static func savePassword(_ password: String) -> Bool {
@@ -58,12 +67,29 @@ enum DeviceAuthHelper {
     static func authenticate(reason: String, completion: @escaping (Bool) -> Void) {
         let ctx = LAContext()
         var error: NSError?
-        guard ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
+        // Prefer Touch ID biometrics first; fall back to Mac login password only if unavailable.
+        let policy: LAPolicy = ctx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error)
+            ? .deviceOwnerAuthenticationWithBiometrics
+            : .deviceOwnerAuthentication
+        if policy == .deviceOwnerAuthentication && !ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) {
             DispatchQueue.main.async { completion(false) }
             return
         }
-        ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { ok, _ in
-            DispatchQueue.main.async { completion(ok) }
+        ctx.evaluatePolicy(policy, localizedReason: reason) { ok, evalError in
+            if ok {
+                DispatchQueue.main.async { completion(true) }
+                return
+            }
+            if policy == .deviceOwnerAuthenticationWithBiometrics,
+               let laErr = evalError as? LAError,
+               laErr.code == .userFallback {
+                let fallbackCtx = LAContext()
+                fallbackCtx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { fOk, _ in
+                    DispatchQueue.main.async { completion(fOk) }
+                }
+                return
+            }
+            DispatchQueue.main.async { completion(false) }
         }
     }
 }
