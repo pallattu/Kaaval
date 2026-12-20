@@ -73,13 +73,16 @@
         First seen: {{ a.first_seen_label }} | Last seen: {{ a.last_seen_label }} ({{ a.last_age_label }})
       </div>
       <p class="hint">{{ a.recommended_step }}</p>
-      {% if !a.acknowledged %}
-      <form class="inline-form" method="post" action="/alerts/ack">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <input type="hidden" name="id" value="{{ a.id }}">
-        <button class="btn btn-secondary btn-sm" type="submit">Acknowledge</button>
-      </form>
-      {% endif %}
+      <div class="actions-row">
+        {% if !a.acknowledged %}
+        <form class="inline-form" method="post" action="/alerts/ack">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="id" value="{{ a.id }}">
+          <button class="btn btn-secondary btn-sm" type="submit">Acknowledge</button>
+        </form>
+        {% endif %}
+        <a class="btn btn-secondary btn-sm" href="/lists?exception_domain={{ a.domain }}#security-exceptions">Review false positive</a>
+      </div>
     </div>
     {% endfor %}
   </div>

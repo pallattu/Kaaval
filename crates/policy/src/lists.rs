@@ -152,6 +152,15 @@ impl ManagedList {
         Self::default()
     }
 
+    /// Reconstruct a managed list with an active revision and optional rollback revision.
+    pub fn from_parts(active: Option<ValidatedList>, previous: Option<ValidatedList>) -> Self {
+        Self { active, previous }
+    }
+
+    pub fn previous(&self) -> Option<&ValidatedList> {
+        self.previous.as_ref()
+    }
+
     /// Validate and atomically activate a new revision, preserving the previous one for rollback.
     pub fn apply(&mut self, next: ValidatedList) {
         self.previous = self.active.take();

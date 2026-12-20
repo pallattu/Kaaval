@@ -3,6 +3,7 @@
 mod auth;
 mod diagnostics;
 mod routes_v2;
+mod security_store;
 mod tls;
 
 use std::fmt;
@@ -141,11 +142,17 @@ impl WebState {
         clock: Arc<dyn Clock>,
         dns_handle: Option<DnsHandle>,
     ) -> Self {
+        let initial_lists = store
+            .get_setting(security_store::IMPORTED_LISTS_SETTING)
+            .ok()
+            .flatten()
+            .map(|raw| security_store::deserialize_lists(&raw))
+            .unwrap_or_default();
         Self {
             store: Mutex::new(store),
             sessions: Mutex::new(SessionStore::new(session_ttl)),
             diagnostics: Mutex::new(DiagnosticsStore::default()),
-            lists: Mutex::new(std::collections::BTreeMap::new()),
+            lists: Mutex::new(initial_lists),
             clock,
             wall_clock: Arc::new(SystemWallClock),
             dns_handle,
@@ -276,13 +283,19 @@ impl WebState {
                 .flatten()
                 .unwrap_or_default();
             handle.update_local_rewrites(routes_v2::parse_local_rewrites(&rw_raw));
+            let exc_raw = store
+                .get_setting(security_store::SECURITY_EXCEPTIONS_SETTING)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            let exceptions = security_store::deserialize_security_exceptions(&exc_raw);
             let (security_snap, blocked_domains) = self
                 .lists
                 .lock()
                 .ok()
                 .map(|map| {
                     (
-                        routes_v2::collect_security_snapshot(&map),
+                        routes_v2::collect_security_snapshot(&map, &exceptions),
                         routes_v2::collect_blocked_list_domains(&map),
                     )
                 })
@@ -330,6 +343,14 @@ pub fn build_router(state: Arc<WebState>) -> Router {
         )
         .route("/lists/rollback", post(routes_v2::rollback_list_submit))
         .route("/lists/delete", post(routes_v2::delete_list_submit))
+        .route(
+            "/security/exceptions",
+            post(routes_v2::add_security_exception_submit),
+        )
+        .route(
+            "/security/exceptions/revoke",
+            post(routes_v2::revoke_security_exception_submit),
+        )
         .route(
             "/rules/{id}/edit",
             get(edit_rule_page).post(edit_rule_submit),
@@ -831,18 +852,43 @@ fn render_rules_page_with_preview(
         match netkaaval_core::DomainName::parse(&query.preview_domain) {
             Ok(domain) => {
                 // Mirror live DNS precedence: security -> local rewrite -> family pause -> schedule -> rules.
-                let sec_match = state
+                let exceptions = state
+                    .store
+                    .lock()
+                    .ok()
+                    .and_then(|s| {
+                        s.get_setting(security_store::SECURITY_EXCEPTIONS_SETTING)
+                            .ok()
+                            .flatten()
+                    })
+                    .map(|raw| security_store::deserialize_security_exceptions(&raw))
+                    .unwrap_or_default();
+                let sec_snap = state
                     .lists
                     .lock()
                     .ok()
-                    .map(|map| routes_v2::collect_security_snapshot(&map))
-                    .and_then(|snap| snap.evaluate(&domain, now_unix));
+                    .map(|map| routes_v2::collect_security_snapshot(&map, &exceptions));
+                let sec_match = sec_snap
+                    .as_ref()
+                    .and_then(|snap| snap.evaluate_for(&domain, pid.as_ref(), now_unix));
+                let bypassed_threat = sec_match.is_none()
+                    && sec_snap
+                        .as_ref()
+                        .and_then(|snap| snap.threat_for(&domain))
+                        .is_some();
                 if let Some(m) = sec_match {
                     Some(PreviewResult {
                         domain: domain.as_str().to_owned(),
                         profile_label,
                         is_allow: false,
                         reason: m.block_reason(),
+                    })
+                } else if bypassed_threat {
+                    Some(PreviewResult {
+                        domain: domain.as_str().to_owned(),
+                        profile_label,
+                        is_allow: true,
+                        reason: "Allowed by active security exception (an upstream filtering DNS may still block this domain)".to_owned(),
                     })
                 } else if let Some(rw) = rewrites.iter().find(|r| r.domain == domain.as_str()) {
                     Some(PreviewResult {
@@ -1553,7 +1599,7 @@ mod tests {
         let state = Arc::new(
             WebState::new(store, DEFAULT_SESSION_TTL, false).with_scanner(Arc::new(FakeScanner)),
         );
-        let app = build_router(state);
+        let app = build_router(state.clone());
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -2104,5 +2150,93 @@ mod tests {
         .await;
         assert!(alerts_ok.starts_with("HTTP/1.1 200"));
         assert!(alerts_ok.contains("Security alerts"));
+
+        // NK-807: Impact preview, wildcard rejection, exception create, preview bypass note, and revoke.
+        let impact_resp = raw_http(
+            addr,
+            &format!(
+                "GET /lists?exception_domain=bad.threat.example HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(impact_resp.starts_with("HTTP/1.1 200"));
+        assert!(impact_resp.contains("Impact preview"));
+        assert!(impact_resp.contains("upstream filtering DNS provider still blocks it"));
+
+        let wc_body = format!(
+            "csrf_token={csrf}&domain=*.threat.example&scope=household&reason=nope&minutes=60"
+        );
+        let wc_resp = raw_http(
+            addr,
+            &format!(
+                "POST /security/exceptions HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{wc_body}",
+                wc_body.len()
+            ),
+        )
+        .await;
+        assert!(wc_resp.starts_with("HTTP/1.1 400"));
+        assert!(wc_resp.contains("wildcards are not allowed"));
+
+        let exc_body = format!(
+            "csrf_token={csrf}&domain=bad.threat.example&scope=household&reason=verified+false+positive&minutes=60"
+        );
+        let exc_resp = raw_http(
+            addr,
+            &format!(
+                "POST /security/exceptions HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{exc_body}",
+                exc_body.len()
+            ),
+        )
+        .await;
+        assert!(exc_resp.starts_with("HTTP/1.1 200"));
+        assert!(exc_resp.contains("Added temporary security exception"));
+
+        let preview_exc = raw_http(
+            addr,
+            &format!(
+                "GET /rules?preview_domain=bad.threat.example HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(preview_exc.contains("Allowed by active security exception"));
+        assert!(preview_exc.contains("upstream filtering DNS may still block"));
+
+        let revoke_body =
+            format!("csrf_token={csrf}&domain=bad.threat.example&scope_key=household");
+        let revoke_resp = raw_http(
+            addr,
+            &format!(
+                "POST /security/exceptions/revoke HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{revoke_body}",
+                revoke_body.len()
+            ),
+        )
+        .await;
+        assert!(revoke_resp.starts_with("HTTP/1.1 200"));
+        assert!(revoke_resp.contains("Protection is restored"));
+
+        let preview_reblocked = raw_http(
+            addr,
+            &format!(
+                "GET /rules?preview_domain=bad.threat.example HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(preview_reblocked.contains("Blocked by security"));
+
+        // NK-205: Reopening WebState over a backed-up SQLite database restores persisted lists.
+        let tmp_db =
+            std::env::temp_dir().join(format!("nk-lists-reload-{}.db", std::process::id()));
+        state
+            .store
+            .lock()
+            .expect("store lock")
+            .backup_to(&tmp_db)
+            .expect("backup store");
+        let reloaded_store = Store::open(&tmp_db).expect("reopen store");
+        let _ = std::fs::remove_file(&tmp_db);
+        let reloaded_state = WebState::new(reloaded_store, Duration::from_secs(3600), false);
+        let reloaded_lists = reloaded_state.lists.lock().expect("lists lock");
+        assert!(reloaded_lists.contains_key("sec-test"));
+        assert_eq!(reloaded_lists["sec-test"].active().unwrap().len(), 1);
     }
 }

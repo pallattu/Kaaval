@@ -2056,6 +2056,21 @@ struct ListRow {
     can_rollback: bool,
 }
 
+struct SecurityExceptionRow {
+    domain: String,
+    scope_key: String,
+    scope_label: String,
+    reason: String,
+    expires_label: String,
+    active: bool,
+}
+
+#[derive(serde::Deserialize, Default)]
+pub(crate) struct ListsQuery {
+    #[serde(default, alias = "domain")]
+    exception_domain: String,
+}
+
 #[derive(Template)]
 #[template(path = "lists.html")]
 struct ListsTemplate {
@@ -2064,6 +2079,10 @@ struct ListsTemplate {
     active_nav: &'static str,
     csrf_token: String,
     lists: Vec<ListRow>,
+    exceptions: Vec<SecurityExceptionRow>,
+    profile_ids: Vec<String>,
+    prefill_exception_domain: String,
+    exception_impact: Option<String>,
     flash: Option<String>,
     error: Option<String>,
 }
@@ -2085,8 +2104,56 @@ pub(crate) struct ListIdForm {
     id: String,
 }
 
+#[derive(serde::Deserialize)]
+pub(crate) struct AddSecurityExceptionForm {
+    csrf_token: String,
+    domain: String,
+    scope: String,
+    reason: String,
+    minutes: i64,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct RevokeSecurityExceptionForm {
+    csrf_token: String,
+    domain: String,
+    scope_key: String,
+}
+
+pub(crate) fn persist_lists_to_store(state: &WebState) -> Result<(), String> {
+    let encoded = state
+        .lists
+        .lock()
+        .map_err(|_| "Lists lock poisoned.".to_owned())
+        .map(|map| crate::security_store::serialize_lists(&map))?;
+    let mut store = state
+        .store
+        .lock()
+        .map_err(|_| "Store lock poisoned.".to_owned())?;
+    store
+        .set_setting(crate::security_store::IMPORTED_LISTS_SETTING, &encoded)
+        .map_err(|e| e.to_string())
+}
+
+fn load_security_exceptions_from_store(
+    state: &WebState,
+) -> Vec<netkaaval_policy::security::SecurityException> {
+    state
+        .store
+        .lock()
+        .ok()
+        .and_then(|s| {
+            s.get_setting(crate::security_store::SECURITY_EXCEPTIONS_SETTING)
+                .ok()
+                .flatten()
+        })
+        .map(|raw| crate::security_store::deserialize_security_exceptions(&raw))
+        .unwrap_or_default()
+}
+
 pub(crate) fn collect_security_snapshot(
     lists: &std::collections::BTreeMap<String, netkaaval_policy::lists::ManagedList>,
+    exceptions: &[netkaaval_policy::security::SecurityException],
 ) -> netkaaval_policy::security::SecuritySnapshot {
     use netkaaval_policy::lists::ListCategory;
     use netkaaval_policy::security::{SecuritySnapshot, ThreatCategory};
@@ -2108,6 +2175,9 @@ pub(crate) fn collect_security_snapshot(
                 }
             }
         }
+    }
+    for exc in exceptions {
+        snap.insert_exception(exc.clone());
     }
     snap
 }
@@ -2131,30 +2201,57 @@ pub(crate) fn collect_blocked_list_domains(
     out
 }
 
-pub(crate) async fn lists_page(State(state): State<Arc<WebState>>, headers: HeaderMap) -> Response {
+pub(crate) async fn lists_page(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Query(query): Query<ListsQuery>,
+) -> Response {
     if !state.is_configured() {
         return Redirect::to("/setup").into_response();
     }
     let Some(session) = current_session(&state, &headers) else {
         return Redirect::to("/login").into_response();
     };
-    render_lists_page(&state, &session, None, None, StatusCode::OK)
+    render_lists_page(
+        &state,
+        &session,
+        query.exception_domain.trim(),
+        None,
+        None,
+        StatusCode::OK,
+    )
 }
 
 fn render_lists_page(
     state: &WebState,
     session: &Session,
+    prefill_exception_domain: &str,
     flash: Option<String>,
     error: Option<String>,
     status: StatusCode,
 ) -> Response {
     use netkaaval_policy::lists::ListCategory;
-    let now_unix = state.wall_clock.unix_secs().max(0) as u64;
-    let rows = state
+    let now_unix_i64 = state.wall_clock.unix_secs();
+    let now_unix = now_unix_i64.max(0) as u64;
+    let raw_exceptions = load_security_exceptions_from_store(state);
+    let profile_ids = state
+        .store
+        .lock()
+        .map(|s| {
+            s.load_profiles()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|p| p.id.to_string())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    let (rows, exception_impact) = state
         .lists
         .lock()
         .map(|map| {
-            map.iter()
+            let rows = map
+                .iter()
                 .filter_map(|(id, managed)| {
                     let active = managed.active()?;
                     let category_label = match active.metadata.category {
@@ -2175,9 +2272,58 @@ fn render_lists_page(
                         can_rollback: managed.can_rollback(),
                     })
                 })
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            let impact = if prefill_exception_domain.is_empty() {
+                None
+            } else if let Ok(d) = netkaaval_core::DomainName::parse(prefill_exception_domain) {
+                let snap = collect_security_snapshot(&map, &raw_exceptions);
+                match snap.threat_for(&d) {
+                    Some(m) => Some(format!(
+                        "Impact preview: '{}' currently matches {} (source '{}', rev {}). Adding an exception relaxes only this exact domain until expiry. If an upstream filtering DNS provider still blocks it, this exception cannot unblock it.",
+                        d.as_str(),
+                        m.category,
+                        m.source,
+                        m.revision
+                    )),
+                    None => Some(format!(
+                        "Impact preview: '{}' does not currently match any active local security list. If it is still blocked, check family rules or your upstream DNS provider.",
+                        d.as_str()
+                    )),
+                }
+            } else {
+                Some(format!(
+                    "Impact preview: '{}' is not a valid exact domain name.",
+                    prefill_exception_domain
+                ))
+            };
+            (rows, impact)
         })
         .unwrap_or_default();
+
+    let exceptions = raw_exceptions
+        .into_iter()
+        .map(|exc| {
+            let active = exc.is_active(now_unix_i64);
+            let remaining = exc.expires_at_unix.saturating_sub(now_unix_i64);
+            let expires_label = if active {
+                format_remaining_secs(remaining)
+            } else {
+                "Expired (re-blocked)".to_owned()
+            };
+            let scope_label = match &exc.scope {
+                RuleScope::Household => "Everyone (household)".to_owned(),
+                RuleScope::Profile(pid) => format!("Profile: {pid}"),
+            };
+            SecurityExceptionRow {
+                domain: exc.domain.as_str().to_owned(),
+                scope_key: exc.scope_key(),
+                scope_label,
+                reason: exc.reason,
+                expires_label,
+                active,
+            }
+        })
+        .collect();
 
     render_html(
         ListsTemplate {
@@ -2186,11 +2332,199 @@ fn render_lists_page(
             active_nav: "rules",
             csrf_token: session.csrf_token.clone(),
             lists: rows,
+            exceptions,
+            profile_ids,
+            prefill_exception_domain: prefill_exception_domain.to_owned(),
+            exception_impact,
             flash,
             error,
         },
         status,
     )
+}
+
+pub(crate) async fn add_security_exception_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<AddSecurityExceptionForm>,
+) -> Response {
+    let session = match validate_mutation(&state, &headers, &form.csrf_token) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let raw_domain = form.domain.trim();
+    if raw_domain.starts_with("*.") {
+        return render_lists_page(
+            &state,
+            &session,
+            raw_domain,
+            None,
+            Some(
+                "Security exceptions require an exact domain (wildcards are not allowed)."
+                    .to_owned(),
+            ),
+            StatusCode::BAD_REQUEST,
+        );
+    }
+    let domain = match netkaaval_core::DomainName::parse(raw_domain) {
+        Ok(d) => d,
+        Err(err) => {
+            return render_lists_page(
+                &state,
+                &session,
+                raw_domain,
+                None,
+                Some(format!("Invalid exact domain: {err}")),
+                StatusCode::BAD_REQUEST,
+            );
+        }
+    };
+    let reason = form.reason.trim();
+    if reason.is_empty() {
+        return render_lists_page(
+            &state,
+            &session,
+            domain.as_str(),
+            None,
+            Some("A reason is required for every security exception.".to_owned()),
+            StatusCode::BAD_REQUEST,
+        );
+    }
+    let scope_raw = form.scope.trim();
+    let scope = if scope_raw.is_empty() || scope_raw == "household" {
+        RuleScope::Household
+    } else {
+        let Some(pid) = ProfileId::new(scope_raw.strip_prefix("profile:").unwrap_or(scope_raw))
+        else {
+            return render_lists_page(
+                &state,
+                &session,
+                domain.as_str(),
+                None,
+                Some("Invalid exception scope.".to_owned()),
+                StatusCode::BAD_REQUEST,
+            );
+        };
+        RuleScope::Profile(pid)
+    };
+    let minutes = match form.minutes {
+        15 | 60 | 1440 | 10080 => form.minutes,
+        _ => {
+            return render_lists_page(
+                &state,
+                &session,
+                domain.as_str(),
+                None,
+                Some("Expiry must be 15 minutes, 1 hour, 24 hours, or 7 days.".to_owned()),
+                StatusCode::BAD_REQUEST,
+            );
+        }
+    };
+    let expires_at_unix = state.wall_clock.unix_secs().saturating_add(minutes * 60);
+    let new_exc = netkaaval_policy::security::SecurityException {
+        domain: domain.clone(),
+        scope,
+        reason: reason.to_owned(),
+        expires_at_unix,
+    };
+    let res = state
+        .store
+        .lock()
+        .map_err(|_| "Store lock poisoned.".to_owned())
+        .and_then(|mut s| {
+            let mut list = s
+                .get_setting(crate::security_store::SECURITY_EXCEPTIONS_SETTING)
+                .ok()
+                .flatten()
+                .map(|r| crate::security_store::deserialize_security_exceptions(&r))
+                .unwrap_or_default();
+            let key = (new_exc.domain.as_str().to_owned(), new_exc.scope_key());
+            list.retain(|e| (e.domain.as_str().to_owned(), e.scope_key()) != key);
+            list.push(new_exc);
+            s.set_setting(
+                crate::security_store::SECURITY_EXCEPTIONS_SETTING,
+                &crate::security_store::serialize_security_exceptions(&list),
+            )
+            .map_err(|e| e.to_string())
+        });
+    match res {
+        Ok(()) => {
+            state.sync_live_state();
+            render_lists_page(
+                &state,
+                &session,
+                "",
+                Some(format!(
+                    "Added temporary security exception for '{}'. It will re-block automatically when expired (an upstream filtering DNS may still block it).",
+                    domain.as_str()
+                )),
+                None,
+                StatusCode::OK,
+            )
+        }
+        Err(err) => render_lists_page(
+            &state,
+            &session,
+            domain.as_str(),
+            None,
+            Some(err),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+    }
+}
+
+pub(crate) async fn revoke_security_exception_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<RevokeSecurityExceptionForm>,
+) -> Response {
+    let session = match validate_mutation(&state, &headers, &form.csrf_token) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let target_domain = form.domain.trim().to_ascii_lowercase();
+    let target_scope = form.scope_key.trim().to_owned();
+    let res = state
+        .store
+        .lock()
+        .map_err(|_| "Store lock poisoned.".to_owned())
+        .and_then(|mut s| {
+            let mut list = s
+                .get_setting(crate::security_store::SECURITY_EXCEPTIONS_SETTING)
+                .ok()
+                .flatten()
+                .map(|r| crate::security_store::deserialize_security_exceptions(&r))
+                .unwrap_or_default();
+            list.retain(|e| !(e.domain.as_str() == target_domain && e.scope_key() == target_scope));
+            s.set_setting(
+                crate::security_store::SECURITY_EXCEPTIONS_SETTING,
+                &crate::security_store::serialize_security_exceptions(&list),
+            )
+            .map_err(|e| e.to_string())
+        });
+    match res {
+        Ok(()) => {
+            state.sync_live_state();
+            render_lists_page(
+                &state,
+                &session,
+                "",
+                Some(format!(
+                    "Revoked security exception for '{target_domain}'. Protection is restored."
+                )),
+                None,
+                StatusCode::OK,
+            )
+        }
+        Err(err) => render_lists_page(
+            &state,
+            &session,
+            "",
+            None,
+            Some(err),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+    }
 }
 
 pub(crate) async fn import_list_submit(
@@ -2224,6 +2558,7 @@ pub(crate) async fn import_list_submit(
                 return render_lists_page(
                     &state,
                     &session,
+                    "",
                     None,
                     Some(format!("Invalid exception domain '{trimmed}': {err}")),
                     StatusCode::BAD_REQUEST,
@@ -2255,11 +2590,24 @@ pub(crate) async fn import_list_submit(
         });
     match res {
         Ok(ver) => {
+            if let Err(err) = persist_lists_to_store(&state) {
+                return render_lists_page(
+                    &state,
+                    &session,
+                    "",
+                    None,
+                    Some(format!("List applied in memory, failed to persist: {err}")),
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                );
+            }
             state.sync_live_state();
             render_lists_page(
                 &state,
                 &session,
-                Some(format!("Applied list '{id}' (v{ver}).")),
+                "",
+                Some(format!(
+                    "Applied list '{id}' (v{ver}) and saved across restarts."
+                )),
                 None,
                 StatusCode::OK,
             )
@@ -2267,6 +2615,7 @@ pub(crate) async fn import_list_submit(
         Err(err) => render_lists_page(
             &state,
             &session,
+            "",
             None,
             Some(format!("Import rejected (previous list kept): {err}")),
             StatusCode::BAD_REQUEST,
@@ -2290,10 +2639,12 @@ pub(crate) async fn rollback_list_submit(
         .and_then(|mut map| map.get_mut(form.id.trim()).map(|m| m.rollback()))
         .unwrap_or(false);
     if ok {
+        let _ = persist_lists_to_store(&state);
         state.sync_live_state();
         render_lists_page(
             &state,
             &session,
+            "",
             Some(format!(
                 "Rolled back '{}' to previous revision.",
                 form.id.trim()
@@ -2305,6 +2656,7 @@ pub(crate) async fn rollback_list_submit(
         render_lists_page(
             &state,
             &session,
+            "",
             None,
             Some("No previous revision available to roll back to.".to_owned()),
             StatusCode::BAD_REQUEST,
@@ -2324,6 +2676,7 @@ pub(crate) async fn delete_list_submit(
     if let Ok(mut map) = state.lists.lock() {
         map.remove(form.id.trim());
     }
+    let _ = persist_lists_to_store(&state);
     state.sync_live_state();
     Redirect::to("/lists").into_response()
 }
@@ -2590,11 +2943,12 @@ pub(crate) async fn activity_quick_rule_submit(
             netkaaval_core::DomainName::parse(raw_domain.strip_prefix("*.").unwrap_or(raw_domain))
         {
             let now_unix = state.wall_clock.unix_secs();
+            let exceptions = load_security_exceptions_from_store(&state);
             let threat_match = state
                 .lists
                 .lock()
                 .ok()
-                .map(|map| collect_security_snapshot(&map))
+                .map(|map| collect_security_snapshot(&map, &exceptions))
                 .and_then(|snap| snap.evaluate(&exact, now_unix));
             if let Some(m) = threat_match {
                 return render_activity_page(

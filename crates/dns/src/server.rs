@@ -819,7 +819,7 @@ async fn process_packet(
         .security
         .read()
         .ok()
-        .and_then(|snap| snap.evaluate(&domain, now_unix));
+        .and_then(|snap| snap.evaluate_for(&domain, profile_id.as_ref(), now_unix));
     if let Some(sec_match) = security_match {
         state
             .metrics

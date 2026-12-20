@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use netkaaval_core::DomainName;
+use netkaaval_core::{DomainName, ProfileId, RuleScope};
 
 /// Category of a household-wide security block.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -67,6 +67,7 @@ impl SecurityMatch {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SecurityException {
     pub domain: DomainName,
+    pub scope: RuleScope,
     pub reason: String,
     pub expires_at_unix: i64,
 }
@@ -75,13 +76,27 @@ impl SecurityException {
     pub fn is_active(&self, now_unix: i64) -> bool {
         self.expires_at_unix > now_unix
     }
+
+    pub fn applies_to(&self, profile_id: Option<&ProfileId>) -> bool {
+        match &self.scope {
+            RuleScope::Household => true,
+            RuleScope::Profile(target) => profile_id == Some(target),
+        }
+    }
+
+    pub fn scope_key(&self) -> String {
+        match &self.scope {
+            RuleScope::Household => "household".to_owned(),
+            RuleScope::Profile(id) => format!("profile:{id}"),
+        }
+    }
 }
 
 /// Immutable snapshot of active security threat domains and explicit exceptions.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SecuritySnapshot {
     threats: BTreeMap<String, ThreatEntry>,
-    exceptions: BTreeMap<String, SecurityException>,
+    exceptions: BTreeMap<(String, String), SecurityException>,
 }
 
 impl SecuritySnapshot {
@@ -107,22 +122,35 @@ impl SecuritySnapshot {
         );
     }
 
-    /// Insert an explicit time-limited security exception for an exact domain.
+    /// Insert an explicit time-limited security exception for an exact domain and scope.
     pub fn insert_exception(&mut self, exception: SecurityException) {
-        self.exceptions
-            .insert(exception.domain.as_str().to_owned(), exception);
+        self.exceptions.insert(
+            (exception.domain.as_str().to_owned(), exception.scope_key()),
+            exception,
+        );
     }
 
     /// Evaluate a domain against household security rules using an explicit clock.
     ///
     /// Returns `Some(SecurityMatch)` if the domain is blocked by security (unless an
-    /// active, unexpired exact security exception applies). Returns `None` otherwise.
+    /// active, unexpired exact security exception applies to this scope).
     pub fn evaluate(&self, domain: &DomainName, now_unix: i64) -> Option<SecurityMatch> {
+        self.evaluate_for(domain, None, now_unix)
+    }
+
+    /// Evaluate a domain for an optional client profile using an explicit clock.
+    pub fn evaluate_for(
+        &self,
+        domain: &DomainName,
+        profile_id: Option<&ProfileId>,
+        now_unix: i64,
+    ) -> Option<SecurityMatch> {
         let key = domain.as_str();
-        if let Some(exc) = self.exceptions.get(key) {
-            if exc.is_active(now_unix) {
-                return None;
-            }
+        let exempted = self.exceptions.values().any(|exc| {
+            exc.domain.as_str() == key && exc.is_active(now_unix) && exc.applies_to(profile_id)
+        });
+        if exempted {
+            return None;
         }
         self.threats.get(key).map(|entry| SecurityMatch {
             domain: key.to_owned(),
@@ -130,6 +158,22 @@ impl SecuritySnapshot {
             source: entry.source.clone(),
             revision: entry.revision,
         })
+    }
+
+    /// Look up the matching threat entry regardless of exceptions (for impact preview).
+    pub fn threat_for(&self, domain: &DomainName) -> Option<SecurityMatch> {
+        let key = domain.as_str();
+        self.threats.get(key).map(|entry| SecurityMatch {
+            domain: key.to_owned(),
+            category: entry.category,
+            source: entry.source.clone(),
+            revision: entry.revision,
+        })
+    }
+
+    /// Iterate over all configured security exceptions.
+    pub fn exceptions(&self) -> impl Iterator<Item = &SecurityException> {
+        self.exceptions.values()
     }
 
     pub fn threat_count(&self) -> usize {
@@ -166,10 +210,34 @@ mod tests {
         // Active exception relaxes the exact block until expiry, then automatically re-blocks.
         snap.insert_exception(SecurityException {
             domain: threat.clone(),
+            scope: RuleScope::Household,
             reason: "verified false positive".to_owned(),
             expires_at_unix: 1_900,
         });
         assert!(snap.evaluate(&threat, 1_899).is_none());
         assert!(snap.evaluate(&threat, 1_900).is_some());
+    }
+
+    #[test]
+    fn profile_scoped_exception_does_not_relax_other_profiles() {
+        let threat = DomainName::parse("phish.example").unwrap();
+        let adult = ProfileId::new("adult").unwrap();
+        let kid = ProfileId::new("kid").unwrap();
+        let mut snap = SecuritySnapshot::empty();
+        snap.insert_threat(&threat, ThreatCategory::Phishing, "feed-b", 3);
+        snap.insert_exception(SecurityException {
+            domain: threat.clone(),
+            scope: RuleScope::Profile(adult.clone()),
+            reason: "reviewed false positive".to_owned(),
+            expires_at_unix: 2_000,
+        });
+
+        // Allowed for adult profile while active.
+        assert!(snap.evaluate_for(&threat, Some(&adult), 1_500).is_none());
+        // Still blocked for kid profile and unassigned devices.
+        assert!(snap.evaluate_for(&threat, Some(&kid), 1_500).is_some());
+        assert!(snap.evaluate_for(&threat, None, 1_500).is_some());
+        // Automatically re-blocked for adult after expiry.
+        assert!(snap.evaluate_for(&threat, Some(&adult), 2_000).is_some());
     }
 }
