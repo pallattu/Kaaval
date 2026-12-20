@@ -24,8 +24,6 @@
     <string>2</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
-    <key>LSUIElement</key>
-    <true/>
     <key>NSLocationUsageDescription</key>
     <string>NetKaaval uses Location permission only to display the name of your current and nearby Wi-Fi networks on this Mac. No location data is stored or sent anywhere.</string>
     <key>NSLocationWhenInUseUsageDescription</key>
