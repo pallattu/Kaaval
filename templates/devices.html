@@ -11,16 +11,55 @@
 {% endif %}
 
 <section class="panel">
-  <h2>Find devices automatically</h2>
-  <p>Checks your local Wi-Fi network without sending anything to the internet.</p>
-  <form method="post" action="/devices/scan">
+  <h2>Connected network</h2>
+  {% if let Some(subnet) = scan_subnet %}
+  <p>
+    <span class="badge badge-allow">[+] Connected</span>
+    {% if let Some(iface) = active_interface %}Interface: <strong>{{ iface }}</strong> | {% endif %}
+    Subnet: <strong>{{ subnet }}</strong>
+    {% if let Some(gw) = gateway_ip %} | Router: <strong>{{ gw }}</strong>{% endif %}
+  </p>
+  {% else %}
+  <p>Click <strong>Scan my Wi-Fi network</strong> below to detect your active subnet and connected devices.</p>
+  {% endif %}
+
+  {% if !wifi_networks.is_empty() %}
+  <h3>Wi-Fi networks nearby</h3>
+  <div class="device-grid">
+    {% for net in wifi_networks %}
+    <div class="device-card">
+      <div class="device-card-title">{{ net.ssid }}</div>
+      <div class="device-meta">
+        {% if net.active %}
+        <span class="badge badge-allow">[+] Connected</span>
+        {% else %}
+        <span class="badge badge-warn">Not connected</span>
+        {% endif %}
+        {% if let Some(sig) = net.signal %} | Signal: {{ sig }}%{% endif %}
+        {% if !net.security.is_empty() %} | {{ net.security }}{% endif %}
+      </div>
+      {% if net.active %}
+      <form method="post" action="/devices/scan">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button class="btn btn-primary btn-sm" type="submit">Scan devices on this Wi-Fi</button>
+      </form>
+      {% else %}
+      <div class="hint">Switch to this Wi-Fi (or add a NetKaaval node on it) to scan its devices.</div>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  {% if let Some(wnote) = wifi_note %}
+  <p class="hint spacer-top">{{ wnote }}</p>
+  {% endif %}
+
+  <form class="spacer-top" method="post" action="/devices/scan">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <button class="btn btn-primary" type="submit">Scan my Wi-Fi network</button>
   </form>
 
-  {% if let Some(subnet) = scan_subnet %}
-  <p class="device-meta spacer-top">Scanned local network: <strong>{{ subnet }}</strong></p>
-  {% endif %}
   {% if let Some(note) = scan_note %}
   <div class="notice notice-warn spacer-top">{{ note }}</div>
   {% endif %}

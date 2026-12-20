@@ -136,6 +136,13 @@ struct DeviceRow {
     private_mac_warning: bool,
 }
 
+struct WifiRow {
+    ssid: String,
+    active: bool,
+    signal: Option<u8>,
+    security: String,
+}
+
 #[derive(Template)]
 #[template(path = "devices.html")]
 struct DevicesTemplate {
@@ -145,8 +152,12 @@ struct DevicesTemplate {
     csrf_token: String,
     profile_ids: Vec<String>,
     devices: Vec<DeviceRow>,
+    active_interface: Option<String>,
+    gateway_ip: Option<String>,
     scan_subnet: Option<String>,
     scan_note: Option<String>,
+    wifi_networks: Vec<WifiRow>,
+    wifi_note: Option<String>,
     discovered: Vec<DiscoveredRow>,
     flash: Option<String>,
     error: Option<String>,
@@ -635,7 +646,15 @@ fn render_devices_page(
         })
         .collect();
 
-    let (scan_subnet, scan_note, discovered) = state
+    let (
+        active_interface,
+        gateway_ip,
+        scan_subnet,
+        scan_note,
+        wifi_networks,
+        wifi_note,
+        discovered,
+    ) = state
         .last_scan
         .lock()
         .ok()
@@ -654,9 +673,28 @@ fn render_devices_page(
                     interface: d.interface.unwrap_or_default(),
                 })
                 .collect();
-            (report.local_subnet, report.note, items)
+            let wifis = report
+                .overview
+                .wifi_networks
+                .into_iter()
+                .map(|w| WifiRow {
+                    ssid: w.ssid,
+                    active: w.active,
+                    signal: w.signal,
+                    security: w.security.unwrap_or_default(),
+                })
+                .collect();
+            (
+                report.overview.active_interface,
+                report.overview.gateway_ip.map(|ip| ip.to_string()),
+                report.local_subnet.or(report.overview.subnet_cidr),
+                report.note,
+                wifis,
+                report.overview.wifi_note,
+                items,
+            )
         })
-        .unwrap_or((None, None, Vec::new()));
+        .unwrap_or((None, None, None, None, Vec::new(), None, Vec::new()));
 
     render_html(
         DevicesTemplate {
@@ -666,8 +704,12 @@ fn render_devices_page(
             csrf_token: session.csrf_token.clone(),
             profile_ids: profiles,
             devices: rows,
+            active_interface,
+            gateway_ip,
             scan_subnet,
             scan_note,
+            wifi_networks,
+            wifi_note,
             discovered,
             flash,
             error,

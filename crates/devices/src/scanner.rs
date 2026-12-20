@@ -14,6 +14,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+use crate::wifi::{inspect_network_overview, network_cidr_string, NetworkOverview};
 use crate::MacAddr;
 
 /// Common home-network service ports used to identify responding devices without root.
@@ -34,6 +35,7 @@ pub struct DiscoveredDevice {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ScanReport {
     pub local_subnet: Option<String>,
+    pub overview: NetworkOverview,
     pub devices: Vec<DiscoveredDevice>,
     pub note: Option<String>,
 }
@@ -354,16 +356,16 @@ pub fn parse_linux_neigh(contents: &str) -> Vec<DiscoveredDevice> {
 /// Run a safe local network scan without elevated privileges or shell interpolation.
 pub fn scan_local_network() -> ScanReport {
     let local_ip = detect_primary_lan_ipv4();
-    let local_subnet = local_ip.map(|ip| {
-        let o = ip.octets();
-        format!("{}.{}.{}.0/24", o[0], o[1], o[2])
-    });
+    let overview = inspect_network_overview(local_ip);
+    let local_subnet = overview.subnet_cidr.clone();
 
     let mut by_ip: BTreeMap<IpAddr, DiscoveredDevice> = BTreeMap::new();
 
-    // 1. Direct private-subnet TCP probe (works even when macOS hides ARP rows from subprocesses).
+    // 1. Direct private-subnet TCP probe across the real subnet mask (capped safely at /22).
     if let Some(ip) = local_ip {
-        for dev in probe_subnet_tcp(ip) {
+        let prefix = overview.prefix_len.unwrap_or(24).max(22);
+        let gateway = overview.gateway_ip;
+        for dev in probe_subnet_tcp(ip, prefix, gateway) {
             by_ip.insert(dev.ip, dev);
         }
     }
@@ -392,7 +394,10 @@ pub fn scan_local_network() -> ScanReport {
         by_ip.remove(&IpAddr::V4(ip));
     }
 
-    let devices: Vec<DiscoveredDevice> = by_ip.into_values().collect();
+    // 3. Enrich discovered devices with friendly mDNS/Bonjour reverse names where available.
+    let mut devices: Vec<DiscoveredDevice> = by_ip.into_values().collect();
+    enrich_mdns_names(&mut devices);
+
     let note = if devices.is_empty() {
         Some("No other devices responded on the local Wi-Fi network. If you are on Guest Wi-Fi or an isolated network, client devices may be hidden from scans.".to_owned())
     } else {
@@ -401,6 +406,7 @@ pub fn scan_local_network() -> ScanReport {
 
     ScanReport {
         local_subnet,
+        overview,
         devices,
         note,
     }
@@ -415,31 +421,56 @@ fn detect_primary_lan_ipv4() -> Option<Ipv4Addr> {
     }
 }
 
-/// Fast bounded parallel TCP probe across a private `/24` subnet.
+/// Fast bounded parallel TCP probe across the host's real private subnet (capped at /22).
 /// Detects open home-device service ports AND immediate `ConnectionRefused` (RST) replies.
-fn probe_subnet_tcp(local_ip: Ipv4Addr) -> Vec<DiscoveredDevice> {
+fn probe_subnet_tcp(
+    local_ip: Ipv4Addr,
+    prefix_len: u8,
+    gateway: Option<Ipv4Addr>,
+) -> Vec<DiscoveredDevice> {
     if !local_ip.is_private() {
         return Vec::new();
     }
-    let o = local_ip.octets();
-    let targets: Vec<Ipv4Addr> = (1u8..=254)
-        .filter(|&h| h != o[3])
-        .map(|h| Ipv4Addr::new(o[0], o[1], o[2], h))
+    let clamped = prefix_len.clamp(22, 30);
+    let (net_base, _) = network_cidr_string(local_ip, clamped);
+    let start = u32::from(net_base) + 1;
+    let host_count = (1u32 << (32 - clamped)).saturating_sub(2);
+    let targets: Vec<Ipv4Addr> = (0..host_count)
+        .map(|offset| Ipv4Addr::from(start + offset))
+        .filter(|&ip| ip != local_ip && ip.octets()[3] != 0 && ip.octets()[3] != 255)
         .collect();
 
     let (tx, rx) = mpsc::channel();
-    let chunk_size = targets.len().div_ceil(64).max(1);
+    let threads = if targets.len() > 300 { 96 } else { 64 };
+    let chunk_size = targets.len().div_ceil(threads).max(1);
     let mut handles = Vec::new();
+    let local_slash24 = [
+        local_ip.octets()[0],
+        local_ip.octets()[1],
+        local_ip.octets()[2],
+    ];
+    let secondary_ports: &[u16] = &[62078, 8008, 80, 22];
 
     for chunk in targets.chunks(chunk_size) {
         let batch = chunk.to_vec();
         let tx = tx.clone();
         handles.push(thread::spawn(move || {
-            let timeout = Duration::from_millis(80);
             for ip in batch {
+                let o = ip.octets();
+                let is_primary = [o[0], o[1], o[2]] == local_slash24;
+                let ports = if is_primary {
+                    PROBE_PORTS
+                } else {
+                    secondary_ports
+                };
+                let timeout = if is_primary {
+                    Duration::from_millis(75)
+                } else {
+                    Duration::from_millis(45)
+                };
                 let mut matched_port = None;
                 let mut alive_rst = false;
-                for &port in PROBE_PORTS {
+                for &port in ports {
                     let addr = SocketAddr::new(IpAddr::V4(ip), port);
                     match TcpStream::connect_timeout(&addr, timeout) {
                         Ok(_) => {
@@ -448,8 +479,6 @@ fn probe_subnet_tcp(local_ip: Ipv4Addr) -> Vec<DiscoveredDevice> {
                         }
                         Err(err) if err.kind() == ErrorKind::ConnectionRefused => {
                             alive_rst = true;
-                            // Stop probing extra ports once we know the host is alive unless
-                            // we haven't checked the main identifiers yet.
                             if port == 80 || port == 443 || port == 22 {
                                 break;
                             }
@@ -457,13 +486,14 @@ fn probe_subnet_tcp(local_ip: Ipv4Addr) -> Vec<DiscoveredDevice> {
                         Err(_) => {}
                     }
                 }
+                let is_gw = gateway == Some(ip) || (gateway.is_none() && o[3] == 1);
                 if let Some(port) = matched_port {
-                    let label = classify_service_port(port, ip.octets()[3] == 1);
+                    let label = classify_service_port(port, is_gw);
                     let _ = tx.send(DiscoveredDevice {
                         ip: IpAddr::V4(ip),
                         mac: None,
                         vendor: Some(label),
-                        suggested_name: format!("{label} (.{})", ip.octets()[3]),
+                        suggested_name: format!("{label} (.{})", o[3]),
                         is_private_mac: false,
                         interface: None,
                     });
@@ -472,7 +502,7 @@ fn probe_subnet_tcp(local_ip: Ipv4Addr) -> Vec<DiscoveredDevice> {
                         ip: IpAddr::V4(ip),
                         mac: None,
                         vendor: None,
-                        suggested_name: format!("Wi-Fi device (.{})", ip.octets()[3]),
+                        suggested_name: format!("Wi-Fi device (.{})", o[3]),
                         is_private_mac: false,
                         interface: None,
                     });
@@ -490,6 +520,126 @@ fn probe_subnet_tcp(local_ip: Ipv4Addr) -> Vec<DiscoveredDevice> {
         let _ = h.join();
     }
     found
+}
+
+fn enrich_mdns_names(devices: &mut [DiscoveredDevice]) {
+    let ips: Vec<IpAddr> = devices.iter().map(|d| d.ip).collect();
+    let handles: Vec<_> = ips
+        .into_iter()
+        .map(|ip| {
+            thread::spawn(move || match ip {
+                IpAddr::V4(v4) => mdns_ptr_lookup(v4),
+                IpAddr::V6(_) => None,
+            })
+        })
+        .collect();
+    for (dev, handle) in devices.iter_mut().zip(handles) {
+        if let Ok(Some(hostname)) = handle.join() {
+            let clean = hostname
+                .trim_end_matches('.')
+                .trim_end_matches(".local")
+                .replace('-', " ");
+            if !clean.is_empty() {
+                dev.suggested_name = clean;
+            }
+        }
+    }
+}
+
+fn mdns_ptr_lookup(ip: Ipv4Addr) -> Option<String> {
+    let o = ip.octets();
+    let rev = format!("{}.{}.{}.{}.in-addr.arpa", o[3], o[2], o[1], o[0]);
+    let mut pkt = vec![0u8, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+    for label in rev.split('.') {
+        pkt.push(label.len() as u8);
+        pkt.extend_from_slice(label.as_bytes());
+    }
+    pkt.extend_from_slice(&[0, 0, 12, 0x80, 1]); // PTR, unicast-response IN
+
+    let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
+    let _ = sock.set_read_timeout(Some(Duration::from_millis(200)));
+    sock.send_to(&pkt, (ip, 5353)).ok()?;
+    let mut buf = [0u8; 512];
+    let (len, _) = sock.recv_from(&mut buf).ok()?;
+    parse_dns_ptr_name(&buf[..len])
+}
+
+/// Extract the target domain name from the first PTR answer record in a DNS/mDNS packet.
+pub fn parse_dns_ptr_name(packet: &[u8]) -> Option<String> {
+    if packet.len() < 12 {
+        return None;
+    }
+    let qdcount = u16::from_be_bytes([packet[4], packet[5]]) as usize;
+    let ancount = u16::from_be_bytes([packet[6], packet[7]]) as usize;
+    if ancount == 0 {
+        return None;
+    }
+    let mut pos = 12;
+    for _ in 0..qdcount {
+        pos = skip_dns_name(packet, pos)?;
+        pos = pos.checked_add(4)?; // QTYPE + QCLASS
+    }
+    for _ in 0..ancount {
+        pos = skip_dns_name(packet, pos)?;
+        if pos + 10 > packet.len() {
+            return None;
+        }
+        let rtype = u16::from_be_bytes([packet[pos], packet[pos + 1]]);
+        let rdlen = u16::from_be_bytes([packet[pos + 8], packet[pos + 9]]) as usize;
+        pos += 10;
+        if pos + rdlen > packet.len() {
+            return None;
+        }
+        if rtype == 12 {
+            return read_dns_name(packet, pos, 0);
+        }
+        pos += rdlen;
+    }
+    None
+}
+
+fn skip_dns_name(packet: &[u8], mut pos: usize) -> Option<usize> {
+    loop {
+        let len = *packet.get(pos)?;
+        if len == 0 {
+            return Some(pos + 1);
+        }
+        if (len & 0xc0) == 0xc0 {
+            return pos.checked_add(2);
+        }
+        pos = pos.checked_add(1 + usize::from(len))?;
+    }
+}
+
+fn read_dns_name(packet: &[u8], mut pos: usize, depth: u8) -> Option<String> {
+    if depth > 8 {
+        return None;
+    }
+    let mut labels = Vec::new();
+    loop {
+        let len = *packet.get(pos)?;
+        if len == 0 {
+            break;
+        }
+        if (len & 0xc0) == 0xc0 {
+            let b2 = *packet.get(pos + 1)?;
+            let ptr = (usize::from(len & 0x3f) << 8) | usize::from(b2);
+            if let Some(rest) = read_dns_name(packet, ptr, depth + 1) {
+                labels.push(rest);
+            }
+            break;
+        }
+        let start = pos + 1;
+        let end = start.checked_add(usize::from(len))?;
+        let slice = packet.get(start..end)?;
+        labels.push(String::from_utf8_lossy(slice).into_owned());
+        pos = end;
+    }
+    if labels.is_empty() {
+        None
+    } else {
+        Some(labels.join("."))
+    }
 }
 
 fn read_os_neighbor_table() -> Vec<DiscoveredDevice> {

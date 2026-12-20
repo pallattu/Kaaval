@@ -1,6 +1,7 @@
 //! Map network observations to devices and profiles, including unknown clients.
 
 mod scanner;
+mod wifi;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -9,8 +10,14 @@ use std::net::IpAddr;
 use netkaaval_core::ProfileId;
 
 pub use scanner::{
-    lookup_vendor, parse_linux_neigh, parse_macos_arp, parse_macos_netstat, scan_local_network,
-    suggest_device_name, DiscoveredDevice, LiveNetworkScanner, NetworkScanner, ScanReport,
+    lookup_vendor, parse_dns_ptr_name, parse_linux_neigh, parse_macos_arp, parse_macos_netstat,
+    scan_local_network, suggest_device_name, DiscoveredDevice, LiveNetworkScanner, NetworkScanner,
+    ScanReport,
+};
+pub use wifi::{
+    inspect_network_overview, network_cidr_string, parse_default_gateway,
+    parse_linux_ip_addr_subnet, parse_macos_ifconfig_subnet, parse_nmcli_wifi, NetworkOverview,
+    WifiNetwork,
 };
 
 /// Validated IEEE 802 MAC-48 hardware address.

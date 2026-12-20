@@ -1304,6 +1304,12 @@ mod tests {
             fn scan(&self) -> ScanReport {
                 ScanReport {
                     local_subnet: Some("192.0.2.0/24".to_owned()),
+                    overview: netkaaval_devices::NetworkOverview {
+                        active_interface: Some("en0".to_owned()),
+                        subnet_cidr: Some("192.0.2.0/24".to_owned()),
+                        gateway_ip: Some("192.0.2.1".parse().unwrap()),
+                        ..Default::default()
+                    },
                     devices: vec![netkaaval_devices::DiscoveredDevice {
                         ip: "192.0.2.42".parse().unwrap(),
                         mac: netkaaval_devices::MacAddr::parse("f0:18:98:aa:bb:cc"),
