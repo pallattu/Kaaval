@@ -1861,6 +1861,9 @@ struct WizardTemplate {
     step: u8,
     mode: String,
     dns_listen_label: String,
+    ip_family_label: &'static str,
+    port_status_label: String,
+    lan_reachability_warning: Option<String>,
     scan_subnet: Option<String>,
     gateway_ip: Option<String>,
     upstream_label: String,
@@ -1887,11 +1890,38 @@ pub(crate) async fn wizard_page(
         "host" | "one-device" | "whole-home" => query.mode.trim().to_owned(),
         _ => "whole-home".to_owned(),
     };
-    let dns_listen_label = state
+    let (dns_listen_label, ip_family_label, port_status_label, lan_reachability_warning) = state
         .dns_handle
         .as_ref()
-        .map(|h| h.local_addr().to_string())
-        .unwrap_or_else(|| "Not attached".to_owned());
+        .map(|h| {
+            let addr = h.local_addr();
+            let fam = if addr.is_ipv6() { "IPv6" } else { "IPv4" };
+            let port_ok = if addr.port() == 53 {
+                "Port 53 active (standard DNS port, ready for router/device settings)".to_owned()
+            } else {
+                format!(
+                    "Unprivileged port {} active (standard devices require port 53)",
+                    addr.port()
+                )
+            };
+            let warn = if addr.ip().is_loopback() && mode != "host" {
+                Some(
+                    "Loopback-only listener cannot serve other devices on Wi-Fi. Fix: enable allow_lan = true, allow_privileged_port = true, and your subnet in allowed_clients inside netkaaval.conf, then restart and retry."
+                        .to_owned(),
+                )
+            } else {
+                None
+            };
+            (addr.to_string(), fam, port_ok, warn)
+        })
+        .unwrap_or_else(|| {
+            (
+                "Not attached".to_owned(),
+                "Unknown",
+                "DNS server not attached".to_owned(),
+                Some("Start the NetKaaval DNS service before checking connectivity.".to_owned()),
+            )
+        });
     let (scan_subnet, gateway_ip) = state
         .last_scan
         .lock()
@@ -1967,6 +1997,9 @@ pub(crate) async fn wizard_page(
             step,
             mode,
             dns_listen_label,
+            ip_family_label,
+            port_status_label,
+            lan_reachability_warning,
             scan_subnet,
             gateway_ip,
             upstream_label,

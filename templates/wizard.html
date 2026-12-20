@@ -44,10 +44,14 @@
 <section class="panel">
   <h2>Check your home network</h2>
   <ul>
-    <li><strong>DNS listener:</strong> <code>{{ dns_listen_label }}</code></li>
+    <li><strong>DNS listener:</strong> <code>{{ dns_listen_label }}</code> ({{ ip_family_label }})</li>
+    <li><strong>Port check:</strong> {{ port_status_label }}</li>
     <li><strong>Active network:</strong> {% if let Some(s) = scan_subnet %}{{ s }}{% else %}Not scanned yet{% endif %}{% if let Some(gw) = gateway_ip %} (router <code>{{ gw }}</code>){% endif %}</li>
     <li><strong>Upstream resolver:</strong> <code>{{ upstream_label }}</code></li>
   </ul>
+  {% if let Some(warn) = lan_reachability_warning %}
+  <div class="notice notice-warn" role="status">{{ warn }}</div>
+  {% endif %}
   <div class="notice notice-warn">
     <strong>Power and sleep check:</strong> If this host is a laptop, closing the lid or sleeping interrupts DNS for any device pointed at it. Keep it plugged in and awake, or use an always-on Linux mini PC or Raspberry Pi for whole-home DNS.
   </div>
