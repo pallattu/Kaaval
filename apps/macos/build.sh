@@ -12,6 +12,13 @@ mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 
 cp "$SCRIPT_DIR/Info.plist" "$APP_DIR/Contents/Info.plist"
 
+ICONSET_DIR="$SCRIPT_DIR/dist/AppIcon.iconset"
+if command -v iconutil >/dev/null 2>&1 && [[ -f "$SCRIPT_DIR/make-icon.swift" ]]; then
+  swift "$SCRIPT_DIR/make-icon.swift" "$ICONSET_DIR"
+  iconutil -c icns "$ICONSET_DIR" -o "$RESOURCES_DIR/AppIcon.icns"
+  rm -rf "$ICONSET_DIR"
+fi
+
 swiftc -O -parse-as-library \
   -framework AppKit \
   -framework SwiftUI \

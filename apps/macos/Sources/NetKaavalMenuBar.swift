@@ -468,14 +468,18 @@ final class DaemonController: ObservableObject {
         }.resume()
     }
 
-    private func runBundledHelperWithAdmin(scriptName: String, envPrefix: String = "") {
+    private func runBundledHelperWithAdmin(scriptName: String, args: [String] = [], envPrefix: String = "") {
         guard let scriptURL = Bundle.main.resourceURL?.appendingPathComponent(scriptName),
               FileManager.default.fileExists(atPath: scriptURL.path) else {
             lastMessage = "Missing bundled helper: \(scriptName)"
             return
         }
-        let escapedPath = scriptURL.path.replacingOccurrences(of: "'", with: "'\\''")
-        let cmd = "\(envPrefix)/bin/bash '\(escapedPath)'"
+        let escapeArg: (String) -> String = { arg in
+            "'" + arg.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        }
+        let escapedArgs = args.map(escapeArg).joined(separator: " ")
+        let argSuffix = escapedArgs.isEmpty ? "" : " \(escapedArgs)"
+        let cmd = "\(envPrefix)/bin/bash \(escapeArg(scriptURL.path))\(argSuffix)"
         let appleCmd = cmd.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
         let source = "do shell script \"\(appleCmd)\" with administrator privileges"
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -493,6 +497,45 @@ final class DaemonController: ObservableObject {
                 }
             }
         }
+    }
+
+    private func configuredDnsAddress() -> (ip: String, port: Int)? {
+        guard let raw = try? String(contentsOf: configURL, encoding: .utf8) else { return nil }
+        for line in raw.split(whereSeparator: \.isNewline) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+            let parts = trimmed.split(separator: "=", maxSplits: 1)
+            guard parts.count == 2 else { continue }
+            if parts[0].trimmingCharacters(in: .whitespaces) == "dns_listen" {
+                let val = parts[1].trimmingCharacters(in: .whitespaces)
+                if let colon = val.lastIndex(of: ":") {
+                    let ip = String(val[..<colon]).trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+                    let port = Int(val[val.index(after: colon)...]) ?? 53
+                    return (ip, port)
+                }
+            }
+        }
+        return nil
+    }
+
+    func applyHostDns(service: String = "Wi-Fi") {
+        guard let dns = configuredDnsAddress(), dns.port == 53 else {
+            lastMessage = "Configure dns_listen on port 53 in netkaaval.conf first."
+            return
+        }
+        let backup = appDir.appendingPathComponent("dns-backup.txt").path
+        runBundledHelperWithAdmin(
+            scriptName: "host-dns.sh",
+            args: ["apply", "--service", service, "--dns", dns.ip, "--backup-file", backup]
+        )
+    }
+
+    func restoreHostDns(service: String = "Wi-Fi") {
+        let backup = appDir.appendingPathComponent("dns-backup.txt").path
+        runBundledHelperWithAdmin(
+            scriptName: "host-dns.sh",
+            args: ["restore", "--service", service, "--backup-file", backup]
+        )
     }
 
     func installBackgroundService() {
@@ -896,6 +939,26 @@ struct NetKaavalMenuBarApp: App {
             }
 
             if daemon.isExternalDaemon {
+                Button("Protect This Mac (Wi-Fi DNS)…") {
+                    let alert = NSAlert()
+                    alert.messageText = "Route this Mac's Wi-Fi DNS through NetKaaval?"
+                    alert.informativeText = "Your current DNS settings will be backed up first and automatically restored if verification fails. macOS will ask for your password."
+                    alert.addButton(withTitle: "Cancel")
+                    alert.addButton(withTitle: "Enable")
+                    if alert.runModal() == .alertSecondButtonReturn {
+                        daemon.applyHostDns()
+                    }
+                }
+                Button("Restore Previous Wi-Fi DNS…") {
+                    let alert = NSAlert()
+                    alert.messageText = "Restore this Mac's previous Wi-Fi DNS?"
+                    alert.informativeText = "This restores the backed-up DNS settings (or Automatic) and removes NetKaaval filtering on this Mac. macOS will ask for your password."
+                    alert.addButton(withTitle: "Cancel")
+                    alert.addButton(withTitle: "Restore")
+                    if alert.runModal() == .alertSecondButtonReturn {
+                        daemon.restoreHostDns()
+                    }
+                }
                 Button("Uninstall Background Service…") {
                     let alert = NSAlert()
                     alert.messageText = "Uninstall NetKaaval background service?"

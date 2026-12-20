@@ -8,6 +8,8 @@
     <string>NetKaaval</string>
     <key>CFBundleExecutable</key>
     <string>NetKaavalMenuBar</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>dev.pallattu.netkaaval.menubar</string>
     <key>CFBundleInfoDictionaryVersion</key>
