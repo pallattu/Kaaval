@@ -370,9 +370,26 @@ struct NetKaavalMenuBarApp: App {
             let outer = shieldPath(inset: 0)
             switch state {
             case .running:
-                // Solid light green shield with no tick mark.
-                NSColor(srgbRed: 0.29, green: 0.87, blue: 0.50, alpha: 1.0).setFill()
+                // Classic forged shield: solid green rim with subtle two-tone charcoal/slate interior.
+                let inner = shieldPath(inset: 1.8)
+                NSColor(srgbRed: 0.13, green: 0.77, blue: 0.37, alpha: 1.0).setFill()
                 outer.fill()
+
+                if let ctx = NSGraphicsContext.current?.cgContext {
+                    ctx.saveGState()
+                    inner.addClip()
+                    let leftGrad = NSGradient(
+                        starting: NSColor(srgbRed: 0.30, green: 0.34, blue: 0.39, alpha: 1.0),
+                        ending: NSColor(srgbRed: 0.13, green: 0.16, blue: 0.20, alpha: 1.0)
+                    )
+                    leftGrad?.draw(in: NSRect(x: 0, y: 0, width: 10.0, height: 20.0), angle: -90)
+                    let rightGrad = NSGradient(
+                        starting: NSColor(srgbRed: 0.19, green: 0.22, blue: 0.26, alpha: 1.0),
+                        ending: NSColor(srgbRed: 0.08, green: 0.10, blue: 0.13, alpha: 1.0)
+                    )
+                    rightGrad?.draw(in: NSRect(x: 10.0, y: 0, width: 10.0, height: 20.0), angle: -90)
+                    ctx.restoreGState()
+                }
             case .paused:
                 // Solid amber shield with crisp white pause bars.
                 NSColor(srgbRed: 0.92, green: 0.58, blue: 0.05, alpha: 1.0).setFill()
