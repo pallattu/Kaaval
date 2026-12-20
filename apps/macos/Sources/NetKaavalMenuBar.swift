@@ -167,8 +167,81 @@ struct NetKaavalMenuBarApp: App {
     @StateObject private var wifi = WifiMonitor()
     @StateObject private var daemon = DaemonController()
 
+    private static let runningIcon: NSImage = makeShieldIcon(running: true)
+    private static let stoppedIcon: NSImage = makeShieldIcon(running: false)
+
+    private static func shieldPath(inset: CGFloat) -> NSBezierPath {
+        let top: CGFloat = 19.0 - inset
+        let bottom: CGFloat = 1.2 + inset * 1.15
+        let side: CGFloat = 2.3 + inset
+        let right: CGFloat = 20.0 - side
+        let shoulderY: CGFloat = 16.3 - inset * 0.65
+        let mid: CGFloat = 10.0
+
+        let path = NSBezierPath()
+        path.move(to: NSPoint(x: mid, y: top))
+        path.curve(
+            to: NSPoint(x: right, y: shoulderY),
+            controlPoint1: NSPoint(x: mid + (right - mid) * 0.42, y: top - 0.7),
+            controlPoint2: NSPoint(x: right - 1.5, y: shoulderY + 0.8)
+        )
+        path.curve(
+            to: NSPoint(x: mid, y: bottom),
+            controlPoint1: NSPoint(x: right, y: 9.2),
+            controlPoint2: NSPoint(x: mid + (right - mid) * 0.68, y: bottom + 3.2)
+        )
+        path.curve(
+            to: NSPoint(x: side, y: shoulderY),
+            controlPoint1: NSPoint(x: mid - (mid - side) * 0.68, y: bottom + 3.2),
+            controlPoint2: NSPoint(x: side, y: 9.2)
+        )
+        path.curve(
+            to: NSPoint(x: mid, y: top),
+            controlPoint1: NSPoint(x: side + 1.5, y: shoulderY + 0.8),
+            controlPoint2: NSPoint(x: mid - (mid - side) * 0.42, y: top - 0.7)
+        )
+        path.close()
+        return path
+    }
+
+    private static func makeShieldIcon(running: Bool) -> NSImage {
+        let size = NSSize(width: 20, height: 20)
+        let image = NSImage(size: size, flipped: false) { _ in
+            NSColor.black.setFill()
+            let outer = shieldPath(inset: 0)
+            outer.fill()
+
+            guard let ctx = NSGraphicsContext.current?.cgContext else {
+                return true
+            }
+            ctx.saveGState()
+            ctx.setBlendMode(.clear)
+
+            if running {
+                let check = NSBezierPath()
+                check.move(to: NSPoint(x: 6.5, y: 10.1))
+                check.line(to: NSPoint(x: 9.1, y: 7.4))
+                check.line(to: NSPoint(x: 13.7, y: 12.8))
+                check.lineWidth = 2.1
+                check.lineCapStyle = .round
+                check.lineJoinStyle = .round
+                NSColor.black.setStroke()
+                check.stroke()
+            } else {
+                let inner = shieldPath(inset: 1.9)
+                NSColor.black.setFill()
+                inner.fill()
+            }
+
+            ctx.restoreGState()
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+
     var body: some Scene {
-        MenuBarExtra("NetKaaval", systemImage: daemon.isRunning ? "shield.checkered" : "shield") {
+        MenuBarExtra {
             Text(daemon.isRunning ? "NetKaaval: Running" : "NetKaaval: Stopped")
                 .font(.headline)
             Text(daemon.lastMessage)
@@ -212,6 +285,9 @@ struct NetKaavalMenuBarApp: App {
                 NSApplication.shared.terminate(nil)
             }
             .keyboardShortcut("q")
+        } label: {
+            Image(nsImage: daemon.isRunning ? Self.runningIcon : Self.stoppedIcon)
+                .accessibilityLabel("NetKaaval")
         }
     }
 }
