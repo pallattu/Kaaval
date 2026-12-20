@@ -3,6 +3,7 @@ import CoreLocation
 import CoreWLAN
 import ServiceManagement
 import SwiftUI
+import WebKit
 
 struct DiscoveredWifi: Identifiable, Hashable {
     var id: String { ssid }
@@ -376,6 +377,89 @@ final class DaemonController: ObservableObject {
     func openDashboard() {
         NSWorkspace.shared.open(dashboardBaseURL())
     }
+
+    func openDashboardWindow() {
+        DashboardWindowController.shared.show(url: dashboardBaseURL())
+    }
+}
+
+@MainActor
+final class DashboardWindowController: NSObject, WKNavigationDelegate {
+    static let shared = DashboardWindowController()
+
+    private var window: NSWindow?
+    private var webView: WKWebView?
+    private var allowedHost: String?
+    private var allowedPort: Int?
+
+    func show(url: URL) {
+        allowedHost = url.host?.lowercased()
+        allowedPort = url.port
+
+        if let existing = window, let wv = webView {
+            wv.load(URLRequest(url: url))
+            existing.makeKeyAndOrderFront(nil)
+            NSApplication.shared.activate(ignoringOtherApps: true)
+            return
+        }
+
+        let config = WKWebViewConfiguration()
+        let wv = WKWebView(frame: NSRect(x: 0, y: 0, width: 1120, height: 760), configuration: config)
+        wv.navigationDelegate = self
+
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1120, height: 760),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        win.title = "NetKaaval Dashboard"
+        win.contentView = wv
+        win.center()
+        win.isReleasedWhenClosed = false
+
+        self.webView = wv
+        self.window = win
+
+        wv.load(URLRequest(url: url))
+        win.makeKeyAndOrderFront(nil)
+        NSApplication.shared.activate(ignoringOtherApps: true)
+    }
+
+    // Block untrusted external navigation inside the desktop window (NK-917).
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        guard let target = navigationAction.request.url else {
+            decisionHandler(.cancel)
+            return
+        }
+        let targetHost = target.host?.lowercased()
+        let targetPort = target.port
+        if targetHost == allowedHost && targetPort == allowedPort {
+            decisionHandler(.allow)
+            return
+        }
+        decisionHandler(.cancel)
+    }
+
+    // Trust self-signed local cert only for the configured NetKaaval host.
+    func webView(
+        _ webView: WKWebView,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        let host = challenge.protectionSpace.host.lowercased()
+        if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+           let trust = challenge.protectionSpace.serverTrust,
+           (host == allowedHost || host == "127.0.0.1" || host == "localhost") {
+            completionHandler(.useCredential, URLCredential(trust: trust))
+            return
+        }
+        completionHandler(.performDefaultHandling, nil)
+    }
 }
 
 @main
@@ -492,6 +576,12 @@ struct NetKaavalMenuBarApp: App {
             Divider()
 
             Button("Open Dashboard") {
+                if !daemon.isRunning {
+                    daemon.start()
+                }
+                daemon.openDashboardWindow()
+            }
+            Button("Open in Browser") {
                 if !daemon.isRunning {
                     daemon.start()
                 }
