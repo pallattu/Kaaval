@@ -78,12 +78,35 @@ func renderIcon(px: Int) -> Data {
     }
 
     let shieldFill = shieldPath(inset: 0)
-    NSColor(srgbRed: 0.29, green: 0.87, blue: 0.50, alpha: 0.14).setFill()
+    NSColor(srgbRed: 0.29, green: 0.87, blue: 0.50, alpha: 0.16).setFill()
     shieldFill.fill()
-    shieldFill.lineWidth = max(1.5, s * 0.06)
+    shieldFill.lineWidth = max(1.5, s * 0.055)
     shieldFill.lineJoinStyle = .round
     NSColor(srgbRed: 0.29, green: 0.87, blue: 0.50, alpha: 1.0).setStroke()
     shieldFill.stroke()
+
+    // Bold geometric "K" centered inside the shield (omitted only at tiny 16px where strokes blur).
+    if px >= 32 {
+        let k = NSBezierPath()
+        let stemX = s * 0.415
+        let topY = s * 0.625
+        let botY = s * 0.365
+        let midY = s * 0.495
+        let rightX = s * 0.605
+        let joinX = s * 0.445
+
+        k.move(to: NSPoint(x: stemX, y: topY))
+        k.line(to: NSPoint(x: stemX, y: botY))
+        k.move(to: NSPoint(x: rightX, y: topY))
+        k.line(to: NSPoint(x: joinX, y: midY))
+        k.line(to: NSPoint(x: rightX, y: botY))
+
+        k.lineWidth = max(2.2, s * 0.068)
+        k.lineCapStyle = .round
+        k.lineJoinStyle = .round
+        NSColor(srgbRed: 0.90, green: 1.0, blue: 0.94, alpha: 1.0).setStroke()
+        k.stroke()
+    }
 
     NSGraphicsContext.restoreGraphicsState()
     return rep.representation(using: .png, properties: [:])!
