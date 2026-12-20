@@ -2082,6 +2082,31 @@ pub(crate) struct ListIdForm {
     id: String,
 }
 
+pub(crate) fn collect_security_snapshot(
+    lists: &std::collections::BTreeMap<String, netkaaval_policy::lists::ManagedList>,
+) -> netkaaval_policy::security::SecuritySnapshot {
+    use netkaaval_policy::lists::ListCategory;
+    use netkaaval_policy::security::{SecuritySnapshot, ThreatCategory};
+    let mut snap = SecuritySnapshot::empty();
+    for (list_id, managed) in lists {
+        if let Some(active) = managed.active() {
+            if active.metadata.category == ListCategory::MaliciousDomains {
+                for d in active.domains() {
+                    if active.matches(d) {
+                        snap.insert_threat(
+                            d,
+                            ThreatCategory::MaliciousDomain,
+                            list_id.clone(),
+                            active.metadata.version,
+                        );
+                    }
+                }
+            }
+        }
+    }
+    snap
+}
+
 pub(crate) fn collect_blocked_list_domains(
     lists: &std::collections::BTreeMap<String, netkaaval_policy::lists::ManagedList>,
 ) -> std::collections::BTreeSet<String> {
@@ -2089,10 +2114,7 @@ pub(crate) fn collect_blocked_list_domains(
     let mut out = std::collections::BTreeSet::new();
     for managed in lists.values() {
         if let Some(active) = managed.active() {
-            if matches!(
-                active.metadata.category,
-                ListCategory::AdultContent | ListCategory::MaliciousDomains
-            ) {
+            if active.metadata.category == ListCategory::AdultContent {
                 for d in active.domains() {
                     if active.matches(d) {
                         out.insert(d.as_str().to_owned());

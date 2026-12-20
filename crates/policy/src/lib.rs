@@ -3,6 +3,7 @@
 pub mod groups;
 pub mod lists;
 pub mod safesearch;
+pub mod security;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;

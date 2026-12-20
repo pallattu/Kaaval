@@ -14,6 +14,7 @@ use hickory_proto::rr::{Name, RData, Record, RecordType};
 use hickory_proto::serialize::binary::{BinDecodable, BinEncodable, BinEncoder};
 use netkaaval_core::{Action, DomainName, ProfileId};
 use netkaaval_policy::safesearch::safe_search_cname;
+use netkaaval_policy::security::SecuritySnapshot;
 use netkaaval_policy::PolicySnapshot;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
@@ -274,6 +275,7 @@ impl From<std::io::Error> for DnsError {
 pub struct DnsMetricsSnapshot {
     pub allowed_queries: u64,
     pub blocked_queries: u64,
+    pub security_blocks: u64,
     pub cache_hits: u64,
     pub upstream_requests: u64,
     pub upstream_failures: u64,
@@ -287,6 +289,7 @@ pub struct DnsMetricsSnapshot {
 struct DnsMetrics {
     allowed_queries: AtomicU64,
     blocked_queries: AtomicU64,
+    security_blocks: AtomicU64,
     cache_hits: AtomicU64,
     upstream_requests: AtomicU64,
     upstream_failures: AtomicU64,
@@ -301,6 +304,7 @@ impl DnsMetrics {
         DnsMetricsSnapshot {
             allowed_queries: self.allowed_queries.load(Ordering::Relaxed),
             blocked_queries: self.blocked_queries.load(Ordering::Relaxed),
+            security_blocks: self.security_blocks.load(Ordering::Relaxed),
             cache_hits: self.cache_hits.load(Ordering::Relaxed),
             upstream_requests: self.upstream_requests.load(Ordering::Relaxed),
             upstream_failures: self.upstream_failures.load(Ordering::Relaxed),
@@ -318,6 +322,7 @@ struct SharedState {
     upstream: UpstreamConfig,
     upstream_tls: Option<(TlsConnector, ServerName<'static>)>,
     block_mode: BlockResponseMode,
+    security: RwLock<Arc<SecuritySnapshot>>,
     policy: RwLock<Arc<PolicySnapshot>>,
     schedules: RwLock<Arc<ScheduleState>>,
     safe_search_profiles: RwLock<BTreeSet<ProfileId>>,
@@ -353,6 +358,14 @@ impl DnsHandle {
     /// Atomically swap in a validated policy snapshot without dropping traffic.
     pub fn update_policy(&self, snapshot: PolicySnapshot) {
         if let Ok(mut guard) = self.state.policy.write() {
+            *guard = Arc::new(snapshot);
+        }
+    }
+
+    /// Atomically swap in a validated household security snapshot.
+    /// Security decisions always override family allow rules, family pauses, local rewrites, and cache.
+    pub fn update_security(&self, snapshot: SecuritySnapshot) {
+        if let Ok(mut guard) = self.state.security.write() {
             *guard = Arc::new(snapshot);
         }
     }
@@ -487,6 +500,24 @@ impl DnsServer {
         profile_resolver: Arc<dyn ProfileResolver>,
         clock: Arc<dyn Clock>,
     ) -> Result<Self, DnsError> {
+        Self::bind_with_clocks(
+            config,
+            policy,
+            profile_resolver,
+            clock,
+            Arc::new(SystemWallClock),
+        )
+        .await
+    }
+
+    /// Bind UDP and TCP sockets with injectable monotonic and wall clocks (for deterministic tests).
+    pub async fn bind_with_clocks(
+        config: DnsConfig,
+        policy: PolicySnapshot,
+        profile_resolver: Arc<dyn ProfileResolver>,
+        clock: Arc<dyn Clock>,
+        wall_clock: Arc<dyn WallClock>,
+    ) -> Result<Self, DnsError> {
         config.validate()?;
         let upstream_tls = match config.upstream.tls {
             Some(ref tls) => {
@@ -515,6 +546,7 @@ impl DnsServer {
             upstream: config.upstream,
             upstream_tls,
             block_mode: config.block_mode,
+            security: RwLock::new(Arc::new(SecuritySnapshot::empty())),
             policy: RwLock::new(Arc::new(policy)),
             schedules: RwLock::new(Arc::new(ScheduleState::default())),
             safe_search_profiles: RwLock::new(BTreeSet::new()),
@@ -526,7 +558,7 @@ impl DnsServer {
                 config.cache_max_ttl,
             )),
             clock,
-            wall_clock: Arc::new(SystemWallClock),
+            wall_clock,
             metrics: DnsMetrics::default(),
             seen_clients: Mutex::new(BTreeMap::new()),
             activity_log_enabled: AtomicBool::new(true),
@@ -742,9 +774,38 @@ async fn process_packet(
         }
     }
 
-    // Step 1: Check local DNS rewrites first (household hostnames stay local even offline),
-    // then global pause, overrides, schedules, and domain policy before cache or upstream.
+    // Step 1: Evaluate household security FIRST (before family allow rules, family pauses,
+    // local DNS rewrites, schedules, cache, and upstream forwarding).
     let profile_id = state.profile_resolver.profile_for_client(peer);
+    let now_unix = state.wall_clock.unix_secs();
+    let security_match = state
+        .security
+        .read()
+        .ok()
+        .and_then(|snap| snap.evaluate(&domain, now_unix));
+    if let Some(sec_match) = security_match {
+        state
+            .metrics
+            .blocked_queries
+            .fetch_add(1, Ordering::Relaxed);
+        state
+            .metrics
+            .security_blocks
+            .fetch_add(1, Ordering::Relaxed);
+        maybe_record_activity(
+            state,
+            client_ip,
+            profile_id.as_ref(),
+            domain.as_str(),
+            Action::Block,
+            &sec_match.block_reason(),
+        );
+        let resp = build_blocked_response(&request, &query, state.block_mode);
+        return encode_message(&resp);
+    }
+
+    // Check local DNS rewrites (household hostnames stay local even offline), then family pause,
+    // overrides, schedules, and family policy before cache or upstream.
     if let Some(rewrite_ip) = state
         .local_rewrites
         .read()
@@ -766,7 +827,6 @@ async fn process_packet(
         let resp = build_rewrite_response(&request, &query, rewrite_ip, 60);
         return finalize_response(resp, is_tcp);
     }
-    let now_unix = state.wall_clock.unix_secs();
     let paused_until = state.filtering_paused_until_unix.load(Ordering::Relaxed);
     if is_filtering_paused(paused_until, now_unix) {
         state
@@ -779,7 +839,7 @@ async fn process_packet(
             profile_id.as_ref(),
             domain.as_str(),
             Action::Allow,
-            "Allowed (filtering paused)",
+            "Allowed (family restrictions paused)",
         );
     } else {
         if let Some(ref pid) = profile_id {

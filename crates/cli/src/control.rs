@@ -70,10 +70,12 @@ fn handle_command(state: &ControlState, command: &str) -> (String, bool) {
             let paused = u8::from(state.dns_handle.filtering_paused_until().is_some());
             (
                 format!(
-                    "OK status=running listen={} revision={} paused={} allowed={} blocked={} cache_hits={} upstream_requests={} upstream_failures={} malformed={} tcp_fallbacks={}\n",
+                    "OK status=running listen={} revision={} paused={} family_paused={} security_blocks={} allowed={} blocked={} cache_hits={} upstream_requests={} upstream_failures={} malformed={} tcp_fallbacks={}\n",
                     state.dns_handle.local_addr(),
                     rev,
                     paused,
+                    paused,
+                    m.security_blocks,
                     m.allowed_queries,
                     m.blocked_queries,
                     m.cache_hits,
@@ -111,7 +113,10 @@ fn handle_command(state: &ControlState, command: &str) -> (String, bool) {
                 }
             }
             state.dns_handle.pause_filtering_until(until);
-            (format!("OK paused_until={until}\n"), false)
+            (
+                format!("OK family_restrictions_paused_until={until}\n"),
+                false,
+            )
         }
         "RELOAD" => {
             // Re-read and validate config + SQLite snapshot before swapping.

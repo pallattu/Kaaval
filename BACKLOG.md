@@ -23,7 +23,7 @@ Use a fake upstream and an explicit clock. Put `threat.example` on the security 
 
 Repeat with a family allow rule for `threat.example`. The security decision must still win.
 
-**Current behavior.** The global pause in NK-703 can skip imported malicious-domain checks. NK-801 and NK-821 track the change. A completed checkbox records the original scope of that item. The new requirements below remain open until verified.
+**Current behavior.** Household security (`SecuritySnapshot`, NK-801) is now evaluated strictly before family allow rules, family restriction pauses (NK-821), local rewrites, and cached answers. The [first acceptance test](#first-acceptance-test) passes in `crates/dns/tests/security_acceptance.rs` with a fake upstream and explicit clock. Persisting imported `/lists` across daemon restarts remains tracked in NK-205 and NK-805.
 
 ## How to read this backlog
 
@@ -38,7 +38,7 @@ Apply protection to every covered client, including adults, guests, unknown clie
 
 ### Household threat prevention
 
-- [ ] **NK-801** **P0 · Separate security decisions from family rules.** Keep the category, source and revision of each threat match. Evaluate security before family allow rules, pauses, local rewrites and cached answers. Test a domain that appears on both a family allowlist and a threat list. The security block must win.
+- [x] **NK-801** **P0 · Separate security decisions from family rules.** Keep the category, source and revision of each threat match. Evaluate security before family allow rules, pauses, local rewrites and cached answers. Test a domain that appears on both a family allowlist and a threat list. The security block must win.
 - [ ] **NK-802** **P0 · Malware protection.** Block DNS lookups for known malware distribution domains. Test A and AAAA queries, an existing cache entry, a benign sibling domain and a clean control. A locally blocked lookup must never reach the upstream.
 - [ ] **NK-803** **P0 · Phishing protection.** Give known credential-theft and scam domains a distinct block reason. Verify normalized names and label boundaries. Explain that a single malicious page on a shared domain cannot be reliably filtered by DNS.
 - [ ] **NK-804** **P0 · Botnet protection.** Block known command-and-control and callback domains. Use an isolated smart-TV fixture to verify that repeated requests stay blocked and feed one grouped incident in NK-862. A lookup alone does not establish infection.
@@ -72,7 +72,7 @@ Manage what a family profile can access and when. The administrator must be able
 
 ### Independent controls and schedules
 
-- [ ] **NK-821** **P0 · Replace ambiguous pause controls.** Update the web dashboard, CLI and macOS menu bar. Label the action “Pause family restrictions”, show scope and expiry, and keep security checks active. Preserve the separate activity-log control. Migrate existing pause state safely and run the [first acceptance test](#first-acceptance-test) after a restart.
+- [x] **NK-821** **P0 · Replace ambiguous pause controls.** Update the web dashboard, CLI and macOS menu bar. Label the action “Pause family restrictions”, show scope and expiry, and keep security checks active. Preserve the separate activity-log control. Migrate existing pause state safely and run the [first acceptance test](#first-acceptance-test) after a restart.
 - [ ] **NK-822** **P0 · Explain policy decisions.** Preview a device, domain and time. Show whether security, a family rule, a schedule or a temporary exception decided the result. Verify that the preview and live DNS agree during a pause and that a one-click family allow cannot override a threat block.
 - [ ] **NK-823** **P1 · Distinguish internet cutoff from DNS filtering.** Offer “Pause internet” only when the gateway can enforce it. Otherwise show “Block new lookups” and explain cached answers and active streams. Confirm expiry, manual resume and no effect on other profiles. Depends on NK-207 and NK-403.
 

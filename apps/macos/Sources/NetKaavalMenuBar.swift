@@ -297,7 +297,7 @@ final class DaemonController: ObservableObject {
                         }
                     }
                     self.lastMessage = self.isPaused
-                        ? "Paused (all lookups allowed)"
+                        ? "Family rules paused (security active)"
                         : "Allowed: \(self.allowedCount) | Blocked: \(self.blockedCount)"
                     return
                 }
@@ -502,11 +502,11 @@ struct NetKaavalMenuBarApp: App {
             }
             if daemon.isRunning && !daemon.isExternalDaemon {
                 if daemon.isPaused {
-                    Button("Resume Filtering") {
+                    Button("Resume Family Restrictions") {
                         daemon.setPause(minutes: 0)
                     }
                 } else {
-                    Button("Pause Filtering (15 min)") {
+                    Button("Pause Family Restrictions (15 min)") {
                         daemon.setPause(minutes: 15)
                     }
                 }

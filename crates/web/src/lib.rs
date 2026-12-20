@@ -276,12 +276,18 @@ impl WebState {
                 .flatten()
                 .unwrap_or_default();
             handle.update_local_rewrites(routes_v2::parse_local_rewrites(&rw_raw));
-            let blocked_domains = self
+            let (security_snap, blocked_domains) = self
                 .lists
                 .lock()
                 .ok()
-                .map(|map| routes_v2::collect_blocked_list_domains(&map))
+                .map(|map| {
+                    (
+                        routes_v2::collect_security_snapshot(&map),
+                        routes_v2::collect_blocked_list_domains(&map),
+                    )
+                })
                 .unwrap_or_default();
+            handle.update_security(security_snap);
             handle.update_blocklist_domains(blocked_domains);
         }
         if let Some(ref resolver) = self.profile_resolver {
@@ -1892,7 +1898,8 @@ mod tests {
             ),
         )
         .await;
-        assert!(home_paused.contains("Filtering is paused"));
+        assert!(home_paused.contains("Family restrictions are paused"));
+        assert!(home_paused.contains("Security threat blocking stays active"));
 
         let gr_body = format!("csrf_token={csrf}&minutes=0&return_to=/");
         let gr_resp = raw_http(
@@ -1912,7 +1919,7 @@ mod tests {
             ),
         )
         .await;
-        assert!(!home_resumed.contains("Filtering is paused"));
+        assert!(!home_resumed.contains("Family restrictions are paused"));
 
         // NK-709: Backup download requires auth and returns a valid SQLite snapshot.
         let bak_unauth = raw_http(
