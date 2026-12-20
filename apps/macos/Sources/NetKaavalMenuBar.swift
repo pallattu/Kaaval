@@ -1126,6 +1126,16 @@ struct NetKaavalMenuBarApp: App {
                         daemon.restoreHostDns()
                     }
                 }
+                Button("Update Background Service…") {
+                    let alert = NSAlert()
+                    alert.messageText = "Update the background service?"
+                    alert.informativeText = "This replaces the installed NetKaaval service with the version inside this app and restarts it. Your settings and rules are kept. macOS will ask for your password once."
+                    alert.addButton(withTitle: "Cancel")
+                    alert.addButton(withTitle: "Update")
+                    if alert.runModal() == .alertSecondButtonReturn {
+                        daemon.installBackgroundService()
+                    }
+                }
                 Button("Uninstall Background Service…") {
                     let alert = NSAlert()
                     alert.messageText = "Uninstall NetKaaval background service?"
