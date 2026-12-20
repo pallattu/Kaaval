@@ -189,6 +189,12 @@
 <section class="panel" id="recovery-uninstall">
   <h2>Restore internet access and uninstall safely</h2>
   <p>Always restore your router or device DNS settings back to Automatic (or your previous DNS servers) <strong>before</strong> stopping or removing NetKaaval so browsing continues uninterrupted.</p>
+  {% if in_desktop_app %}
+  <div class="btn-row spacer-top">
+    <a class="btn btn-secondary btn-sm" href="netkaaval-app://restore-dns">Restore previous DNS</a>
+    <a class="btn btn-danger btn-sm" href="netkaaval-app://uninstall-service">Uninstall background service</a>
+  </div>
+  {% endif %}
   <ol>
     <li><strong>Router / device undo:</strong> Switch DHCP or device DNS back to Automatic and toggle Wi-Fi off and on. Restoring DNS removes NetKaaval filtering.</li>
     <li><strong>macOS service removal:</strong> <code>sudo packaging/launchd/uninstall-macos.sh</code></li>

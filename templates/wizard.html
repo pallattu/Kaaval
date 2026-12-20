@@ -55,6 +55,14 @@
     <strong>Power and sleep check:</strong> If this host is a laptop, closing the lid or sleeping interrupts DNS for any device pointed at it. Keep it plugged in and awake, or use an always-on Linux mini PC or Raspberry Pi for whole-home DNS.
   </div>
   <p class="hint">For whole-home setups, reserve a static DHCP address for this host on your router so its IP never changes.</p>
+  {% if in_desktop_app %}
+  <div class="actions-row spacer-top">
+    <a class="btn btn-primary btn-sm" href="netkaaval-app://install-service">Install / update background service</a>
+    <a class="btn btn-secondary btn-sm" href="netkaaval-app://apply-dns">Enable filtering on this computer</a>
+    <a class="btn btn-secondary btn-sm" href="netkaaval-app://restore-dns">Restore previous DNS</a>
+  </div>
+  <p class="hint">These desktop actions back up your current DNS settings first and ask your OS for approval before making changes.</p>
+  {% endif %}
   <div class="actions-row">
     <form class="inline-form" method="post" action="/devices/scan">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -95,6 +103,19 @@
 {% else %}
 <section class="panel">
   <h2>Set up your family and verify filtering</h2>
+  <p>
+    Live lookup check:
+    {% if has_allowed_lookup %}
+    <span class="badge badge-allow">Allowed lookup seen</span>
+    {% else %}
+    <span class="badge badge-warn">No allowed lookup yet</span>
+    {% endif %}
+    {% if has_blocked_lookup %}
+    <span class="badge badge-allow">Blocked lookup seen</span>
+    {% else %}
+    <span class="badge badge-warn">No blocked lookup yet</span>
+    {% endif %}
+  </p>
   <ol>
     <li>Open <a href="/devices">Devices</a> to name phones, tablets, TVs, and laptops, and flag any uncertain/private MAC addresses before assigning a profile.</li>
     <li>Open <a href="/profiles">Profiles</a> to create a group like <strong>Kids</strong>, toggle YouTube/TikTok/Roblox, and keep adult devices on their own profile.</li>

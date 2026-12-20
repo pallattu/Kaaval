@@ -1,15 +1,23 @@
 #!/usr/bin/env python3
-"""Thin native WebKitGTK desktop window for the NetKaaval dashboard (NK-919).
+"""Thin native WebKitGTK desktop window for the NetKaaval dashboard (NK-919, NK-922).
 
 Reuses the existing local server-rendered Axum/Askama dashboard without a
 JavaScript build step. Restricts navigation to the configured dashboard host
-and port (NK-917).
+and port (NK-917), and keeps the systemd service independent of this window
+(NK-920). Privileged actions use pkexec with explicit confirmation dialogs
+(NK-904, NK-911).
 """
 
 import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from urllib.parse import urlparse
+
+
+DESKTOP_UA_TOKEN = "NetKaavalDesktop/1.0"
+ALLOWED_ACTIONS = {"install-service", "apply-dns", "restore-dns", "uninstall-service"}
 
 
 def resolve_dashboard_url() -> str:
@@ -39,6 +47,57 @@ def resolve_dashboard_url() -> str:
     return f"{scheme}://{web_listen}/"
 
 
+def read_dns_listen() -> tuple[str, int] | None:
+    cfg_candidates = [
+        Path.home() / ".config" / "netkaaval" / "netkaaval.conf",
+        Path("/etc/netkaaval/netkaaval.conf"),
+    ]
+    for path in cfg_candidates:
+        if not path.is_file():
+            continue
+        for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            clean = line.split("#", 1)[0].strip()
+            if "=" not in clean:
+                continue
+            key, val = [part.strip() for part in clean.split("=", 1)]
+            if key == "dns_listen" and ":" in val:
+                host, port_str = val.rsplit(":", 1)
+                try:
+                    return host.strip("[]"), int(port_str)
+                except ValueError:
+                    return None
+    return None
+
+
+def find_host_dns_helper() -> str | None:
+    candidates = [
+        Path("/usr/local/share/netkaaval/host-dns.sh"),
+        Path(__file__).resolve().parents[2] / "packaging" / "helpers" / "host-dns.sh",
+    ]
+    for path in candidates:
+        if path.is_file() and os.access(path, os.X_OK):
+            return str(path)
+    return None
+
+
+def detect_default_interface() -> str | None:
+    if not shutil.which("ip"):
+        return None
+    res = subprocess.run(
+        ["ip", "-o", "route", "show", "default"],
+        capture_output=True,
+        text=True,
+        timeout=3,
+        check=False,
+    )
+    tokens = res.stdout.strip().split()
+    if "dev" in tokens:
+        idx = tokens.index("dev")
+        if idx + 1 < len(tokens):
+            return tokens[idx + 1]
+    return None
+
+
 def is_allowed_navigation(target_url: str, base_url: str) -> bool:
     target = urlparse(target_url)
     base = urlparse(base_url)
@@ -51,6 +110,51 @@ def is_allowed_navigation(target_url: str, base_url: str) -> bool:
     )
 
 
+def parse_desktop_action(uri: str) -> str | None:
+    parsed = urlparse(uri)
+    if parsed.scheme.lower() != "netkaaval-app":
+        return None
+    action = (parsed.hostname or "").lower()
+    return action if action in ALLOWED_ACTIONS else None
+
+
+def build_pkexec_command(action: str) -> tuple[str, str, list[str]] | None:
+    """Return (title, message, argv) for a confirmed polkit action."""
+    if action == "install-service":
+        return (
+            "Enable background service?",
+            "This enables and starts the NetKaaval systemd service so protection stays active after you close this window.",
+            ["pkexec", "systemctl", "enable", "--now", "netkaaval"],
+        )
+    if action == "uninstall-service":
+        return (
+            "Disable background service?",
+            "Restore your router or device DNS back to Automatic first so browsing continues smoothly.",
+            ["pkexec", "systemctl", "disable", "--now", "netkaaval"],
+        )
+    helper = find_host_dns_helper()
+    iface = detect_default_interface()
+    if not helper or not iface:
+        return None
+    backup_file = str(Path.home() / ".config" / "netkaaval" / "dns-backup.txt")
+    if action == "apply-dns":
+        dns = read_dns_listen()
+        if not dns or dns[1] != 53:
+            return None
+        return (
+            f"Route {iface} DNS through NetKaaval?",
+            "Your current DNS settings are backed up first and automatically restored if verification fails.",
+            ["pkexec", helper, "apply", "--service", iface, "--dns", dns[0], "--backup-file", backup_file],
+        )
+    if action == "restore-dns":
+        return (
+            f"Restore previous DNS for {iface}?",
+            "This restores your backed-up DNS settings (or Automatic) and removes filtering on this computer.",
+            ["pkexec", helper, "restore", "--service", iface, "--backup-file", backup_file],
+        )
+    return None
+
+
 def main() -> int:
     url = resolve_dashboard_url()
     try:
@@ -58,7 +162,7 @@ def main() -> int:
 
         gi.require_version("Gtk", "3.0")
         gi.require_version("WebKit2", "4.1")
-        from gi.repository import Gtk, WebKit2
+        from gi.repository import Gdk, Gtk, WebKit2
     except Exception as exc:
         print(
             f"WebKitGTK (gir1.2-webkit2gtk-4.1) is required to launch the desktop window: {exc}\n"
@@ -68,21 +172,78 @@ def main() -> int:
         )
         return 1
 
-    window = Gtk.Window(title="NetKaaval Dashboard")
+    window = Gtk.Window(title="NetKaaval")
     window.set_default_size(1120, 760)
+    # Closing the window never stops the background systemd service (NK-920).
     window.connect("destroy", Gtk.main_quit)
 
     webview = WebKit2.WebView()
+    settings = webview.get_settings()
+    settings.set_user_agent(f"{settings.get_user_agent()} {DESKTOP_UA_TOKEN}")
+
+    def confirm_and_run(action: str) -> None:
+        spec = build_pkexec_command(action)
+        if not spec or not shutil.which("pkexec"):
+            msg = Gtk.MessageDialog(
+                transient_for=window,
+                flags=0,
+                message_type=Gtk.MessageType.INFO,
+                buttons=Gtk.ButtonsType.OK,
+                text="Action unavailable",
+            )
+            msg.format_secondary_text(
+                "Ensure pkexec and the NetKaaval systemd service/helper are installed, and dns_listen uses port 53 for host DNS setup."
+            )
+            msg.run()
+            msg.destroy()
+            return
+        title, body, argv = spec
+        dlg = Gtk.MessageDialog(
+            transient_for=window,
+            flags=0,
+            message_type=Gtk.MessageType.QUESTION,
+            buttons=Gtk.ButtonsType.OK_CANCEL,
+            text=title,
+        )
+        dlg.format_secondary_text(body)
+        resp = dlg.run()
+        dlg.destroy()
+        if resp == Gtk.ResponseType.OK:
+            subprocess.Popen(argv)
 
     def on_decide_policy(_view, decision, decision_type):
         if decision_type == WebKit2.PolicyDecisionType.NAVIGATION_ACTION:
             req = decision.get_navigation_action().get_request()
-            if not is_allowed_navigation(req.get_uri(), url):
+            uri = req.get_uri()
+            action = parse_desktop_action(uri)
+            if action is not None:
+                decision.ignore()
+                confirm_and_run(action)
+                return True
+            if not is_allowed_navigation(uri, url):
                 decision.ignore()
                 return True
         return False
 
+    def on_key_press(_win, event):
+        if event.state & Gdk.ModifierType.CONTROL_MASK:
+            key = Gdk.keyval_name(event.keyval)
+            if key == "bracketleft" and webview.can_go_back():
+                webview.go_back()
+                return True
+            if key == "bracketright" and webview.can_go_forward():
+                webview.go_forward()
+                return True
+            if key in ("r", "R"):
+                webview.reload()
+                return True
+            if key in ("w", "W"):
+                window.close()
+                return True
+        return False
+
     webview.connect("decide-policy", on_decide_policy)
+    window.connect("key-press-event", on_key_press)
     webview.load_uri(url)
     window.add(webview)
     window.show_all()

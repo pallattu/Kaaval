@@ -681,6 +681,13 @@ struct EditRuleTemplate {
     error: Option<String>,
 }
 
+pub(crate) fn is_desktop_app_request(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ua| ua.contains("NetKaavalDesktop/1.0"))
+}
+
 struct PasskeyRow {
     credential_id: String,
     label: String,
@@ -718,6 +725,7 @@ struct StatusTemplate {
     passkey_host: String,
     passkey_host_eligible: bool,
     passkeys: Vec<PasskeyRow>,
+    in_desktop_app: bool,
     flash: Option<String>,
     error: Option<String>,
 }
@@ -1405,13 +1413,15 @@ async fn status_page(State(state): State<Arc<WebState>>, headers: HeaderMap) -> 
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("localhost");
-    render_status_page(&state, &session, host, None, None)
+    let in_desktop = is_desktop_app_request(&headers);
+    render_status_page(&state, &session, host, in_desktop, None, None)
 }
 
 fn render_status_page(
     state: &WebState,
     session: &Session,
     request_host: &str,
+    in_desktop_app: bool,
     flash: Option<String>,
     error: Option<String>,
 ) -> Response {
@@ -1575,6 +1585,7 @@ fn render_status_page(
             passkey_host,
             passkey_host_eligible,
             passkeys: passkeys_list,
+            in_desktop_app,
             flash,
             error,
         },
@@ -1603,6 +1614,7 @@ async fn diagnostics_update_submit(
         &state,
         &session,
         host,
+        is_desktop_app_request(&headers),
         Some("Privacy settings saved.".to_owned()),
         None,
     )
@@ -1628,6 +1640,7 @@ async fn diagnostics_delete_submit(
         &state,
         &session,
         host,
+        is_desktop_app_request(&headers),
         Some("Stored diagnostics deleted.".to_owned()),
         None,
     )
@@ -1668,11 +1681,13 @@ async fn passkey_revoke_submit(
                 .map_err(|e| e.to_string())?;
             Ok(true)
         });
+    let in_desktop = is_desktop_app_request(&headers);
     match result {
         Ok(true) => render_status_page(
             &state,
             &session,
             host,
+            in_desktop,
             Some("Passkey revoked.".to_owned()),
             None,
         ),
@@ -1680,6 +1695,7 @@ async fn passkey_revoke_submit(
             &state,
             &session,
             host,
+            in_desktop,
             None,
             Some("Passkey not found.".to_owned()),
         ),
@@ -1687,6 +1703,7 @@ async fn passkey_revoke_submit(
             &state,
             &session,
             host,
+            in_desktop,
             None,
             Some("Failed to update passkey store.".to_owned()),
         ),
@@ -2641,7 +2658,36 @@ mod tests {
             .await;
             assert!(wiz.starts_with("HTTP/1.1 200"));
             assert!(wiz.contains(&format!("Step {step} of 4")));
+            // Regular browser requests never render native desktop-only action links.
+            assert!(!wiz.contains("netkaaval-app://"));
+            if step == 4 {
+                assert!(wiz.contains("Live lookup check:"));
+            }
         }
+
+        // NK-922/904/911: Desktop app User-Agent enables native OS-prompt action links inside wizard and recovery.
+        let wiz_desktop = raw_http(
+            addr,
+            &format!(
+                "GET /wizard?step=2&mode=host HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nUser-Agent: Mozilla/5.0 NetKaavalDesktop/1.0\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(wiz_desktop.starts_with("HTTP/1.1 200"));
+        assert!(wiz_desktop.contains("netkaaval-app://install-service"));
+        assert!(wiz_desktop.contains("netkaaval-app://apply-dns"));
+        assert!(wiz_desktop.contains("netkaaval-app://restore-dns"));
+
+        let status_desktop = raw_http(
+            addr,
+            &format!(
+                "GET /status HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nUser-Agent: Mozilla/5.0 NetKaavalDesktop/1.0\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(status_desktop.starts_with("HTTP/1.1 200"));
+        assert!(status_desktop.contains("netkaaval-app://restore-dns"));
+        assert!(status_desktop.contains("netkaaval-app://uninstall-service"));
 
         let verify_resp = raw_http(
             addr,

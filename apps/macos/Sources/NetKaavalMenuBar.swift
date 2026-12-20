@@ -750,6 +750,7 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
         }
         let config = WKWebViewConfiguration()
         let wv = DashboardWebView(frame: NSRect(x: 0, y: 0, width: 1120, height: 740), configuration: config)
+        wv.customUserAgent = "Mozilla/5.0 (Macintosh) NetKaavalDesktop/1.0"
         wv.navigationDelegate = self
         wv.translatesAutoresizingMaskIntoConstraints = false
         wv.onNavigateBack = { [weak self] in self?.goBack() }
@@ -912,11 +913,61 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
         }
         let targetHost = target.host?.lowercased()
         let targetPort = Self.effectivePort(for: target)
+        if target.scheme?.lowercased() == "netkaaval-app" {
+            decisionHandler(.cancel)
+            handleDesktopAction(target.host?.lowercased() ?? "")
+            return
+        }
         if targetHost == allowedHost && targetPort == allowedPort {
             decisionHandler(.allow)
             return
         }
         decisionHandler(.cancel)
+    }
+
+    private func handleDesktopAction(_ action: String) {
+        guard let daemon = DaemonController.shared else { return }
+        switch action {
+        case "install-service":
+            let alert = NSAlert()
+            alert.messageText = daemon.isExternalDaemon ? "Update the background service?" : "Install always-on background service?"
+            alert.informativeText = "This installs or updates the NetKaaval background service while keeping your settings and rules. macOS will ask for your password once."
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: daemon.isExternalDaemon ? "Update" : "Install")
+            if alert.runModal() == .alertSecondButtonReturn {
+                daemon.installBackgroundService(reloadDashboardAfter: true)
+            }
+        case "apply-dns":
+            let alert = NSAlert()
+            alert.messageText = "Route this Mac's Wi-Fi DNS through NetKaaval?"
+            alert.informativeText = "Your current DNS settings are backed up first and automatically restored if verification fails. macOS will ask for your password."
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Enable")
+            if alert.runModal() == .alertSecondButtonReturn {
+                daemon.applyHostDns()
+            }
+        case "restore-dns":
+            let alert = NSAlert()
+            alert.messageText = "Restore this Mac's previous Wi-Fi DNS?"
+            alert.informativeText = "This restores the backed-up DNS settings (or Automatic) and removes NetKaaval filtering on this Mac. macOS will ask for your password."
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Restore")
+            if alert.runModal() == .alertSecondButtonReturn {
+                daemon.restoreHostDns()
+            }
+        case "uninstall-service":
+            let alert = NSAlert()
+            alert.messageText = "Uninstall NetKaaval background service?"
+            alert.informativeText = "Restore your router or device DNS back to Automatic first so browsing continues smoothly. macOS will ask for your password."
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Uninstall")
+            if alert.runModal() == .alertSecondButtonReturn {
+                daemon.uninstallBackgroundService()
+            }
+        default:
+            break
+        }
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {

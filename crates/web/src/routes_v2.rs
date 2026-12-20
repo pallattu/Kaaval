@@ -1901,6 +1901,9 @@ struct WizardTemplate {
     protection_incomplete: bool,
     feed_count: usize,
     stale_feed_count: usize,
+    in_desktop_app: bool,
+    has_allowed_lookup: bool,
+    has_blocked_lookup: bool,
 }
 
 pub(crate) async fn wizard_page(
@@ -2017,6 +2020,15 @@ pub(crate) async fn wizard_page(
         })
         .unwrap_or((0, 0));
     let protection_incomplete = active_security_lists == 0 && protective_upstream.is_none();
+    let in_desktop_app = crate::is_desktop_app_request(&headers);
+    let (has_allowed_lookup, has_blocked_lookup) = state
+        .dns_handle
+        .as_ref()
+        .map(|h| {
+            let m = h.metrics();
+            (m.allowed_queries > 0, m.blocked_queries > 0)
+        })
+        .unwrap_or((false, false));
     render_html(
         WizardTemplate {
             title: "Setup wizard",
@@ -2037,6 +2049,9 @@ pub(crate) async fn wizard_page(
             protection_incomplete,
             feed_count,
             stale_feed_count,
+            in_desktop_app,
+            has_allowed_lookup,
+            has_blocked_lookup,
         },
         StatusCode::OK,
     )

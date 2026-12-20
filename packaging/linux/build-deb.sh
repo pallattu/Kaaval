@@ -51,6 +51,8 @@ cat > "$PKG_DIR/DEBIAN/postinst" <<'EOF'
 set -e
 if command -v systemctl >/dev/null 2>&1 && [ -f /lib/systemd/system/netkaaval.service ]; then
   systemctl daemon-reload || true
+  # Restart only if already running (preserves user settings and avoids duplicate instances).
+  systemctl try-restart netkaaval >/dev/null 2>&1 || true
 fi
 EOF
 chmod 755 "$PKG_DIR/DEBIAN/postinst"
@@ -58,7 +60,8 @@ chmod 755 "$PKG_DIR/DEBIAN/postinst"
 cat > "$PKG_DIR/DEBIAN/prerm" <<'EOF'
 #!/bin/sh
 set -e
-if command -v systemctl >/dev/null 2>&1; then
+# On full package removal only, stop the service (keep running smoothly during upgrades).
+if [ "$1" = "remove" ] && command -v systemctl >/dev/null 2>&1; then
   systemctl stop netkaaval >/dev/null 2>&1 || true
 fi
 EOF
