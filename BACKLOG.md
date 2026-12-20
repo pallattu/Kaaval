@@ -73,7 +73,7 @@ Manage what a family profile can access and when. The administrator must be able
 ### Independent controls and schedules
 
 - [x] **NK-821** **P0 · Replace ambiguous pause controls.** Update the web dashboard, CLI and macOS menu bar. Label the action “Pause family restrictions”, show scope and expiry, and keep security checks active. Preserve the separate activity-log control. Migrate existing pause state safely and run the [first acceptance test](#first-acceptance-test) after a restart.
-- [ ] **NK-822** **P0 · Explain policy decisions.** Preview a device, domain and time. Show whether security, a family rule, a schedule or a temporary exception decided the result. Verify that the preview and live DNS agree during a pause and that a one-click family allow cannot override a threat block.
+- [x] **NK-822** **P0 · Explain policy decisions.** Preview a device, domain and time. Show whether security, a family rule, a schedule or a temporary exception decided the result. Verify that the preview and live DNS agree during a pause and that a one-click family allow cannot override a threat block.
 - [ ] **NK-823** **P1 · Distinguish internet cutoff from DNS filtering.** Offer “Pause internet” only when the gateway can enforce it. Otherwise show “Block new lookups” and explain cached answers and active streams. Confirm expiry, manual resume and no effect on other profiles. Depends on NK-207 and NK-403.
 
 - [x] **NK-203** Apply household and profile policies. Show the winning rule in a preview. Confirm two clients can receive opposite decisions for the same lookup.

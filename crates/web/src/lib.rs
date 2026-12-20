@@ -824,26 +824,104 @@ fn render_rules_page_with_preview(
             .as_ref()
             .map(|p| format!("profile '{p}'"))
             .unwrap_or_else(|| "household".to_owned());
-        match effective.evaluate_str(pid.as_ref(), &query.preview_domain) {
-            Ok(dec) => {
-                let reason = match dec.reason {
-                    DecisionReason::ProfileRule {
-                        rule_id, pattern, ..
-                    } => format!("Matched profile rule '{rule_id}' ({pattern})"),
-                    DecisionReason::HouseholdRule { rule_id, pattern } => {
-                        format!("Matched household rule '{rule_id}' ({pattern})")
+        let now_unix = state.wall_clock.unix_secs();
+        match netkaaval_core::DomainName::parse(&query.preview_domain) {
+            Ok(domain) => {
+                // Mirror live DNS precedence: security -> local rewrite -> family pause -> schedule -> rules.
+                let sec_match = state
+                    .lists
+                    .lock()
+                    .ok()
+                    .map(|map| routes_v2::collect_security_snapshot(&map))
+                    .and_then(|snap| snap.evaluate(&domain, now_unix));
+                if let Some(m) = sec_match {
+                    Some(PreviewResult {
+                        domain: domain.as_str().to_owned(),
+                        profile_label,
+                        is_allow: false,
+                        reason: m.block_reason(),
+                    })
+                } else if let Some(rw) = rewrites.iter().find(|r| r.domain == domain.as_str()) {
+                    Some(PreviewResult {
+                        domain: domain.as_str().to_owned(),
+                        profile_label,
+                        is_allow: true,
+                        reason: format!("Local DNS rewrite -> {}", rw.ip),
+                    })
+                } else if state
+                    .dns_handle
+                    .as_ref()
+                    .and_then(|h| h.filtering_paused_until())
+                    .is_some()
+                    || state
+                        .store
+                        .lock()
+                        .ok()
+                        .and_then(|s| {
+                            s.get_setting(routes_v2::GLOBAL_PAUSE_SETTING)
+                                .ok()
+                                .flatten()
+                        })
+                        .and_then(|v| v.parse::<i64>().ok())
+                        .is_some_and(|ts| ts > now_unix)
+                {
+                    Some(PreviewResult {
+                        domain: domain.as_str().to_owned(),
+                        profile_label,
+                        is_allow: true,
+                        reason: "Family restrictions are currently paused (security stays active)"
+                            .to_owned(),
+                    })
+                } else {
+                    let sched_block = pid.as_ref().and_then(|p| {
+                        state.store.lock().ok().and_then(|s| {
+                            let utc_offset_secs = s
+                                .get_setting(routes_v2::UTC_OFFSET_SETTING)
+                                .ok()
+                                .flatten()
+                                .and_then(|v| v.parse::<i32>().ok())
+                                .unwrap_or(0);
+                            let sched = ScheduleState {
+                                schedules: s.load_schedules().unwrap_or_default(),
+                                overrides: s.load_overrides().unwrap_or_default(),
+                                utc_offset_secs,
+                            };
+                            sched
+                                .evaluate_now(p, now_unix)
+                                .filter(|a| *a == Action::Block)
+                        })
+                    });
+                    if sched_block.is_some() {
+                        Some(PreviewResult {
+                            domain: domain.as_str().to_owned(),
+                            profile_label,
+                            is_allow: false,
+                            reason: "Blocked by active schedule or temporary override".to_owned(),
+                        })
+                    } else {
+                        let dec = effective.evaluate(pid.as_ref(), &domain);
+                        let reason = match dec.reason {
+                            DecisionReason::ProfileRule {
+                                rule_id, pattern, ..
+                            } => format!("Matched profile rule '{rule_id}' ({pattern})"),
+                            DecisionReason::HouseholdRule { rule_id, pattern } => {
+                                format!("Matched household rule '{rule_id}' ({pattern})")
+                            }
+                            DecisionReason::ProfileDefault { profile_id } => {
+                                format!("Profile '{profile_id}' default action")
+                            }
+                            DecisionReason::HouseholdDefault => {
+                                "Household default action".to_owned()
+                            }
+                        };
+                        Some(PreviewResult {
+                            domain: domain.as_str().to_owned(),
+                            profile_label,
+                            is_allow: dec.action == Action::Allow,
+                            reason,
+                        })
                     }
-                    DecisionReason::ProfileDefault { profile_id } => {
-                        format!("Profile '{profile_id}' default action")
-                    }
-                    DecisionReason::HouseholdDefault => "Household default action".to_owned(),
-                };
-                Some(PreviewResult {
-                    domain: query.preview_domain.trim().to_owned(),
-                    profile_label,
-                    is_allow: dec.action == Action::Allow,
-                    reason,
-                })
+                }
             }
             Err(err) => {
                 preview_error = Some(format!("Cannot preview domain: {err}"));
@@ -1949,5 +2027,61 @@ mod tests {
         )
         .await;
         assert!(bad_restore.starts_with("HTTP/1.1 400"));
+
+        // NK-822: Preview shows security block even during pause, and quick family allow is refused.
+        let list_body = format!(
+            "csrf_token={csrf}&id=sec-test&category=malicious&license=CC0-1.0&raw_text=bad.threat.example"
+        );
+        let list_resp = raw_http(
+            addr,
+            &format!(
+                "POST /lists HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{list_body}",
+                list_body.len()
+            ),
+        )
+        .await;
+        assert!(list_resp.starts_with("HTTP/1.1 200"));
+
+        let pause_body = format!("csrf_token={csrf}&minutes=15&return_to=/");
+        let _ = raw_http(
+            addr,
+            &format!(
+                "POST /filtering/pause HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{pause_body}",
+                pause_body.len()
+            ),
+        )
+        .await;
+
+        let preview_threat = raw_http(
+            addr,
+            &format!(
+                "GET /rules?preview_domain=bad.threat.example HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(preview_threat.contains("Blocked by security"));
+
+        let preview_school = raw_http(
+            addr,
+            &format!(
+                "GET /rules?preview_domain=school.example HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(preview_school.contains("Family restrictions are currently paused"));
+
+        let override_body = format!(
+            "csrf_token={csrf}&domain=bad.threat.example&action=allow&profile_id=&include_subdomains=true"
+        );
+        let override_resp = raw_http(
+            addr,
+            &format!(
+                "POST /activity/rule HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{override_body}",
+                override_body.len()
+            ),
+        )
+        .await;
+        assert!(override_resp.starts_with("HTTP/1.1 400"));
+        assert!(override_resp.contains("Cannot allow"));
     }
 }

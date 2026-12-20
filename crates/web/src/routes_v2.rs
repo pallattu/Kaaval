@@ -2427,6 +2427,34 @@ pub(crate) async fn activity_quick_rule_submit(
     };
     let include_subdomains = matches!(form.include_subdomains.trim(), "true" | "1" | "on");
     let raw_domain = form.domain.trim();
+    // NK-822: A one-click family allow rule must never silently override a security threat block.
+    if action == Action::Allow {
+        if let Ok(exact) =
+            netkaaval_core::DomainName::parse(raw_domain.strip_prefix("*.").unwrap_or(raw_domain))
+        {
+            let now_unix = state.wall_clock.unix_secs();
+            let threat_match = state
+                .lists
+                .lock()
+                .ok()
+                .map(|map| collect_security_snapshot(&map))
+                .and_then(|snap| snap.evaluate(&exact, now_unix));
+            if let Some(m) = threat_match {
+                return render_activity_page(
+                    &state,
+                    &session,
+                    &ActivityQuery::default(),
+                    None,
+                    Some(format!(
+                        "Cannot allow '{}' with a family rule: {}.",
+                        exact.as_str(),
+                        m.block_reason()
+                    )),
+                    StatusCode::BAD_REQUEST,
+                );
+            }
+        }
+    }
     let candidate = if include_subdomains && !raw_domain.starts_with("*.") {
         format!("*.{raw_domain}")
     } else {
