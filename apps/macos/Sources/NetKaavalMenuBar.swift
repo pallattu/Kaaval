@@ -370,33 +370,29 @@ struct NetKaavalMenuBarApp: App {
             let outer = shieldPath(inset: 0)
             switch state {
             case .running:
-                // Classic forged shield: solid green rim with subtle two-tone charcoal/slate interior.
-                let inner = shieldPath(inset: 1.8)
-                NSColor(srgbRed: 0.13, green: 0.77, blue: 0.37, alpha: 1.0).setFill()
+                // Clean outline shield with light green border and hollow center.
+                NSColor(srgbRed: 0.29, green: 0.87, blue: 0.50, alpha: 1.0).setFill()
                 outer.fill()
-
                 if let ctx = NSGraphicsContext.current?.cgContext {
                     ctx.saveGState()
-                    inner.addClip()
-                    let leftGrad = NSGradient(
-                        starting: NSColor(srgbRed: 0.30, green: 0.34, blue: 0.39, alpha: 1.0),
-                        ending: NSColor(srgbRed: 0.13, green: 0.16, blue: 0.20, alpha: 1.0)
-                    )
-                    leftGrad?.draw(in: NSRect(x: 0, y: 0, width: 10.0, height: 20.0), angle: -90)
-                    let rightGrad = NSGradient(
-                        starting: NSColor(srgbRed: 0.19, green: 0.22, blue: 0.26, alpha: 1.0),
-                        ending: NSColor(srgbRed: 0.08, green: 0.10, blue: 0.13, alpha: 1.0)
-                    )
-                    rightGrad?.draw(in: NSRect(x: 10.0, y: 0, width: 10.0, height: 20.0), angle: -90)
+                    ctx.setBlendMode(.clear)
+                    let inner = shieldPath(inset: 1.9)
+                    NSColor.black.setFill()
+                    inner.fill()
                     ctx.restoreGState()
                 }
             case .paused:
-                // Solid amber shield with crisp white pause bars.
+                // Clean outline shield with amber border and hollow center.
                 NSColor(srgbRed: 0.92, green: 0.58, blue: 0.05, alpha: 1.0).setFill()
                 outer.fill()
-                NSColor.white.setFill()
-                NSBezierPath(roundedRect: NSRect(x: 7.3, y: 7.2, width: 2.0, height: 6.2), xRadius: 0.8, yRadius: 0.8).fill()
-                NSBezierPath(roundedRect: NSRect(x: 10.7, y: 7.2, width: 2.0, height: 6.2), xRadius: 0.8, yRadius: 0.8).fill()
+                if let ctx = NSGraphicsContext.current?.cgContext {
+                    ctx.saveGState()
+                    ctx.setBlendMode(.clear)
+                    let inner = shieldPath(inset: 1.9)
+                    NSColor.black.setFill()
+                    inner.fill()
+                    ctx.restoreGState()
+                }
             case .stopped:
                 // Monochrome outline shield matching light/dark menu bars.
                 NSColor.black.setFill()
