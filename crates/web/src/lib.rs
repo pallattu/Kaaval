@@ -118,6 +118,8 @@ pub struct WebState {
     pub profile_resolver: Option<Arc<DynamicProfileResolver>>,
     pub scanner: Arc<dyn NetworkScanner>,
     pub last_scan: Mutex<Option<ScanReport>>,
+    pub last_scan_unix: std::sync::atomic::AtomicI64,
+    pub scan_in_progress: std::sync::atomic::AtomicBool,
     pub secure_cookies: bool,
 }
 
@@ -150,6 +152,8 @@ impl WebState {
             profile_resolver: None,
             scanner: Arc::new(LiveNetworkScanner),
             last_scan: Mutex::new(None),
+            last_scan_unix: std::sync::atomic::AtomicI64::new(0),
+            scan_in_progress: std::sync::atomic::AtomicBool::new(false),
             secure_cookies,
         }
     }
@@ -190,6 +194,38 @@ impl WebState {
 
     fn sync_dns_policy(&self, _snapshot: netkaaval_policy::PolicySnapshot) {
         self.sync_live_state();
+    }
+
+    /// Spawn a background network scan loop (used by the live daemon; skipped in unit tests).
+    pub fn spawn_background_scanner(self: &Arc<Self>, interval: Duration) {
+        let state = Arc::clone(self);
+        tokio::spawn(async move {
+            loop {
+                state.run_scan_once().await;
+                tokio::time::sleep(interval).await;
+            }
+        });
+    }
+
+    /// Run one network scan if none is already in flight.
+    pub async fn run_scan_once(&self) {
+        use std::sync::atomic::Ordering;
+        if self
+            .scan_in_progress
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let scanner = self.scanner.clone();
+        if let Ok(report) = tokio::task::spawn_blocking(move || scanner.scan()).await {
+            if let Ok(mut guard) = self.last_scan.lock() {
+                *guard = Some(report);
+            }
+            self.last_scan_unix
+                .store(self.wall_clock.unix_secs(), Ordering::Relaxed);
+        }
+        self.scan_in_progress.store(false, Ordering::SeqCst);
     }
 
     /// Push effective policy snapshot (rules + service groups), schedules/overrides,

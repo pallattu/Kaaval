@@ -18,10 +18,25 @@ final class WifiMonitor: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published var statusNote: String = "Click Refresh Wi-Fi to scan."
 
     private let locationManager = CLLocationManager()
+    private var wifiTimer: Timer?
 
     override init() {
         super.init()
         locationManager.delegate = self
+        // Silently refresh Wi-Fi names in the background after SwiftUI mounts (does not prompt).
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            self?.refreshWifi()
+            self?.startBackgroundRefresh()
+        }
+    }
+
+    private func startBackgroundRefresh() {
+        wifiTimer?.invalidate()
+        wifiTimer = Timer.scheduledTimer(withTimeInterval: 60.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.refreshWifi()
+            }
+        }
     }
 
     func requestAndRefresh() {

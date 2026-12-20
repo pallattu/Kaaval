@@ -316,6 +316,8 @@ struct DevicesTemplate {
     gateway_ip: Option<String>,
     scan_subnet: Option<String>,
     scan_note: Option<String>,
+    scan_age_label: Option<String>,
+    scan_in_progress: bool,
     wifi_networks: Vec<WifiRow>,
     wifi_note: Option<String>,
     discovered: Vec<DiscoveredRow>,
@@ -842,12 +844,7 @@ pub(crate) async fn scan_devices_submit(
     if let Err(resp) = validate_mutation(&state, &headers, &form.csrf_token) {
         return resp;
     }
-    let scanner = state.scanner.clone();
-    if let Ok(report) = tokio::task::spawn_blocking(move || scanner.scan()).await {
-        if let Ok(mut guard) = state.last_scan.lock() {
-            *guard = Some(report);
-        }
-    }
+    state.run_scan_once().await;
     Redirect::to("/devices").into_response()
 }
 
@@ -1029,6 +1026,15 @@ fn render_devices_page(
         .map(|(label, devices)| DeviceGroup { label, devices })
         .collect();
 
+    let last_scan_ts = state
+        .last_scan_unix
+        .load(std::sync::atomic::Ordering::Relaxed);
+    let scan_age_label =
+        (last_scan_ts > 0).then(|| format_relative_age(last_scan_ts, state.wall_clock.unix_secs()));
+    let scan_in_progress = state
+        .scan_in_progress
+        .load(std::sync::atomic::Ordering::Relaxed);
+
     render_html(
         DevicesTemplate {
             title: "Devices",
@@ -1043,6 +1049,8 @@ fn render_devices_page(
             gateway_ip,
             scan_subnet,
             scan_note,
+            scan_age_label,
+            scan_in_progress,
             wifi_networks,
             wifi_note,
             discovered,

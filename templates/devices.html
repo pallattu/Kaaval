@@ -97,10 +97,18 @@
   <p class="hint spacer-top">{{ wnote }}</p>
   {% endif %}
 
-  <form class="spacer-top" method="post" action="/devices/scan">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <button class="btn btn-primary" type="submit">Scan my Wi-Fi network</button>
-  </form>
+  <div class="btn-row spacer-top">
+    <form class="inline-form" method="post" action="/devices/scan">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button class="btn btn-primary" type="submit">Scan my Wi-Fi network</button>
+    </form>
+    <a class="btn btn-secondary" href="/devices">Refresh list</a>
+    {% if scan_in_progress %}
+    <span class="meta-muted">Auto-scan running in background...</span>
+    {% else if let Some(age) = scan_age_label %}
+    <span class="meta-muted">Last scanned: {{ age }} (auto-refreshes every 5m)</span>
+    {% endif %}
+  </div>
 
   {% if let Some(note) = scan_note %}
   <div class="notice notice-warn spacer-top">{{ note }}</div>
