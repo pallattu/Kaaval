@@ -10,8 +10,9 @@
 {% endif %}
 <h1 id="main-content" tabindex="-1">Activity</h1>
 <nav class="subnav" aria-label="Activity view">
-  <a href="/activity?view=list&amp;device={{ selected_device }}&amp;decision={{ selected_decision }}&amp;q={{ search_query }}"{% if view_mode != "grouped" %} aria-current="page"{% endif %}>Lookups</a>
+  <a href="/activity?view=list&amp;device={{ selected_device }}&amp;decision={{ selected_decision }}&amp;q={{ search_query }}"{% if view_mode != "grouped" && view_mode != "device" %} aria-current="page"{% endif %}>Lookups</a>
   <a href="/activity?view=grouped&amp;device={{ selected_device }}&amp;decision={{ selected_decision }}&amp;q={{ search_query }}"{% if view_mode == "grouped" %} aria-current="page"{% endif %}>By domain</a>
+  <a href="/activity?view=device&amp;device={{ selected_device }}&amp;decision={{ selected_decision }}&amp;q={{ search_query }}"{% if view_mode == "device" %} aria-current="page"{% endif %}>By device</a>
   <a href="/alerts">Alerts</a>
 </nav>
 <p class="lead">Recent domain lookups (last 24 hours, stored in separate <code>activity.db</code>, excluded from policy backups).</p>
@@ -190,6 +191,44 @@
               {% endif %}
             </form>
           </td>
+        </tr>
+        {% endfor %}
+        {% endif %}
+      </tbody>
+    </table>
+  </div>
+  {% else if view_mode == "device" %}
+  <div tabindex="0" role="region" aria-labelledby="by-device-caption" class="table-wrapper">
+    <table>
+      <caption id="by-device-caption">Devices with activity ({{ grouped_by_device.len() }})</caption>
+      <thead>
+        <tr>
+          <th scope="col">Device</th>
+          <th scope="col">Lookups</th>
+          <th scope="col">Unique domains</th>
+          <th scope="col">Top domains</th>
+          <th scope="col">Last seen</th>
+          <th scope="col">Action</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% if grouped_by_device.is_empty() %}
+        <tr>
+          <td colspan="6">No matching device activity recorded yet.</td>
+        </tr>
+        {% else %}
+        {% for row in grouped_by_device %}
+        <tr>
+          <td>
+            <a href="/activity?view=list&amp;device={{ row.ip }}">{{ row.label }}</a>
+            {% if row.is_self %} <span class="badge badge-self">My device</span>{% endif %}
+            <br><span class="meta-muted">{{ row.ip }}{% if !row.mac.is_empty() %} · MAC: <code>{{ row.mac }}</code>{% endif %}</span>
+          </td>
+          <td>{{ row.total_count }} <span class="meta-muted">({{ row.allowed_count }} allowed, {{ row.blocked_count }} blocked)</span></td>
+          <td>{{ row.unique_domains }}</td>
+          <td><code>{{ row.top_domains }}</code></td>
+          <td>{{ row.last_time_label }}<br><span class="meta-muted">{{ row.last_age_label }}</span></td>
+          <td><a class="btn btn-secondary btn-sm" href="/activity?view=list&amp;device={{ row.ip }}">View lookups</a></td>
         </tr>
         {% endfor %}
         {% endif %}

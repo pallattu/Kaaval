@@ -2257,6 +2257,20 @@ struct GroupedActivityRow {
     reason: String,
 }
 
+struct GroupedDeviceActivityRow {
+    ip: String,
+    mac: String,
+    label: String,
+    is_self: bool,
+    allowed_count: usize,
+    blocked_count: usize,
+    total_count: usize,
+    unique_domains: usize,
+    top_domains: String,
+    last_time_label: String,
+    last_age_label: String,
+}
+
 struct DomainCount {
     domain: String,
     count: usize,
@@ -2291,6 +2305,7 @@ struct ActivityTemplate {
     view_mode: String,
     entries: Vec<ActivityRow>,
     grouped_entries: Vec<GroupedActivityRow>,
+    grouped_by_device: Vec<GroupedDeviceActivityRow>,
     flash: Option<String>,
     error: Option<String>,
 }
@@ -2486,10 +2501,10 @@ fn render_activity_page(
     let has_filters =
         !selected_device.is_empty() || selected_decision != "all" || !search_query.is_empty();
 
-    let view_mode = if query.view.trim() == "grouped" {
-        "grouped".to_owned()
-    } else {
-        "list".to_owned()
+    let view_mode = match query.view.trim() {
+        "grouped" => "grouped".to_owned(),
+        "device" => "device".to_owned(),
+        _ => "list".to_owned(),
     };
     let now_unix = state.wall_clock.unix_secs();
     let filtered: Vec<netkaaval_dns::ActivityEntry> = raw_entries
@@ -2509,6 +2524,14 @@ fn render_activity_page(
         .collect();
 
     let grouped_entries = group_activity_by_domain(&filtered, now_unix, utc_offset_secs);
+    let grouped_by_device = group_activity_by_device(
+        &filtered,
+        &device_names,
+        &device_macs,
+        self_ip,
+        now_unix,
+        utc_offset_secs,
+    );
 
     let entries: Vec<ActivityRow> = filtered
         .into_iter()
@@ -2567,6 +2590,7 @@ fn render_activity_page(
             view_mode,
             entries,
             grouped_entries,
+            grouped_by_device,
             flash,
             error,
         },
@@ -4181,6 +4205,79 @@ fn group_activity_by_domain(
     rows
 }
 
+fn group_activity_by_device(
+    entries: &[netkaaval_dns::ActivityEntry],
+    device_names: &std::collections::BTreeMap<IpAddr, String>,
+    device_macs: &std::collections::BTreeMap<IpAddr, String>,
+    self_ip: Option<IpAddr>,
+    now_unix: i64,
+    utc_offset_secs: i32,
+) -> Vec<GroupedDeviceActivityRow> {
+    struct Acc {
+        allowed: usize,
+        blocked: usize,
+        last_ts: i64,
+        domains: std::collections::BTreeMap<String, usize>,
+    }
+    let mut map: std::collections::BTreeMap<IpAddr, Acc> = std::collections::BTreeMap::new();
+    for e in entries {
+        let acc = map.entry(e.client_ip).or_insert_with(|| Acc {
+            allowed: 0,
+            blocked: 0,
+            last_ts: e.timestamp_unix,
+            domains: std::collections::BTreeMap::new(),
+        });
+        if e.action == Action::Block {
+            acc.blocked += 1;
+        } else {
+            acc.allowed += 1;
+        }
+        if e.timestamp_unix > acc.last_ts {
+            acc.last_ts = e.timestamp_unix;
+        }
+        *acc.domains.entry(e.domain.clone()).or_insert(0) += 1;
+    }
+
+    let mut rows: Vec<GroupedDeviceActivityRow> = map
+        .into_iter()
+        .map(|(ip, acc)| {
+            let unique_domains = acc.domains.len();
+            let mut dom_vec: Vec<(String, usize)> = acc.domains.into_iter().collect();
+            dom_vec.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            let top_domains = dom_vec
+                .into_iter()
+                .take(3)
+                .map(|(d, c)| format!("{d} ({c})"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let label = device_names
+                .get(&ip)
+                .cloned()
+                .unwrap_or_else(|| ip.to_string());
+            let mac = device_macs.get(&ip).cloned().unwrap_or_default();
+            GroupedDeviceActivityRow {
+                ip: ip.to_string(),
+                mac,
+                label,
+                is_self: self_ip == Some(ip),
+                allowed_count: acc.allowed,
+                blocked_count: acc.blocked,
+                total_count: acc.allowed.saturating_add(acc.blocked),
+                unique_domains,
+                top_domains,
+                last_time_label: format_unix_hhmmss(acc.last_ts, utc_offset_secs),
+                last_age_label: format_relative_age(acc.last_ts, now_unix),
+            }
+        })
+        .collect();
+    rows.sort_by(|a, b| {
+        b.total_count
+            .cmp(&a.total_count)
+            .then_with(|| a.ip.cmp(&b.ip))
+    });
+    rows
+}
+
 fn summarize_activity(
     entries: &[netkaaval_dns::ActivityEntry],
     device_names: &std::collections::BTreeMap<IpAddr, String>,
@@ -4315,6 +4412,47 @@ mod activity_tests {
         assert_eq!(devs[0].label, "Kids iPad (192.0.2.10)");
         assert_eq!(devs[0].allowed, 1);
         assert_eq!(devs[0].blocked, 2);
+    }
+
+    #[test]
+    fn group_activity_by_device_counts_unique_and_top_domains() {
+        let mk = |ip: &str, ts, domain: &str, action| netkaaval_dns::ActivityEntry {
+            timestamp_unix: ts,
+            client_ip: ip.parse().unwrap(),
+            profile_id: None,
+            domain: domain.to_owned(),
+            action,
+            reason: "rule".to_owned(),
+        };
+        let entries = vec![
+            mk("192.0.2.10", 100, "a.example", Action::Allow),
+            mk("192.0.2.10", 120, "a.example", Action::Allow),
+            mk("192.0.2.10", 150, "bad.example", Action::Block),
+            mk("192.0.2.20", 140, "only.example", Action::Allow),
+        ];
+        let mut names = std::collections::BTreeMap::new();
+        names.insert("192.0.2.10".parse().unwrap(), "Kids iPad".to_owned());
+        let mut macs = std::collections::BTreeMap::new();
+        macs.insert(
+            "192.0.2.10".parse().unwrap(),
+            "aa:bb:cc:dd:ee:ff".to_owned(),
+        );
+        let rows = group_activity_by_device(
+            &entries,
+            &names,
+            &macs,
+            Some("192.0.2.20".parse().unwrap()),
+            160,
+            0,
+        );
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].label, "Kids iPad");
+        assert_eq!(rows[0].mac, "aa:bb:cc:dd:ee:ff");
+        assert_eq!(rows[0].allowed_count, 2);
+        assert_eq!(rows[0].blocked_count, 1);
+        assert_eq!(rows[0].unique_domains, 2);
+        assert!(rows[0].top_domains.starts_with("a.example (2)"));
+        assert!(rows[1].is_self);
     }
 
     #[test]
