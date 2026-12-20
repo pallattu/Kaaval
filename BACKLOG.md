@@ -89,5 +89,5 @@ Use the IDs in pull requests. Check an item only after its acceptance test passe
 - [x] **NK-706** Local DNS rewrites (custom household hostnames such as `netkaaval.home` or `nas.home` mapped to IPv4/IPv6 addresses) managed in the dashboard and served before upstream forwarding.
 - [x] **NK-707** Optional encrypted upstream DNS (DNS-over-TLS using existing `rustls` dependency) with explicit hostname verification, failover, and no silent plaintext downgrade.
 - [x] **NK-708** Dashboard `/lists` UI wired to `crates/policy/src/lists.rs` for managing adult-content, ad/tracker, malware, and educational domain lists (paste/upload import, exceptions, freshness, and rollback to last known good).
-- [ ] **NK-709** One-click configuration backup download and validated restore inside `/status` so users never need CLI commands to back up or migrate profiles, devices, and rules.
+- [x] **NK-709** One-click configuration backup download and validated restore inside `/status` so users never need CLI commands to back up or migrate profiles, devices, and rules.
 - [ ] **NK-710** macOS menu-bar polish: show live allowed/blocked counts, quick Pause/Resume toggle, Launch-at-Login option, and optional local Wi-Fi SSID handoff to `/devices`.

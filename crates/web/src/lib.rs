@@ -347,6 +347,8 @@ pub fn build_router(state: Arc<WebState>) -> Router {
         .route("/status", get(status_page))
         .route("/diagnostics", post(diagnostics_update_submit))
         .route("/diagnostics/delete", post(diagnostics_delete_submit))
+        .route("/backup/download", get(routes_v2::backup_download_handler))
+        .route("/backup/restore", post(routes_v2::backup_restore_submit))
         .layer(middleware::from_fn(security_headers))
         .with_state(state)
 }
@@ -1358,9 +1360,9 @@ mod tests {
         let mut stream = TcpStream::connect(addr).await.unwrap();
         stream.write_all(request.as_bytes()).await.unwrap();
         stream.flush().await.unwrap();
-        let mut out = String::new();
-        stream.read_to_string(&mut out).await.unwrap();
-        out
+        let mut out = Vec::new();
+        stream.read_to_end(&mut out).await.unwrap();
+        String::from_utf8_lossy(&out).into_owned()
     }
 
     fn extract_cookie(resp: &str) -> String {
@@ -1820,5 +1822,34 @@ mod tests {
         )
         .await;
         assert!(!home_resumed.contains("Filtering is paused"));
+
+        // NK-709: Backup download requires auth and returns a valid SQLite snapshot.
+        let bak_unauth = raw_http(
+            addr,
+            &format!("GET /backup/download HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(bak_unauth.starts_with("HTTP/1.1 303"));
+
+        let bak_ok = raw_http(
+            addr,
+            &format!(
+                "GET /backup/download HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(bak_ok.starts_with("HTTP/1.1 200"));
+        assert!(bak_ok.contains("SQLite format 3"));
+
+        let bad_restore_body = format!("csrf_token={csrf}&backup_path=/nonexistent/backup.db");
+        let bad_restore = raw_http(
+            addr,
+            &format!(
+                "POST /backup/restore HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{bad_restore_body}",
+                bad_restore_body.len()
+            ),
+        )
+        .await;
+        assert!(bad_restore.starts_with("HTTP/1.1 400"));
     }
 }

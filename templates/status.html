@@ -76,4 +76,20 @@
     <button class="btn btn-danger" type="submit">Delete stored diagnostics</button>
   </form>
 </section>
+
+<section class="panel">
+  <h2 id="backup-heading">Backup and restore</h2>
+  <p>Download a verified SQLite snapshot of your profiles, devices, rules, schedules, and settings (activity logs are never included).</p>
+  <a class="btn btn-primary" href="/backup/download">Download backup (.db)</a>
+
+  <form class="spacer-top" method="post" action="/backup/restore" aria-labelledby="backup-heading">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="field">
+      <label for="backup_path">Restore from a local backup file path</label>
+      <input id="backup_path" name="backup_path" type="text" placeholder="/path/to/netkaaval-backup.db" required>
+      <span class="hint">The backup is integrity- and schema-checked before replacing live data.</span>
+    </div>
+    <button class="btn btn-danger" type="submit">Validate and restore backup</button>
+  </form>
+</section>
 {% endblock %}

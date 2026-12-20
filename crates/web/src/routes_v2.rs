@@ -1876,6 +1876,95 @@ pub(crate) async fn delete_list_submit(
     Redirect::to("/lists").into_response()
 }
 
+pub(crate) async fn backup_download_handler(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !state.is_configured() {
+        return Redirect::to("/setup").into_response();
+    }
+    if current_session(&state, &headers).is_none() {
+        return Redirect::to("/login").into_response();
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let tmp_path = std::env::temp_dir().join(format!("nk-bak-{}-{nanos}.db", std::process::id()));
+    let backup_res = state
+        .store
+        .lock()
+        .map_err(|_| "Store lock poisoned.".to_owned())
+        .and_then(|s| s.backup_to(&tmp_path).map_err(|e| e.to_string()));
+    if let Err(err) = backup_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Backup failed: {err}"),
+        )
+            .into_response();
+    }
+    let bytes = std::fs::read(&tmp_path);
+    let _ = std::fs::remove_file(&tmp_path);
+    match bytes {
+        Ok(data) => (
+            StatusCode::OK,
+            [
+                (axum::http::header::CONTENT_TYPE, "application/octet-stream"),
+                (
+                    axum::http::header::CONTENT_DISPOSITION,
+                    "attachment; filename=\"netkaaval-backup.db\"",
+                ),
+            ],
+            data,
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Failed to read backup snapshot: {err}"),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct BackupRestoreForm {
+    csrf_token: String,
+    backup_path: String,
+}
+
+pub(crate) async fn backup_restore_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<BackupRestoreForm>,
+) -> Response {
+    let _session = match validate_mutation(&state, &headers, &form.csrf_token) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let path_raw = form.backup_path.trim();
+    if path_raw.is_empty() {
+        return (StatusCode::BAD_REQUEST, "Backup file path is required.").into_response();
+    }
+    let path = std::path::Path::new(path_raw);
+    let res = state
+        .store
+        .lock()
+        .map_err(|_| "Store lock poisoned.".to_owned())
+        .and_then(|mut s| s.restore_from(path).map_err(|e| e.to_string()));
+    match res {
+        Ok(_) => {
+            state.sync_live_state();
+            Redirect::to("/status").into_response()
+        }
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            format!("Restore rejected (live database unchanged): {err}"),
+        )
+            .into_response(),
+    }
+}
+
 pub(crate) async fn activity_quick_rule_submit(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
