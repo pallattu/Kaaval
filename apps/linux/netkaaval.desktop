@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=NetKaaval
+Comment=Manage local household DNS filtering and device protection
+Exec=python3 /usr/local/share/netkaaval/netkaaval-desktop.py
+Terminal=false
+Categories=Network;Security;Settings;
+StartupNotify=true
