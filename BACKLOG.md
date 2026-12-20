@@ -4,6 +4,7 @@ NetKaaval protects a household through its network. A Mac or Linux computer can 
 
 | Capability | What a household administrator can do | Start here |
 | --- | --- | --- |
+| [Home Dashboard and Capability-Based Navigation](#home-dashboard-and-capability-based-navigation) | Check household coverage and act on security, family rules, devices and alerts. | NK-714 through NK-724 |
 | [Network security](#network-security) | Block known malicious destinations for the whole household. | NK-801 through NK-805 |
 | [Parental controls](#parental-controls) | Choose content, schedules and time budgets by family profile. | NK-821 and NK-206 |
 | [Device management](#device-management) | Identify clients, review new arrivals and limit smart-device access. | NK-201, NK-202 and NK-841 |
@@ -33,6 +34,37 @@ Repeat with a family allow rule for `threat.example`. The security decision must
 - **DNS** covers new lookups sent to NetKaaval. **Gateway** requires traffic to pass through a supported Linux gateway. **Router** requires compatible equipment. A connected device may use a different path. DNS alone cannot scan files, stop every active connection or certify a device as malware-free.
 - Use the task ID in pull requests. Check an item only after its acceptance test passes. Use synthetic data, local test resolvers and isolated gateway labs. Never use live malware or change a contributor's network during automated tests.
 - The [roadmap](ROADMAP.md) defines release gates. Existing IDs retain their milestones across sections. NK-1xx covers DNS, NK-2xx family features, NK-3xx redundancy, NK-4xx gateways, NK-5xx release readiness, NK-6xx investigations and NK-7xx dashboard improvements. NK-8xx adds household protection work. NK-9xx covers household setup, recovery and apps.
+
+## Home Dashboard and Capability-Based Navigation
+
+**P0 · Home Security Dashboard.** A parent opening NetKaaval should see which devices have verified protection, what needs attention and where to act. Use the same Home page in the browser and the macOS and Ubuntu apps (NK-916 through NK-919). Build on the coverage summary in NK-910 and the navigation work in NK-711.
+
+### Household overview
+
+- [ ] **NK-714** **Lead with household protection.** Show connected devices, devices with recently verified filtering, devices needing attention and the last check time. Link each count to the matching devices. Distinguish a saved device, a recent DNS request and a successful filtering test (NK-842 and NK-909). When setup is incomplete, offer **Finish setup** or **Verify a device**. Keep resolver addresses and diagnostics in Settings.
+
+### Four interactive capability cards
+
+Place the four cards directly below the overview in a two-column grid that stacks on narrow screens. Give each card a plain-language status, a time period for event counts and a direct action. Show unavailable or stale data explicitly. Only offer controls supported by the active deployment.
+
+- [ ] **NK-715** **[Network Security](#network-security).** Show whether threat blocking is active, how many malicious requests were blocked and when threat intelligence last updated. Exclude family-rule blocks from this count. **Manage security** opens malware, phishing, botnet and malicious-domain protection, threat feeds and supported firewall controls.
+- [ ] **NK-716** **[Parental Controls](#parental-controls).** Show family profile count, active restrictions, pause expiry and the next scheduled change, such as bedtime. **Manage family** opens profiles, website and app restrictions, schedules, time budgets and supported internet access controls. Explain the difference between network usage and screen time.
+- [ ] **NK-717** **[Device Management](#device-management).** Show connected, unknown and smart-home device counts. **Manage devices** opens the inventory with filters for new and unverified devices. Link to naming, profile assignment, coverage checks, bandwidth monitoring and IoT protection where available.
+- [ ] **NK-718** **[Threat Detection & Response](#threat-detection-and-response).** Summarize alerts, resolved incidents and items awaiting review. **Review threats** opens the affected devices, suspicious activity and incident history. Link to investigation, intrusion detection and confirmed device isolation or release where supported. Keep repeat events grouped (NK-862).
+
+### Actions and follow-up
+
+- [ ] **NK-719** **Quick actions.** Offer **Block a website**, **Pause family restrictions**, **Scan devices** and **Verify a device**. Show the affected profile or household before saving. Display pause duration and a Resume action. Verify that a family pause leaves security rules active (NK-821).
+- [ ] **NK-720** **Recent activity.** Show recent security events, blocked requests and newly connected devices with timestamps and reasons. Link to the matching view in **Activity & Reports**. Respect logging, privacy and retention settings. Distinguish paused logging from an empty event history.
+- [ ] **NK-721** **Network health.** Report internet connectivity, DNS availability, backup resolver readiness and last successful policy synchronization separately. Distinguish an unconfigured backup from a failed peer and link degraded states to recovery steps (NK-305 and NK-307).
+- [ ] **NK-722** **Recommendations.** Rank incomplete setup, stale protection and devices needing verification by impact. Explain each issue and offer one concrete next step. Open the relevant wizard step, feed refresh or device check directly. Recheck after the action and clear the recommendation only when the issue is resolved.
+
+### Navigation and acceptance
+
+- [ ] **NK-723** **Restructure primary navigation.** Use this order on every screen — **Home**, **Network Security**, **Parental Controls**, **Device Management**, **Threat Detection & Response**, **Activity & Reports**, **Settings**. Match the four card destinations to the corresponding navigation entries. Keep setup, verification and recovery reachable from Settings. Preserve existing URLs, bookmarks, active navigation and sign-out.
+- [ ] **NK-724** **Test the full household journey.** Use synthetic data for first run, healthy coverage, partial coverage, stale feeds and an offline backup. Verify card totals against detail pages. Test the browser, macOS and Ubuntu with keyboard, screen reader and narrow layouts. Provide text for every status and visible focus for every action.
+
+**Example acceptance test.** With 15 connected devices and 14 verified, Home shows one device needing attention. A parent follows the recommendation to the correct tablet, completes the blocked and allowed lookup checks and returns to see 15 verified. A failed check keeps the recommendation visible. Pausing family restrictions changes the family card while threat blocking stays active. Taking the backup offline changes network health without implying that the primary resolver has failed.
 
 ## Network security
 
