@@ -196,7 +196,7 @@ These tasks support all four capabilities. DNS redundancy keeps lookups availabl
 
 #### Phase 3 — Desktop pairing and DNS redundancy
 
-- [ ] **NK-923** **P1 · Administer another computer at home.** Let a Mac manage an always-on Ubuntu host after explicit approval and a short-lived pairing code. Authenticate both devices, encrypt the connection and allow revocation. Reject expired or reused codes and unrecognized hosts. Show which host is being edited. Pairing an administrator must not automatically enroll it as a resolver.
+- [ ] **NK-923** **P1 · Administer another computer at home.** Let a Mac manage an always-on Ubuntu host after explicit approval and a short-lived pairing code. Authenticate both devices, encrypt the connection and allow revocation. Reject expired or reused codes and unrecognized hosts. Show which host is being edited. Pairing an administrator must not automatically enroll it as a resolver. *(Pure `AdminPairingRegistry` enforcing single-use expiry, pinned host fingerprint, revocation, and non-enrollment as a resolver added in `crates/cluster/src/pairing.rs`; live encrypted transport between Mac and Ubuntu remains pending.)*
 - [ ] **NK-924** **P1 · Verify backup protection.** Offer separate enrollment as a second DNS resolver (NK-301 through NK-308 and NK-913). Show readiness, last policy sync and degraded coverage. With both addresses configured, take each host offline in turn and verify allowed and blocked lookups from a household device. Confirm recovery after reconnection and show offline recovery steps if both fail.
 
 #### Phase 4 — Windows desktop app
@@ -205,7 +205,7 @@ These tasks support all four capabilities. DNS redundancy keeps lookups availabl
 
 #### Phase 5 — Optional mobile administration
 
-- [ ] **NK-926** **P2 · Pair a phone by QR code.** Have an authenticated desktop administrator display a single-use, expiring invitation with the host identity. Verify that identity in the app before granting access. Use an encrypted local connection and revocable per-device credentials. Reject replay, changed identities and revoked phones. Require no public CA, shared private key or system-wide trust change.
+- [ ] **NK-926** **P2 · Pair a phone by QR code.** Have an authenticated desktop administrator display a single-use, expiring invitation with the host identity. Verify that identity in the app before granting access. Use an encrypted local connection and revocable per-device credentials. Reject replay, changed identities and revoked phones. Require no public CA, shared private key or system-wide trust change. *(Pure `AdminPairingInvite` and revocable credential registry added and tested in `crates/cluster/src/pairing.rs`; QR rendering and mobile app transport remain pending.)*
 - [ ] **NK-927** **P2 · Add iOS and Android companions.** Let a paired parent review coverage and alerts, manage profiles and schedules, and pause family restrictions on home Wi-Fi. Test reconnection, loss of Wi-Fi and removal of a lost phone from the desktop. Desktop administration and filtering must keep working without either mobile app.
 
 ### v0.1 — Local DNS filtering

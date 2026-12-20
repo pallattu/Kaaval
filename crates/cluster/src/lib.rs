@@ -1,5 +1,7 @@
 //! Pair trusted peers and replicate versioned configuration snapshots.
 
+pub mod pairing;
+
 use std::collections::BTreeMap;
 use std::fmt;
 
