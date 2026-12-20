@@ -197,6 +197,115 @@ impl ManagedList {
     }
 }
 
+/// Opt-in licensed threat intelligence source configuration and refresh state (NK-805).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ThreatFeedSource {
+    pub id: String,
+    pub display_name: String,
+    pub category: ListCategory,
+    pub license: String,
+    pub url: String,
+    pub expected_sha256: Option<String>,
+    pub refresh_interval_secs: u64,
+    pub max_age_secs: u64,
+    pub min_domains: usize,
+    pub enabled: bool,
+    pub last_success_unix: u64,
+    pub last_error: Option<String>,
+}
+
+impl ThreatFeedSource {
+    pub fn is_due(&self, now_unix: u64) -> bool {
+        self.enabled
+            && (self.last_success_unix == 0
+                || now_unix.saturating_sub(self.last_success_unix) >= self.refresh_interval_secs)
+    }
+
+    pub fn is_stale(&self, now_unix: u64) -> bool {
+        self.last_success_unix == 0
+            || now_unix.saturating_sub(self.last_success_unix) > self.max_age_secs
+    }
+}
+
+/// Errors produced when validating an automated threat feed update.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum FeedUpdateError {
+    MissingLicense,
+    InvalidUtf8,
+    IntegrityMismatch { expected: String, actual: String },
+    BelowMinimum { found: usize, minimum: usize },
+    Import(ListImportError),
+}
+
+impl fmt::Display for FeedUpdateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingLicense => f.write_str("feed source must declare a license"),
+            Self::InvalidUtf8 => f.write_str("feed payload is not valid UTF-8"),
+            Self::IntegrityMismatch { expected, actual } => {
+                write!(f, "SHA-256 mismatch (expected {expected}, got {actual})")
+            }
+            Self::BelowMinimum { found, minimum } => write!(
+                f,
+                "feed contains only {found} domains (minimum required: {minimum})"
+            ),
+            Self::Import(err) => err.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for FeedUpdateError {}
+
+/// Validate integrity, license, syntax, and minimum count before atomically activating a feed.
+///
+/// On any failure, `managed` stays untouched at its previous known-good revision.
+pub fn validate_and_apply_feed_update(
+    managed: &mut ManagedList,
+    source: &ThreatFeedSource,
+    raw_bytes: &[u8],
+    actual_sha256_hex: &str,
+    now_unix: u64,
+    exceptions: impl IntoIterator<Item = DomainName>,
+) -> Result<u64, FeedUpdateError> {
+    if source.license.trim().is_empty() {
+        return Err(FeedUpdateError::MissingLicense);
+    }
+    if let Some(ref expected) = source.expected_sha256 {
+        let exp = expected.trim().to_ascii_lowercase();
+        let act = actual_sha256_hex.trim().to_ascii_lowercase();
+        if !exp.is_empty() && exp != act {
+            return Err(FeedUpdateError::IntegrityMismatch {
+                expected: exp,
+                actual: act,
+            });
+        }
+    }
+    let text = std::str::from_utf8(raw_bytes).map_err(|_| FeedUpdateError::InvalidUtf8)?;
+    let next_version = managed
+        .active()
+        .map(|a| a.metadata.version + 1)
+        .unwrap_or(1);
+    let meta = ListMetadata {
+        id: source.id.clone(),
+        category: source.category,
+        source_name: source.display_name.clone(),
+        license: source.license.clone(),
+        version: next_version,
+        updated_at_unix: now_unix,
+        max_age_secs: source.max_age_secs,
+    };
+    let validated =
+        ValidatedList::parse(meta, text, exceptions).map_err(FeedUpdateError::Import)?;
+    if validated.len() < source.min_domains.max(1) {
+        return Err(FeedUpdateError::BelowMinimum {
+            found: validated.len(),
+            minimum: source.min_domains.max(1),
+        });
+    }
+    managed.apply(validated);
+    Ok(next_version)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,5 +367,95 @@ MALWARE.EXAMPLE. # inline comment
             .active()
             .unwrap()
             .matches(&DomainName::parse("one.example").unwrap()));
+    }
+
+    #[test]
+    fn feed_update_checks_integrity_minimum_count_freshness_and_rolls_back() {
+        let mut managed = ManagedList::new();
+        let mut src = ThreatFeedSource {
+            id: "malware-feed".to_owned(),
+            display_name: "Fixture Malware Feed".to_owned(),
+            category: ListCategory::Malware,
+            license: "CC0-1.0".to_owned(),
+            url: "file:///synthetic/malware.txt".to_owned(),
+            expected_sha256: Some("abc123".to_owned()),
+            refresh_interval_secs: 3_600,
+            max_age_secs: 7_200,
+            min_domains: 2,
+            enabled: true,
+            last_success_unix: 0,
+            last_error: None,
+        };
+
+        assert!(src.is_due(1_000));
+        assert!(src.is_stale(1_000));
+
+        // Integrity mismatch rejected.
+        let err = validate_and_apply_feed_update(
+            &mut managed,
+            &src,
+            b"a.example\nb.example\n",
+            "wrong",
+            1_000,
+            [],
+        )
+        .unwrap_err();
+        assert!(matches!(err, FeedUpdateError::IntegrityMismatch { .. }));
+        assert!(managed.active().is_none());
+
+        // Valid v1 applied.
+        let v1 = validate_and_apply_feed_update(
+            &mut managed,
+            &src,
+            b"a.example\nb.example\n",
+            "abc123",
+            1_000,
+            [],
+        )
+        .unwrap();
+        assert_eq!(v1, 1);
+        src.last_success_unix = 1_000;
+        assert!(!src.is_due(2_000));
+        assert!(src.is_due(4_600));
+        assert!(!src.is_stale(8_000));
+        assert!(src.is_stale(8_201));
+
+        // Unexpectedly small update keeps v1 active.
+        src.expected_sha256 = None;
+        let err = validate_and_apply_feed_update(
+            &mut managed,
+            &src,
+            b"only-one.example\n",
+            "",
+            2_000,
+            [],
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            FeedUpdateError::BelowMinimum {
+                found: 1,
+                minimum: 2
+            }
+        ));
+        assert_eq!(managed.active().unwrap().metadata.version, 1);
+
+        // Valid v2 activates atomically and rolls back to v1 cleanly.
+        let v2 = validate_and_apply_feed_update(
+            &mut managed,
+            &src,
+            b"c.example\nd.example\n",
+            "",
+            5_000,
+            [],
+        )
+        .unwrap();
+        assert_eq!(v2, 2);
+        assert!(managed.rollback());
+        assert_eq!(managed.active().unwrap().metadata.version, 1);
+        assert!(managed
+            .active()
+            .unwrap()
+            .matches(&DomainName::parse("a.example").unwrap()));
     }
 }
