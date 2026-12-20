@@ -1,6 +1,7 @@
 import AppKit
 import CoreLocation
 import CoreWLAN
+import CryptoKit
 import LocalAuthentication
 import Security
 import ServiceManagement
@@ -201,6 +202,7 @@ final class DaemonController: ObservableObject {
     @Published var isRunning = false
     @Published var isPaused = false
     @Published var isExternalDaemon = false
+    @Published var serviceUpdateAvailable = false
     @Published var allowedCount = 0
     @Published var blockedCount = 0
     @Published var launchAtLogin = false
@@ -211,6 +213,7 @@ final class DaemonController: ObservableObject {
     private var process: Process?
     private var pollTimer: Timer?
     private var isCheckingStatus = false
+    private var promptedServiceUpdate = false
 
     init() {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -224,6 +227,50 @@ final class DaemonController: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
             self?.refreshStatus()
             self?.startPolling()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+            self?.checkForBundledServiceUpdate()
+        }
+    }
+
+    private nonisolated static func fileSHA256(url: URL) -> String? {
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
+        let digest = SHA256.hash(data: data)
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    func checkForBundledServiceUpdate() {
+        guard !promptedServiceUpdate,
+              let bundled = Bundle.main.resourceURL?.appendingPathComponent("netkaaval"),
+              FileManager.default.isExecutableFile(atPath: bundled.path) else {
+            return
+        }
+        let installed = URL(fileURLWithPath: "/usr/local/bin/netkaaval")
+        guard FileManager.default.isExecutableFile(atPath: installed.path) else {
+            return
+        }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let bundledHash = Self.fileSHA256(url: bundled),
+                  let installedHash = Self.fileSHA256(url: installed),
+                  bundledHash != installedHash else {
+                Task { @MainActor in
+                    self?.serviceUpdateAvailable = false
+                }
+                return
+            }
+            Task { @MainActor in
+                guard let self, !self.promptedServiceUpdate else { return }
+                self.promptedServiceUpdate = true
+                self.serviceUpdateAvailable = true
+                let alert = NSAlert()
+                alert.messageText = "Update NetKaaval background service?"
+                alert.informativeText = "This app includes a newer version of NetKaaval than the background service currently running on this Mac. Updating keeps all your settings and rules. macOS will ask for your password once."
+                alert.addButton(withTitle: "Update Now")
+                alert.addButton(withTitle: "Later")
+                if alert.runModal() == .alertFirstButtonReturn {
+                    self.installBackgroundService(reloadDashboardAfter: true)
+                }
+            }
         }
     }
 
@@ -530,7 +577,12 @@ final class DaemonController: ObservableObject {
         }.resume()
     }
 
-    private func runBundledHelperWithAdmin(scriptName: String, args: [String] = [], envPrefix: String = "") {
+    private func runBundledHelperWithAdmin(
+        scriptName: String,
+        args: [String] = [],
+        envPrefix: String = "",
+        onSuccess: (() -> Void)? = nil
+    ) {
         guard let scriptURL = Bundle.main.resourceURL?.appendingPathComponent(scriptName),
               FileManager.default.fileExists(atPath: scriptURL.path) else {
             lastMessage = "Missing bundled helper: \(scriptName)"
@@ -556,6 +608,7 @@ final class DaemonController: ObservableObject {
                 } else {
                     self.lastMessage = "Completed \(scriptName)"
                     self.refreshStatus()
+                    onSuccess?()
                 }
             }
         }
@@ -600,9 +653,24 @@ final class DaemonController: ObservableObject {
         )
     }
 
-    func installBackgroundService() {
+    func installBackgroundService(reloadDashboardAfter: Bool = false) {
         let user = NSUserName().replacingOccurrences(of: "'", with: "")
-        runBundledHelperWithAdmin(scriptName: "install-macos.sh", envPrefix: "NETKAAVAL_USER='\(user)' ")
+        runBundledHelperWithAdmin(
+            scriptName: "install-macos.sh",
+            envPrefix: "NETKAAVAL_USER='\(user)' ",
+            onSuccess: { [weak self] in
+                guard let self else { return }
+                self.serviceUpdateAvailable = false
+                if reloadDashboardAfter {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                        Task { @MainActor in
+                            DashboardWindowController.shared.show(url: self.dashboardBaseURL())
+                            self.refreshStatus()
+                        }
+                    }
+                }
+            }
+        )
     }
 
     func uninstallBackgroundService() {
@@ -1072,118 +1140,141 @@ struct NetKaavalMenuBarApp: App {
                 }
                 daemon.openDashboard()
             }
-            Button("Refresh Status") {
-                daemon.refreshStatus()
+
+            if daemon.serviceUpdateAvailable {
+                Button("Update Background Service…") {
+                    daemon.installBackgroundService(reloadDashboardAfter: true)
+                }
             }
-            if daemon.isRunning && !daemon.isExternalDaemon {
-                if daemon.isPaused {
-                    Button("Resume Family Restrictions") {
-                        daemon.setPause(minutes: 0)
+
+            Divider()
+
+            Menu("Service") {
+                Button("Refresh Status") {
+                    daemon.refreshStatus()
+                }
+                if daemon.isRunning && !daemon.isExternalDaemon {
+                    if daemon.isPaused {
+                        Button("Resume Family Restrictions") {
+                            daemon.setPause(minutes: 0)
+                        }
+                    } else {
+                        Button("Pause Family Restrictions (15 min)") {
+                            daemon.setPause(minutes: 15)
+                        }
+                    }
+                    Button("Stop Service") {
+                        let alert = NSAlert()
+                        alert.messageText = "Stop NetKaaval DNS service?"
+                        alert.informativeText = "If this Mac is the only DNS resolver configured for your home or devices, stopping the service will interrupt browsing and remove filtering. Closing or quitting the app keeps the background service running."
+                        alert.alertStyle = .warning
+                        alert.addButton(withTitle: "Cancel")
+                        alert.addButton(withTitle: "Stop Service")
+                        if alert.runModal() == .alertSecondButtonReturn {
+                            daemon.stop()
+                        }
+                    }
+                } else if !daemon.isRunning {
+                    Button("Start Service") {
+                        daemon.start()
                     }
                 } else {
-                    Button("Pause Family Restrictions (15 min)") {
-                        daemon.setPause(minutes: 15)
+                    Text("Managed by background service (pause from dashboard).")
+                }
+
+                Divider()
+
+                if daemon.isExternalDaemon {
+                    Button("Update Background Service…") {
+                        let alert = NSAlert()
+                        alert.messageText = "Update the background service?"
+                        alert.informativeText = "This replaces the installed NetKaaval service with the version inside this app and restarts it. Your settings and rules are kept. macOS will ask for your password once."
+                        alert.addButton(withTitle: "Cancel")
+                        alert.addButton(withTitle: "Update")
+                        if alert.runModal() == .alertSecondButtonReturn {
+                            daemon.installBackgroundService(reloadDashboardAfter: true)
+                        }
+                    }
+                    Button("Uninstall Background Service…") {
+                        let alert = NSAlert()
+                        alert.messageText = "Uninstall NetKaaval background service?"
+                        alert.informativeText = "Restore your router or device DNS back to Automatic first so browsing continues smoothly. macOS will ask for your password."
+                        alert.alertStyle = .warning
+                        alert.addButton(withTitle: "Cancel")
+                        alert.addButton(withTitle: "Uninstall")
+                        if alert.runModal() == .alertSecondButtonReturn {
+                            daemon.uninstallBackgroundService()
+                        }
+                    }
+                } else {
+                    Button("Install Background Service…") {
+                        let alert = NSAlert()
+                        alert.messageText = "Install always-on background service?"
+                        alert.informativeText = "This lets NetKaaval start automatically at boot and keep protecting your home even when you close or quit the app. macOS will ask for your password once."
+                        alert.addButton(withTitle: "Cancel")
+                        alert.addButton(withTitle: "Install")
+                        if alert.runModal() == .alertSecondButtonReturn {
+                            daemon.installBackgroundService(reloadDashboardAfter: true)
+                        }
                     }
                 }
-                Button("Stop Service") {
-                    let alert = NSAlert()
-                    alert.messageText = "Stop NetKaaval DNS service?"
-                    alert.informativeText = "If this Mac is the only DNS resolver configured for your home or devices, stopping the service will interrupt browsing and remove filtering. Closing or quitting the app keeps the background service running."
-                    alert.alertStyle = .warning
-                    alert.addButton(withTitle: "Cancel")
-                    alert.addButton(withTitle: "Stop Service")
-                    if alert.runModal() == .alertSecondButtonReturn {
-                        daemon.stop()
-                    }
+
+                Divider()
+
+                Button(daemon.launchAtLogin ? "✓ Launch at Login" : "Launch at Login") {
+                    daemon.toggleLaunchAtLogin()
                 }
-            } else if !daemon.isRunning {
-                Button("Start Service") {
-                    daemon.start()
-                }
-            } else {
-                Text("Managed by background service (use dashboard to pause).")
-                    .font(.caption2)
             }
 
-            if daemon.isExternalDaemon {
-                Button("Protect This Mac (Wi-Fi DNS)…") {
-                    let alert = NSAlert()
-                    alert.messageText = "Route this Mac's Wi-Fi DNS through NetKaaval?"
-                    alert.informativeText = "Your current DNS settings will be backed up first and automatically restored if verification fails. macOS will ask for your password."
-                    alert.addButton(withTitle: "Cancel")
-                    alert.addButton(withTitle: "Enable")
-                    if alert.runModal() == .alertSecondButtonReturn {
-                        daemon.applyHostDns()
+            Menu("This Mac & Wi-Fi") {
+                Text(wifi.currentSSID.map { "Wi-Fi: \($0)" } ?? "Wi-Fi: Name hidden")
+                Button("Refresh Wi-Fi Networks") {
+                    wifi.requestAndRefresh()
+                }
+                if !wifi.nearbyNetworks.isEmpty {
+                    Divider()
+                    ForEach(wifi.nearbyNetworks.prefix(8)) { net in
+                        Text(net.isCurrent ? "✓ \(net.ssid) (\(net.rssi) dBm)" : "  \(net.ssid) (\(net.rssi) dBm)")
                     }
                 }
-                Button("Restore Previous Wi-Fi DNS…") {
-                    let alert = NSAlert()
-                    alert.messageText = "Restore this Mac's previous Wi-Fi DNS?"
-                    alert.informativeText = "This restores the backed-up DNS settings (or Automatic) and removes NetKaaval filtering on this Mac. macOS will ask for your password."
-                    alert.addButton(withTitle: "Cancel")
-                    alert.addButton(withTitle: "Restore")
-                    if alert.runModal() == .alertSecondButtonReturn {
-                        daemon.restoreHostDns()
+                Text(wifi.statusNote)
+
+                if daemon.isExternalDaemon {
+                    Divider()
+                    Button("Protect This Mac (Wi-Fi DNS)…") {
+                        let alert = NSAlert()
+                        alert.messageText = "Route this Mac's Wi-Fi DNS through NetKaaval?"
+                        alert.informativeText = "Your current DNS settings will be backed up first and automatically restored if verification fails. macOS will ask for your password."
+                        alert.addButton(withTitle: "Cancel")
+                        alert.addButton(withTitle: "Enable")
+                        if alert.runModal() == .alertSecondButtonReturn {
+                            daemon.applyHostDns()
+                        }
+                    }
+                    Button("Restore Previous Wi-Fi DNS…") {
+                        let alert = NSAlert()
+                        alert.messageText = "Restore this Mac's previous Wi-Fi DNS?"
+                        alert.informativeText = "This restores the backed-up DNS settings (or Automatic) and removes NetKaaval filtering on this Mac. macOS will ask for your password."
+                        alert.addButton(withTitle: "Cancel")
+                        alert.addButton(withTitle: "Restore")
+                        if alert.runModal() == .alertSecondButtonReturn {
+                            daemon.restoreHostDns()
+                        }
                     }
                 }
-                Button("Update Background Service…") {
-                    let alert = NSAlert()
-                    alert.messageText = "Update the background service?"
-                    alert.informativeText = "This replaces the installed NetKaaval service with the version inside this app and restarts it. Your settings and rules are kept. macOS will ask for your password once."
-                    alert.addButton(withTitle: "Cancel")
-                    alert.addButton(withTitle: "Update")
-                    if alert.runModal() == .alertSecondButtonReturn {
-                        daemon.installBackgroundService()
-                    }
+            }
+
+            Menu("Sign-in & Security") {
+                Button("Save Password for Touch ID…") {
+                    DashboardWindowController.shared.promptSavePasswordForTouchID()
                 }
-                Button("Uninstall Background Service…") {
-                    let alert = NSAlert()
-                    alert.messageText = "Uninstall NetKaaval background service?"
-                    alert.informativeText = "Restore your router or device DNS back to Automatic first so browsing continues smoothly. macOS will ask for your password."
-                    alert.alertStyle = .warning
-                    alert.addButton(withTitle: "Cancel")
-                    alert.addButton(withTitle: "Uninstall")
-                    if alert.runModal() == .alertSecondButtonReturn {
-                        daemon.uninstallBackgroundService()
-                    }
-                }
-            } else {
-                Button("Install Background Service…") {
-                    let alert = NSAlert()
-                    alert.messageText = "Install always-on background service?"
-                    alert.informativeText = "This lets NetKaaval start automatically at boot and keep protecting your home even when you close or quit the app. macOS will ask for your password once."
-                    alert.addButton(withTitle: "Cancel")
-                    alert.addButton(withTitle: "Install")
-                    if alert.runModal() == .alertSecondButtonReturn {
-                        daemon.installBackgroundService()
-                    }
+                Button("Forget Touch ID Password") {
+                    DeviceAuthHelper.deletePassword()
                 }
             }
 
             Divider()
 
-            Text(wifi.currentSSID.map { "Wi-Fi: \($0)" } ?? "Wi-Fi: Name hidden")
-                .font(.caption)
-            Button("Refresh Wi-Fi Networks") {
-                wifi.requestAndRefresh()
-            }
-            ForEach(wifi.nearbyNetworks.prefix(8)) { net in
-                Text(net.isCurrent ? "✓ \(net.ssid) (\(net.rssi) dBm)" : "  \(net.ssid) (\(net.rssi) dBm)")
-            }
-            Text(wifi.statusNote)
-                .font(.caption2)
-
-            Divider()
-
-            Button(daemon.launchAtLogin ? "✓ Launch at Login" : "Launch at Login") {
-                daemon.toggleLaunchAtLogin()
-            }
-            Button("Save Password for Touch ID…") {
-                DashboardWindowController.shared.promptSavePasswordForTouchID()
-            }
-            Button("Forget Touch ID Password") {
-                DeviceAuthHelper.deletePassword()
-            }
             Button("Quit NetKaaval") {
                 if !daemon.isExternalDaemon {
                     daemon.stop()
