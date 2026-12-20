@@ -16,6 +16,7 @@
         <ul>
           <li><a href="/"{% if active_nav == "home" %} aria-current="page"{% endif %}>Home</a></li>
           <li><a href="/devices"{% if active_nav == "devices" %} aria-current="page"{% endif %}>Devices</a></li>
+          <li><a href="/activity"{% if active_nav == "activity" %} aria-current="page"{% endif %}>Activity</a></li>
           <li><a href="/profiles"{% if active_nav == "profiles" %} aria-current="page"{% endif %}>Profiles</a></li>
           <li><a href="/rules"{% if active_nav == "rules" %} aria-current="page"{% endif %}>Rules</a></li>
           <li><a href="/schedules"{% if active_nav == "schedules" %} aria-current="page"{% endif %}>Schedules</a></li>
@@ -36,7 +37,7 @@
     {% block content %}{% endblock %}
   </main>
   <footer class="site-footer">
-    Local-first DNS filtering. No cloud account or raw browsing history required.
+    Local-first DNS filtering. No cloud account required.
   </footer>
 </body>
 </html>

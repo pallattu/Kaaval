@@ -4,7 +4,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 
 use askama::Template;
-use axum::extract::{Form, Path, State};
+use axum::extract::{Form, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use netkaaval_core::{Action, ProfileId, RuleScope};
@@ -20,6 +20,7 @@ use crate::{
 };
 
 pub const UTC_OFFSET_SETTING: &str = "utc_offset_secs";
+pub const ACTIVITY_LOG_SETTING: &str = "activity_log_enabled";
 
 struct TzOption {
     offset_secs: i32,
@@ -1119,4 +1120,250 @@ fn parse_hhmm(raw: &str) -> Option<(u8, u8)> {
     } else {
         None
     }
+}
+
+struct ActivityDeviceOption {
+    ip: String,
+    label: String,
+}
+
+struct ActivityRow {
+    time_label: String,
+    device_label: String,
+    domain: String,
+    profile_label: String,
+    is_allow: bool,
+    reason: String,
+}
+
+#[derive(Template)]
+#[template(path = "activity.html")]
+struct ActivityTemplate {
+    title: &'static str,
+    authenticated: bool,
+    active_nav: &'static str,
+    csrf_token: String,
+    enabled: bool,
+    total_count: usize,
+    device_options: Vec<ActivityDeviceOption>,
+    selected_device: String,
+    selected_decision: String,
+    entries: Vec<ActivityRow>,
+    flash: Option<String>,
+    error: Option<String>,
+}
+
+#[derive(serde::Deserialize, Default)]
+pub(crate) struct ActivityQuery {
+    #[serde(default)]
+    device: String,
+    #[serde(default)]
+    decision: String,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct ActivityToggleForm {
+    csrf_token: String,
+    enabled: String,
+}
+
+fn load_activity_enabled(state: &WebState) -> bool {
+    state
+        .store
+        .lock()
+        .ok()
+        .and_then(|s| s.get_setting(ACTIVITY_LOG_SETTING).ok().flatten())
+        .map(|v| v != "false")
+        .unwrap_or(true)
+}
+
+fn format_unix_hhmmss(unix_secs: i64, utc_offset_secs: i32) -> String {
+    let local = unix_secs.saturating_add(i64::from(utc_offset_secs));
+    let secs_in_day = local.rem_euclid(86_400);
+    let hour = secs_in_day / 3_600;
+    let min = (secs_in_day % 3_600) / 60;
+    let sec = secs_in_day % 60;
+    format!("{hour:02}:{min:02}:{sec:02}")
+}
+
+pub(crate) async fn activity_page(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Query(query): Query<ActivityQuery>,
+) -> Response {
+    if !state.is_configured() {
+        return Redirect::to("/setup").into_response();
+    }
+    let Some(session) = current_session(&state, &headers) else {
+        return Redirect::to("/login").into_response();
+    };
+    render_activity_page(&state, &session, &query, None, None, StatusCode::OK)
+}
+
+fn render_activity_page(
+    state: &WebState,
+    session: &Session,
+    query: &ActivityQuery,
+    flash: Option<String>,
+    error: Option<String>,
+    status: StatusCode,
+) -> Response {
+    let enabled = state
+        .dns_handle
+        .as_ref()
+        .map(|h| h.activity_log_enabled())
+        .unwrap_or_else(|| load_activity_enabled(state));
+    let raw_entries = state
+        .dns_handle
+        .as_ref()
+        .map(|h| h.activity_log())
+        .unwrap_or_default();
+    let total_count = raw_entries.len();
+
+    let (devices, utc_offset_secs) = state
+        .store
+        .lock()
+        .map(|s| {
+            let devs = s.load_devices().unwrap_or_default();
+            let offset = s
+                .get_setting(UTC_OFFSET_SETTING)
+                .ok()
+                .flatten()
+                .and_then(|v| v.parse::<i32>().ok())
+                .unwrap_or(0);
+            (devs, offset)
+        })
+        .unwrap_or_default();
+
+    let device_names: std::collections::BTreeMap<IpAddr, String> = devices
+        .iter()
+        .map(|d| (d.ip, d.display_name.clone()))
+        .collect();
+
+    let mut option_map: std::collections::BTreeMap<IpAddr, String> =
+        std::collections::BTreeMap::new();
+    for d in &devices {
+        option_map.insert(d.ip, format!("{} ({})", d.display_name, d.ip));
+    }
+    for e in &raw_entries {
+        option_map
+            .entry(e.client_ip)
+            .or_insert_with(|| e.client_ip.to_string());
+    }
+    let device_options: Vec<ActivityDeviceOption> = option_map
+        .into_iter()
+        .map(|(ip, label)| ActivityDeviceOption {
+            ip: ip.to_string(),
+            label,
+        })
+        .collect();
+
+    let selected_device = query.device.trim().to_owned();
+    let selected_ip = selected_device.parse::<IpAddr>().ok();
+    let selected_decision = match query.decision.trim() {
+        "blocked" => "blocked".to_owned(),
+        "allowed" => "allowed".to_owned(),
+        _ => "all".to_owned(),
+    };
+
+    let entries: Vec<ActivityRow> = raw_entries
+        .into_iter()
+        .filter(|e| match selected_ip {
+            Some(ip) => e.client_ip == ip,
+            None => true,
+        })
+        .filter(|e| match selected_decision.as_str() {
+            "blocked" => e.action == Action::Block,
+            "allowed" => e.action == Action::Allow,
+            _ => true,
+        })
+        .map(|e| {
+            let device_label = device_names
+                .get(&e.client_ip)
+                .map(|name| format!("{name} ({})", e.client_ip))
+                .unwrap_or_else(|| e.client_ip.to_string());
+            let profile_label = e
+                .profile_id
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_else(|| "Everyone".to_owned());
+            ActivityRow {
+                time_label: format_unix_hhmmss(e.timestamp_unix, utc_offset_secs),
+                device_label,
+                domain: e.domain,
+                profile_label,
+                is_allow: e.action == Action::Allow,
+                reason: e.reason,
+            }
+        })
+        .collect();
+
+    render_html(
+        ActivityTemplate {
+            title: "Recent activity",
+            authenticated: true,
+            active_nav: "activity",
+            csrf_token: session.csrf_token.clone(),
+            enabled,
+            total_count,
+            device_options,
+            selected_device,
+            selected_decision,
+            entries,
+            flash,
+            error,
+        },
+        status,
+    )
+}
+
+pub(crate) async fn activity_toggle_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<ActivityToggleForm>,
+) -> Response {
+    let session = match validate_mutation(&state, &headers, &form.csrf_token) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let enabled = matches!(form.enabled.trim(), "true" | "1" | "on");
+    let res = state
+        .store
+        .lock()
+        .map_err(|_| "Store lock poisoned.".to_owned())
+        .and_then(|mut s| {
+            s.set_setting(ACTIVITY_LOG_SETTING, if enabled { "true" } else { "false" })
+                .map_err(|e| e.to_string())
+        });
+    match res {
+        Ok(()) => {
+            if let Some(ref handle) = state.dns_handle {
+                handle.set_activity_log_enabled(enabled);
+            }
+            Redirect::to("/activity").into_response()
+        }
+        Err(err) => render_activity_page(
+            &state,
+            &session,
+            &ActivityQuery::default(),
+            None,
+            Some(err),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+    }
+}
+
+pub(crate) async fn activity_clear_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<CsrfForm>,
+) -> Response {
+    let _session = match validate_mutation(&state, &headers, &form.csrf_token) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    if let Some(ref handle) = state.dns_handle {
+        handle.clear_activity_log();
+    }
+    Redirect::to("/activity").into_response()
 }

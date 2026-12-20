@@ -51,8 +51,8 @@
 
 <section class="panel">
   <h2 id="privacy-heading">Privacy and diagnostics</h2>
-  <p>Raw browsing history is <strong>{% if raw_history_enabled %}enabled (opt-in){% else %}disabled by default{% endif %}</strong>. Only aggregate counters are recorded unless you explicitly opt in to diagnostics.</p>
-  <p>Stored diagnostic records: <strong>{{ stored_diagnostics }}</strong> | Retention window: <strong>{{ retention_days }} days</strong>.</p>
+  <p>In-memory DNS activity log (last 24 hours, requested domains only) is <strong>{% if activity_log_enabled %}enabled by default{% else %}paused{% endif %}</strong>. Manage or clear it on the <a href="/activity">Activity</a> page.</p>
+  <p>Resolver diagnostics are <strong>{% if diagnostics_enabled %}enabled (opt-in){% else %}disabled by default{% endif %}</strong>. Stored diagnostic records: <strong>{{ stored_diagnostics }}</strong> | Retention window: <strong>{{ retention_days }} days</strong>.</p>
 
   <form method="post" action="/diagnostics" aria-labelledby="privacy-heading">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

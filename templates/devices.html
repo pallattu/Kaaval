@@ -13,7 +13,7 @@
 {% if !seen_dns_devices.is_empty() %}
 <section class="panel">
   <h2>New devices spotted via DNS ({{ seen_dns_devices.len() }})</h2>
-  <p>These devices sent a DNS lookup to NetKaaval recently (no browsing history is stored).</p>
+  <p>These devices sent a DNS lookup to NetKaaval recently. See requested domains on the <a href="/activity">Activity</a> page.</p>
   <div class="device-grid">
     {% for s in seen_dns_devices %}
     <div class="device-card">

@@ -212,6 +212,13 @@ impl WebState {
                 utc_offset_secs,
             };
             handle.update_schedules(sched_state);
+            let activity_enabled = store
+                .get_setting(routes_v2::ACTIVITY_LOG_SETTING)
+                .ok()
+                .flatten()
+                .map(|v| v != "false")
+                .unwrap_or(true);
+            handle.set_activity_log_enabled(activity_enabled);
         }
         if let Some(ref resolver) = self.profile_resolver {
             if let Ok(reg) = store.load_device_registry() {
@@ -275,6 +282,9 @@ pub fn build_router(state: Arc<WebState>) -> Router {
             get(routes_v2::devices_page).post(routes_v2::create_device_submit),
         )
         .route("/devices/scan", post(routes_v2::scan_devices_submit))
+        .route("/activity", get(routes_v2::activity_page))
+        .route("/activity/toggle", post(routes_v2::activity_toggle_submit))
+        .route("/activity/clear", post(routes_v2::activity_clear_submit))
         .route(
             "/devices/{id}/delete",
             post(routes_v2::delete_device_submit),
@@ -437,7 +447,7 @@ struct StatusTemplate {
     upstream_requests: u64,
     upstream_failures: u64,
     malformed_queries: u64,
-    raw_history_enabled: bool,
+    activity_log_enabled: bool,
     diagnostics_enabled: bool,
     retention_days: u32,
     stored_diagnostics: usize,
@@ -1011,19 +1021,31 @@ fn render_status_page(
         .and_then(|s| s.active_revision().ok())
         .unwrap_or(0);
     let now = state.clock.now();
-    let (raw_history_enabled, diagnostics_enabled, retention_days, stored_diagnostics) = state
+    let activity_log_enabled = state
+        .dns_handle
+        .as_ref()
+        .map(|h| h.activity_log_enabled())
+        .unwrap_or_else(|| {
+            state
+                .store
+                .lock()
+                .ok()
+                .and_then(|s| {
+                    s.get_setting(routes_v2::ACTIVITY_LOG_SETTING)
+                        .ok()
+                        .flatten()
+                })
+                .map(|v| v != "false")
+                .unwrap_or(true)
+        });
+    let (diagnostics_enabled, retention_days, stored_diagnostics) = state
         .diagnostics
         .lock()
         .map(|mut d| {
             d.prune_expired(now);
-            (
-                d.raw_history_enabled,
-                d.diagnostics_enabled,
-                d.retention_days,
-                d.len(),
-            )
+            (d.diagnostics_enabled, d.retention_days, d.len())
         })
-        .unwrap_or((false, false, 0, 0));
+        .unwrap_or((false, 0, 0));
 
     render_html(
         StatusTemplate {
@@ -1039,7 +1061,7 @@ fn render_status_page(
             upstream_requests: metrics.upstream_requests,
             upstream_failures: metrics.upstream_failures,
             malformed_queries: metrics.malformed_queries,
-            raw_history_enabled,
+            activity_log_enabled,
             diagnostics_enabled,
             retention_days,
             stored_diagnostics,
@@ -1586,5 +1608,67 @@ mod tests {
         .await;
         assert!(guide.starts_with("HTTP/1.1 200"));
         assert!(guide.contains("Guided home setup"));
+
+        // Activity log is enabled by default and protected by CSRF.
+        let activity_default = raw_http(
+            addr,
+            &format!(
+                "GET /activity HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(activity_default.starts_with("HTTP/1.1 200"));
+        assert!(activity_default.contains("Recording (in memory, 24h max)"));
+
+        let bad_toggle = raw_http(
+            addr,
+            &format!(
+                "POST /activity/toggle HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 28\r\nConnection: close\r\n\r\ncsrf_token=bad&enabled=false"
+            ),
+        )
+        .await;
+        assert!(bad_toggle.starts_with("HTTP/1.1 403"));
+
+        let pause_body = format!("csrf_token={csrf}&enabled=false");
+        let paused_act = raw_http(
+            addr,
+            &format!(
+                "POST /activity/toggle HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{pause_body}",
+                pause_body.len()
+            ),
+        )
+        .await;
+        assert!(paused_act.starts_with("HTTP/1.1 303"));
+
+        let activity_paused = raw_http(
+            addr,
+            &format!(
+                "GET /activity HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(activity_paused.contains("Activity log is paused."));
+
+        let clear_body = format!("csrf_token={csrf}");
+        let cleared = raw_http(
+            addr,
+            &format!(
+                "POST /activity/clear HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{clear_body}",
+                clear_body.len()
+            ),
+        )
+        .await;
+        assert!(cleared.starts_with("HTTP/1.1 303"));
+
+        let resume_body = format!("csrf_token={csrf}&enabled=true");
+        let resumed = raw_http(
+            addr,
+            &format!(
+                "POST /activity/toggle HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resume_body}",
+                resume_body.len()
+            ),
+        )
+        .await;
+        assert!(resumed.starts_with("HTTP/1.1 303"));
     }
 }

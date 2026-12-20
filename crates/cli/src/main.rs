@@ -360,6 +360,7 @@ fn run_start(config_path: &Path) -> ExitCode {
                 )
                 .with_profile_resolver(profile_resolver.clone()),
             );
+            web_state.sync_live_state();
             let listener = tokio::net::TcpListener::bind(addr)
                 .await
                 .map_err(|e| format!("failed to bind dashboard listener {addr}: {e}"))?;

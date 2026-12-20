@@ -1,0 +1,113 @@
+{% extends "base.html" %}
+{% block content %}
+<h1 id="main-content" tabindex="-1">Recent activity</h1>
+<p class="lead">Requested domain names from the last 24 hours, kept in memory only. Shows domains (like <code>youtube.com</code>), not full URLs, search terms, or screen time. Nothing is written to disk or backups.</p>
+
+{% if let Some(msg) = flash %}
+<div class="notice notice-ok" role="status">{{ msg }}</div>
+{% endif %}
+{% if let Some(msg) = error %}
+<div class="notice notice-error" role="alert">{{ msg }}</div>
+{% endif %}
+
+<section class="panel">
+  <h2>Activity log</h2>
+  <p>
+    Status:
+    {% if enabled %}
+    <span class="badge badge-allow">[+] Recording (in memory, 24h max)</span>
+    {% else %}
+    <span class="badge badge-warn">[!] Paused</span>
+    {% endif %}
+    | Showing: <strong>{{ entries.len() }}</strong> of {{ total_count }} entries
+  </p>
+  <div class="btn-row spacer-top">
+    <form method="post" action="/activity/toggle">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="enabled" value="{% if enabled %}false{% else %}true{% endif %}">
+      {% if enabled %}
+      <button class="btn btn-secondary" type="submit">Pause and clear log</button>
+      {% else %}
+      <button class="btn btn-primary" type="submit">Resume activity log</button>
+      {% endif %}
+    </form>
+    <form method="post" action="/activity/clear">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button class="btn btn-danger" type="submit">Clear log now</button>
+    </form>
+  </div>
+</section>
+
+<section class="panel">
+  <h2 id="filter-heading">Filter lookups</h2>
+  <search>
+    <form class="inline-row" method="get" action="/activity" aria-labelledby="filter-heading">
+      <div class="field">
+        <label for="device">Device</label>
+        <select id="device" name="device">
+          <option value="">All devices</option>
+          {% for opt in device_options %}
+          <option value="{{ opt.ip }}"{% if opt.ip.as_str() == selected_device.as_str() %} selected{% endif %}>{{ opt.label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="field">
+        <label for="decision">Decision</label>
+        <select id="decision" name="decision">
+          <option value="all"{% if selected_decision == "all" %} selected{% endif %}>All</option>
+          <option value="blocked"{% if selected_decision == "blocked" %} selected{% endif %}>Blocked only</option>
+          <option value="allowed"{% if selected_decision == "allowed" %} selected{% endif %}>Allowed only</option>
+        </select>
+      </div>
+      <button class="btn btn-secondary" type="submit">Apply filter</button>
+    </form>
+  </search>
+</section>
+
+<section class="panel">
+  <div tabindex="0" role="region" aria-labelledby="activity-caption" class="table-wrapper">
+    <table>
+      <caption id="activity-caption">Recent DNS lookups ({{ entries.len() }})</caption>
+      <thead>
+        <tr>
+          <th scope="col">Time</th>
+          <th scope="col">Device</th>
+          <th scope="col">Domain</th>
+          <th scope="col">Profile</th>
+          <th scope="col">Decision</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% if entries.is_empty() %}
+        <tr>
+          <td colspan="5">
+            {% if enabled %}
+            No lookups recorded yet. Point a device or router DNS at NetKaaval to see requests here.
+            {% else %}
+            Activity log is paused. Click <strong>Resume activity log</strong> above to start recording again.
+            {% endif %}
+          </td>
+        </tr>
+        {% else %}
+        {% for row in entries %}
+        <tr>
+          <td>{{ row.time_label }}</td>
+          <td>{{ row.device_label }}</td>
+          <td><code>{{ row.domain }}</code></td>
+          <td>{{ row.profile_label }}</td>
+          <td>
+            {% if row.is_allow %}
+            <span class="badge badge-allow">[+] {{ row.reason }}</span>
+            {% else %}
+            <span class="badge badge-block">[x] {{ row.reason }}</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+        {% endif %}
+      </tbody>
+    </table>
+  </div>
+  <p class="hint spacer-top">Note: Phones, TVs, and laptops send many background DNS requests even while idle. Devices using Private Relay, encrypted DNS (DoH/DoT), VPNs, or cellular data bypass NetKaaval.</p>
+</section>
+{% endblock %}

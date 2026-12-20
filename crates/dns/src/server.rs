@@ -1,9 +1,9 @@
 //! Loopback DNS listener, upstream forwarder, and policy-gated handler.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -32,6 +32,26 @@ const MAX_DNS_MESSAGE_LEN: usize = 65_535;
 
 /// Maximum distinct DNS client IPs tracked in the passive "new devices" inbox.
 const MAX_SEEN_CLIENTS: usize = 512;
+
+/// Maximum DNS activity log entries kept in memory.
+pub const MAX_ACTIVITY_LOG_ENTRIES: usize = 1_000;
+
+/// Default retention window (24 hours) for in-memory DNS activity log entries.
+pub const DEFAULT_ACTIVITY_RETENTION_SECS: i64 = 86_400;
+
+/// A single in-memory DNS lookup record shown on the Activity page.
+///
+/// Only the requested domain name, client IP, profile, decision, and timestamp are stored;
+/// never full URLs, query contents, or disk logs.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ActivityEntry {
+    pub timestamp_unix: i64,
+    pub client_ip: IpAddr,
+    pub profile_id: Option<ProfileId>,
+    pub domain: String,
+    pub action: Action,
+    pub reason: String,
+}
 
 /// Upper bound on UDP receive buffer for incoming EDNS queries.
 const MAX_UDP_RECV_LEN: usize = 4_096;
@@ -278,6 +298,8 @@ struct SharedState {
     wall_clock: Arc<dyn WallClock>,
     metrics: DnsMetrics,
     seen_clients: Mutex<BTreeMap<IpAddr, i64>>,
+    activity_log_enabled: AtomicBool,
+    activity_log: Mutex<VecDeque<ActivityEntry>>,
     in_flight: Semaphore,
     next_upstream_id: AtomicU64,
 }
@@ -311,8 +333,6 @@ impl DnsHandle {
     }
 
     /// Return recently seen non-loopback DNS client IPs and last-seen Unix timestamps.
-    ///
-    /// No raw domain names or browsing history are stored.
     pub fn seen_clients(&self) -> Vec<(IpAddr, i64)> {
         let Ok(guard) = self.state.seen_clients.lock() else {
             return Vec::new();
@@ -320,6 +340,39 @@ impl DnsHandle {
         let mut list: Vec<(IpAddr, i64)> = guard.iter().map(|(&ip, &ts)| (ip, ts)).collect();
         list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         list
+    }
+
+    /// Whether the in-memory DNS activity log is currently enabled (on by default).
+    pub fn activity_log_enabled(&self) -> bool {
+        self.state.activity_log_enabled.load(Ordering::Relaxed)
+    }
+
+    /// Enable or disable the in-memory DNS activity log.
+    /// Turning it off immediately drops any buffered entries.
+    pub fn set_activity_log_enabled(&self, enabled: bool) {
+        self.state
+            .activity_log_enabled
+            .store(enabled, Ordering::Relaxed);
+        if !enabled {
+            self.clear_activity_log();
+        }
+    }
+
+    /// Return in-memory DNS activity entries within the retention window, newest first.
+    pub fn activity_log(&self) -> Vec<ActivityEntry> {
+        let now_unix = self.state.wall_clock.unix_secs();
+        let Ok(mut guard) = self.state.activity_log.lock() else {
+            return Vec::new();
+        };
+        prune_activity_log(&mut guard, now_unix, DEFAULT_ACTIVITY_RETENTION_SECS);
+        guard.iter().rev().cloned().collect()
+    }
+
+    /// Delete all in-memory DNS activity entries immediately.
+    pub fn clear_activity_log(&self) {
+        if let Ok(mut guard) = self.state.activity_log.lock() {
+            guard.clear();
+        }
     }
 
     /// Return current aggregate counters.
@@ -389,6 +442,8 @@ impl DnsServer {
             wall_clock: Arc::new(SystemWallClock),
             metrics: DnsMetrics::default(),
             seen_clients: Mutex::new(BTreeMap::new()),
+            activity_log_enabled: AtomicBool::new(true),
+            activity_log: Mutex::new(VecDeque::new()),
             in_flight: Semaphore::new(config.max_in_flight),
             next_upstream_id: AtomicU64::new(1),
         });
@@ -613,6 +668,14 @@ async fn process_packet(
                 .metrics
                 .blocked_queries
                 .fetch_add(1, Ordering::Relaxed);
+            maybe_record_activity(
+                state,
+                client_ip,
+                profile_id.as_ref(),
+                domain.as_str(),
+                Action::Block,
+                "Blocked by schedule",
+            );
             let resp = build_blocked_response(&request, &query, state.block_mode);
             return encode_message(&resp);
         }
@@ -632,6 +695,14 @@ async fn process_packet(
             .metrics
             .blocked_queries
             .fetch_add(1, Ordering::Relaxed);
+        maybe_record_activity(
+            state,
+            client_ip,
+            profile_id.as_ref(),
+            domain.as_str(),
+            Action::Block,
+            "Blocked by rule",
+        );
         let resp = build_blocked_response(&request, &query, state.block_mode);
         return encode_message(&resp);
     }
@@ -639,6 +710,14 @@ async fn process_packet(
         .metrics
         .allowed_queries
         .fetch_add(1, Ordering::Relaxed);
+    maybe_record_activity(
+        state,
+        client_ip,
+        profile_id.as_ref(),
+        domain.as_str(),
+        Action::Allow,
+        "Allowed",
+    );
 
     // Step 2: Check cache only after policy allows the request.
     let cache_key = CacheKey {
@@ -865,6 +944,59 @@ fn record_seen_client(seen: &mut BTreeMap<IpAddr, i64>, client_ip: IpAddr, ts: i
     seen.insert(client_ip, ts);
 }
 
+fn maybe_record_activity(
+    state: &SharedState,
+    client_ip: IpAddr,
+    profile_id: Option<&ProfileId>,
+    domain: &str,
+    action: Action,
+    reason: &str,
+) {
+    if !state.activity_log_enabled.load(Ordering::Relaxed) {
+        return;
+    }
+    let ts = state.wall_clock.unix_secs();
+    if let Ok(mut guard) = state.activity_log.lock() {
+        record_activity_entry(
+            &mut guard,
+            ActivityEntry {
+                timestamp_unix: ts,
+                client_ip,
+                profile_id: profile_id.cloned(),
+                domain: domain.to_owned(),
+                action,
+                reason: reason.to_owned(),
+            },
+            ts,
+            DEFAULT_ACTIVITY_RETENTION_SECS,
+            MAX_ACTIVITY_LOG_ENTRIES,
+        );
+    }
+}
+
+fn prune_activity_log(log: &mut VecDeque<ActivityEntry>, now_unix: i64, retention_secs: i64) {
+    let cutoff = now_unix.saturating_sub(retention_secs);
+    log.retain(|entry| entry.timestamp_unix >= cutoff);
+}
+
+fn record_activity_entry(
+    log: &mut VecDeque<ActivityEntry>,
+    entry: ActivityEntry,
+    now_unix: i64,
+    retention_secs: i64,
+    max_entries: usize,
+) {
+    prune_activity_log(log, now_unix, retention_secs);
+    if max_entries == 0 {
+        log.clear();
+        return;
+    }
+    while log.len() >= max_entries {
+        log.pop_front();
+    }
+    log.push_back(entry);
+}
+
 fn encode_message(msg: &Message) -> Option<Vec<u8>> {
     let mut buf = Vec::with_capacity(128);
     let mut encoder = BinEncoder::new(&mut buf);
@@ -895,5 +1027,35 @@ mod tests {
         assert!(!seen.contains_key(&IpAddr::V4(Ipv4Addr::new(192, 0, 1, 4))));
         assert!(seen.contains_key(&IpAddr::V4(Ipv4Addr::new(192, 0, 1, 5))));
         assert!(seen.contains_key(&IpAddr::V4(Ipv4Addr::new(192, 0, 3, 16))));
+    }
+
+    #[test]
+    fn activity_log_prunes_expired_and_bounds_entries() {
+        let mut log = VecDeque::new();
+        let ip = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10));
+        let make = |ts: i64, name: &str| ActivityEntry {
+            timestamp_unix: ts,
+            client_ip: ip,
+            profile_id: None,
+            domain: name.to_owned(),
+            action: Action::Allow,
+            reason: "Allowed".to_owned(),
+        };
+
+        record_activity_entry(&mut log, make(100, "old.example"), 100, 60, 3);
+        record_activity_entry(&mut log, make(150, "a.example"), 150, 60, 3);
+        record_activity_entry(&mut log, make(165, "b.example"), 165, 60, 3);
+        // old.example (100) is older than 165 - 60 = 105 and must be pruned.
+        assert_eq!(log.len(), 2);
+        assert_eq!(log[0].domain, "a.example");
+        assert_eq!(log[1].domain, "b.example");
+
+        // Adding two more within retention evicts the oldest to respect max_entries = 3.
+        record_activity_entry(&mut log, make(170, "c.example"), 170, 60, 3);
+        record_activity_entry(&mut log, make(175, "d.example"), 175, 60, 3);
+        assert_eq!(log.len(), 3);
+        assert_eq!(log[0].domain, "b.example");
+        assert_eq!(log[1].domain, "c.example");
+        assert_eq!(log[2].domain, "d.example");
     }
 }
