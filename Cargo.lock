@@ -699,7 +699,7 @@ dependencies = [
 
 [[package]]
 name = "netkaaval"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "hickory-proto",
  "netkaaval-core",
@@ -712,7 +712,7 @@ dependencies = [
 
 [[package]]
 name = "netkaaval-cluster"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "netkaaval-core",
  "netkaaval-policy",
@@ -720,21 +720,21 @@ dependencies = [
 
 [[package]]
 name = "netkaaval-core"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "idna",
 ]
 
 [[package]]
 name = "netkaaval-devices"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "netkaaval-core",
 ]
 
 [[package]]
 name = "netkaaval-dns"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "hickory-proto",
  "netkaaval-core",
@@ -749,28 +749,28 @@ dependencies = [
 
 [[package]]
 name = "netkaaval-firewall"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "netkaaval-core",
 ]
 
 [[package]]
 name = "netkaaval-policy"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "netkaaval-core",
 ]
 
 [[package]]
 name = "netkaaval-scheduler"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "netkaaval-core",
 ]
 
 [[package]]
 name = "netkaaval-storage"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "netkaaval-core",
  "netkaaval-devices",
@@ -781,7 +781,7 @@ dependencies = [
 
 [[package]]
 name = "netkaaval-web"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "argon2",
  "askama",
