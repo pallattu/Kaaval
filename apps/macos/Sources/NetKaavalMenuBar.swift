@@ -188,18 +188,68 @@ final class DaemonController: ObservableObject {
         }
     }
 
+    private func dashboardBaseURL() -> URL {
+        var host = "127.0.0.1:8080"
+        var useTLS = false
+        if let raw = try? String(contentsOf: configURL, encoding: .utf8) {
+            for line in raw.split(whereSeparator: \.isNewline) {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+                let parts = trimmed.split(separator: "=", maxSplits: 1)
+                guard parts.count == 2 else { continue }
+                let key = parts[0].trimmingCharacters(in: .whitespaces)
+                let val = parts[1].trimmingCharacters(in: .whitespaces)
+                if key == "web_listen" && !val.isEmpty {
+                    host = val
+                } else if key == "web_tls_cert" && !val.isEmpty {
+                    useTLS = true
+                }
+            }
+        }
+        let scheme = useTLS ? "https" : "http"
+        return URL(string: "\(scheme)://\(host)") ?? URL(string: "http://127.0.0.1:8080")!
+    }
+
+    private final class LocalSelfSignedDelegate: NSObject, URLSessionDelegate {
+        let allowedHost: String
+        init(allowedHost: String) {
+            self.allowedHost = allowedHost
+        }
+        func urlSession(
+            _ session: URLSession,
+            didReceive challenge: URLAuthenticationChallenge,
+            completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+        ) {
+            if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+               challenge.protectionSpace.host == allowedHost,
+               let trust = challenge.protectionSpace.serverTrust {
+                completionHandler(.useCredential, URLCredential(trust: trust))
+            } else {
+                completionHandler(.performDefaultHandling, nil)
+            }
+        }
+    }
+
     private func probeDashboard() {
-        guard let url = URL(string: "http://127.0.0.1:8080/login") else { return }
+        let base = dashboardBaseURL()
+        let url = base.appendingPathComponent("login")
         var req = URLRequest(url: url, timeoutInterval: 1.5)
         req.httpMethod = "HEAD"
-        URLSession.shared.dataTask(with: req) { [weak self] _, response, _ in
+        let host = base.host ?? "127.0.0.1"
+        let session = URLSession(
+            configuration: .ephemeral,
+            delegate: LocalSelfSignedDelegate(allowedHost: host),
+            delegateQueue: nil
+        )
+        session.dataTask(with: req) { [weak self] _, response, _ in
+            session.finishTasksAndInvalidate()
             let reachable = (response as? HTTPURLResponse) != nil
             Task { @MainActor in
                 guard let self else { return }
                 if reachable {
                     self.isRunning = true
                     self.isExternalDaemon = (self.process == nil || !(self.process!.isRunning))
-                    self.lastMessage = "Running on http://127.0.0.1:8080"
+                    self.lastMessage = "Running on \(base.absoluteString)"
                 } else if self.process == nil || !(self.process!.isRunning) {
                     self.isRunning = false
                     self.isPaused = false
@@ -324,9 +374,7 @@ final class DaemonController: ObservableObject {
     }
 
     func openDashboard() {
-        if let url = URL(string: "http://127.0.0.1:8080") {
-            NSWorkspace.shared.open(url)
-        }
+        NSWorkspace.shared.open(dashboardBaseURL())
     }
 }
 
