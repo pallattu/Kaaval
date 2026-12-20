@@ -191,7 +191,7 @@ These tasks support all four capabilities. DNS redundancy keeps lookups availabl
 
 #### Phase 2 — Installation and network setup
 
-- [ ] **NK-921** **P0 · Deliver graphical installers.** Complete NK-901 with a signed, notarized macOS installer distributed in a `.dmg` and a signed Ubuntu `.deb` distribution. Test fresh install, upgrade, rollback and removal through the desktop UI (NK-503, NK-911 and NK-914). Preserve existing settings and avoid starting a duplicate service.
+- [ ] **NK-921** **P0 · Deliver graphical installers.** Complete NK-901 with a signed, notarized macOS installer distributed in a `.dmg` and a signed Ubuntu `.deb` distribution. Test fresh install, upgrade, rollback and removal through the desktop UI (NK-503, NK-911 and NK-914). Preserve existing settings and avoid starting a duplicate service. *(Packaging scripts added at `packaging/macos/build-dmg.sh` and `packaging/linux/build-deb.sh`; Apple notarization and signed Ubuntu `.deb` release tests remain pending.)*
 - [ ] **NK-922** **P0 · Connect the wizard to the desktop apps.** Run NK-902 through NK-911 inside each window. Preview network changes, request OS permission and automate supported steps. Offer guided router or single-device setup when needed. Verify a blocked and an allowed lookup on the tablet. Test permission denial, cancellation and restoration without Terminal.
 
 #### Phase 3 — Desktop pairing and DNS redundancy
