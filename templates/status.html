@@ -95,7 +95,7 @@
 
 <section class="panel">
   <h2 id="privacy-heading">Privacy and diagnostics</h2>
-  <p>In-memory DNS activity log (last 24 hours, requested domains only) is <strong>{% if activity_log_enabled %}enabled by default{% else %}paused{% endif %}</strong>. Manage or clear it on the <a href="/activity">Activity</a> page.</p>
+  <p>DNS activity log (last 24 hours, requested domains only, stored in a separate <code>activity.db</code> excluded from policy backups) is <strong>{% if activity_log_enabled %}enabled by default{% else %}paused{% endif %}</strong>. Manage or clear it on the <a href="/activity">Activity</a> page.</p>
   <p>Resolver diagnostics are <strong>{% if diagnostics_enabled %}enabled (opt-in){% else %}disabled by default{% endif %}</strong>. Stored diagnostic records: <strong>{{ stored_diagnostics }}</strong> | Retention window: <strong>{{ retention_days }} days</strong>.</p>
 
   <form method="post" action="/diagnostics" aria-labelledby="privacy-heading">

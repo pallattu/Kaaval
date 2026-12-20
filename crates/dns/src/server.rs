@@ -523,6 +523,24 @@ impl DnsHandle {
         }
     }
 
+    /// Seed the in-memory DNS activity buffer from persistent storage on startup.
+    /// Entries are sorted oldest-first, pruned to the retention window, and bounded.
+    pub fn seed_activity_log(&self, mut entries: Vec<ActivityEntry>) {
+        let now_unix = self.state.wall_clock.unix_secs();
+        entries.sort_by_key(|e| e.timestamp_unix);
+        if let Ok(mut guard) = self.state.activity_log.lock() {
+            for entry in entries {
+                record_activity_entry(
+                    &mut guard,
+                    entry,
+                    now_unix,
+                    DEFAULT_ACTIVITY_RETENTION_SECS,
+                    MAX_ACTIVITY_LOG_ENTRIES,
+                );
+            }
+        }
+    }
+
     /// Return grouped in-memory security alerts (newest first).
     pub fn security_alerts(&self) -> Vec<SecurityAlert> {
         self.state

@@ -113,6 +113,8 @@ impl std::error::Error for WebConfigError {}
 /// Shared runtime state injected into Axum handlers.
 pub struct WebState {
     pub store: Mutex<Store>,
+    pub activity_store: Option<Mutex<netkaaval_storage::ActivityStore>>,
+    pub node_id: String,
     pub sessions: Mutex<SessionStore>,
     pub diagnostics: Mutex<DiagnosticsStore>,
     pub lists: Mutex<std::collections::BTreeMap<String, netkaaval_policy::lists::ManagedList>>,
@@ -151,8 +153,38 @@ impl WebState {
             .flatten()
             .map(|raw| security_store::deserialize_lists(&raw))
             .unwrap_or_default();
+        let node_id = match store.get_setting("node_id_v1").ok().flatten() {
+            Some(existing) if !existing.trim().is_empty() => existing,
+            _ => {
+                use rand_core::{OsRng, RngCore};
+                let mut bytes = [0u8; 8];
+                OsRng.fill_bytes(&mut bytes);
+                let generated: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+                let mut store = store;
+                let _ = store.set_setting("node_id_v1", &generated);
+                return Self {
+                    store: Mutex::new(store),
+                    activity_store: None,
+                    node_id: generated,
+                    sessions: Mutex::new(SessionStore::new(session_ttl)),
+                    diagnostics: Mutex::new(DiagnosticsStore::default()),
+                    lists: Mutex::new(initial_lists),
+                    clock,
+                    wall_clock: Arc::new(SystemWallClock),
+                    dns_handle,
+                    profile_resolver: None,
+                    scanner: Arc::new(LiveNetworkScanner),
+                    last_scan: Mutex::new(None),
+                    last_scan_unix: std::sync::atomic::AtomicI64::new(0),
+                    scan_in_progress: std::sync::atomic::AtomicBool::new(false),
+                    secure_cookies,
+                };
+            }
+        };
         Self {
             store: Mutex::new(store),
+            activity_store: None,
+            node_id,
             sessions: Mutex::new(SessionStore::new(session_ttl)),
             diagnostics: Mutex::new(DiagnosticsStore::default()),
             lists: Mutex::new(initial_lists),
@@ -178,6 +210,66 @@ impl WebState {
     pub fn with_profile_resolver(mut self, resolver: Arc<DynamicProfileResolver>) -> Self {
         self.profile_resolver = Some(resolver);
         self
+    }
+
+    /// Attach a dedicated SQLite `activity.db` store for restart-durable activity logs
+    /// and opt-in incremental peer sync. Kept separate from policy backups.
+    pub fn with_activity_store(mut self, activity_store: netkaaval_storage::ActivityStore) -> Self {
+        self.activity_store = Some(Mutex::new(activity_store));
+        self
+    }
+
+    /// Flush buffered in-memory DNS activity entries into `activity.db` (deduplicated).
+    pub fn flush_activity_to_store(&self) {
+        let (Some(ref act_store), Some(ref handle)) = (&self.activity_store, &self.dns_handle)
+        else {
+            return;
+        };
+        if !handle.activity_log_enabled() {
+            return;
+        }
+        let entries = handle.activity_log();
+        if entries.is_empty() {
+            return;
+        }
+        let now_unix = self.wall_clock.unix_secs();
+        let rows: Vec<netkaaval_storage::StoredActivityEntry> = entries
+            .into_iter()
+            .map(|e| netkaaval_storage::StoredActivityEntry {
+                node_id: self.node_id.clone(),
+                timestamp_unix: e.timestamp_unix,
+                client_ip: e.client_ip.to_string(),
+                profile_id: e.profile_id.map(|p| p.to_string()),
+                domain: e.domain,
+                action: match e.action {
+                    Action::Allow => "allow".to_owned(),
+                    Action::Block => "block".to_owned(),
+                },
+                reason: e.reason,
+            })
+            .collect();
+        if let Ok(mut guard) = act_store.lock() {
+            let _ = guard.record_batch(
+                &rows,
+                now_unix,
+                netkaaval_storage::DEFAULT_ACTIVITY_RETENTION_SECS,
+                netkaaval_storage::DEFAULT_ACTIVITY_MAX_ROWS,
+            );
+        }
+    }
+
+    /// Periodically persist recent DNS activity entries to `activity.db`.
+    pub fn spawn_activity_flusher(self: &Arc<Self>, interval: Duration) {
+        if self.activity_store.is_none() || self.dns_handle.is_none() {
+            return;
+        }
+        let state = Arc::clone(self);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(interval).await;
+                state.flush_activity_to_store();
+            }
+        });
     }
 
     /// Offline administrator password recovery helper (clears all active sessions).
@@ -456,6 +548,7 @@ pub fn build_router(state: Arc<WebState>) -> Router {
         .route("/backup/download", get(routes_v2::backup_download_handler))
         .route("/backup/restore", post(routes_v2::backup_restore_submit))
         .route("/api/peer/status", get(peer_api::peer_status_handler))
+        .route("/api/peer/activity", get(peer_api::peer_activity_handler))
         .layer(middleware::from_fn(security_headers))
         .with_state(state)
 }
@@ -2138,7 +2231,7 @@ mod tests {
         )
         .await;
         assert!(activity_default.starts_with("HTTP/1.1 200"));
-        assert!(activity_default.contains("Recording (in memory, 24h max)"));
+        assert!(activity_default.contains("Recording (local SQLite, 24h max)"));
 
         let bad_toggle = raw_http(
             addr,

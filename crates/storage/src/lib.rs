@@ -1,5 +1,6 @@
 //! Persist versioned policy snapshots and local settings. Own schema migrations.
 
+mod activity;
 mod v2;
 
 use std::fmt;
@@ -10,6 +11,9 @@ use netkaaval_policy::{PolicyError, PolicySnapshot, ProfilePolicy};
 use rusqlite::backup::Backup;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 
+pub use activity::{
+    ActivityStore, StoredActivityEntry, DEFAULT_ACTIVITY_MAX_ROWS, DEFAULT_ACTIVITY_RETENTION_SECS,
+};
 pub use v2::{StoredDevice, StoredServiceGroup};
 
 /// Latest SQLite schema version supported by this crate.

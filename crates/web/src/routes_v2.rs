@@ -2541,6 +2541,13 @@ pub(crate) async fn activity_toggle_submit(
                     handle.clear_security_alerts();
                 }
             }
+            if !enabled {
+                if let Some(ref act_store) = state.activity_store {
+                    if let Ok(mut guard) = act_store.lock() {
+                        let _ = guard.clear();
+                    }
+                }
+            }
             Redirect::to("/activity").into_response()
         }
         Err(err) => render_activity_page(
@@ -2565,6 +2572,11 @@ pub(crate) async fn activity_clear_submit(
     };
     if let Some(ref handle) = state.dns_handle {
         handle.clear_activity_log();
+    }
+    if let Some(ref act_store) = state.activity_store {
+        if let Ok(mut guard) = act_store.lock() {
+            let _ = guard.clear();
+        }
     }
     Redirect::to("/activity?flash=cleared").into_response()
 }

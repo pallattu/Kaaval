@@ -610,12 +610,42 @@ final class DaemonController: ObservableObject {
     }
 }
 
+final class DashboardWebView: WKWebView {
+    var onNavigateBack: (() -> Void)?
+    var onNavigateForward: (() -> Void)?
+    var onReload: (() -> Void)?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if flags == .command, let chars = event.charactersIgnoringModifiers?.lowercased() {
+            switch chars {
+            case "[":
+                onNavigateBack?()
+                return true
+            case "]":
+                onNavigateForward?()
+                return true
+            case "r":
+                onReload?()
+                return true
+            case "w":
+                window?.performClose(nil)
+                return true
+            default:
+                break
+            }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
 @MainActor
 final class DashboardWindowController: NSObject, WKNavigationDelegate {
     static let shared = DashboardWindowController()
 
     private var window: NSWindow?
-    private var webView: WKWebView?
+    private var webView: DashboardWebView?
+    private var loginAuthBar: NSView?
     private var allowedHost: String?
     private var allowedPort: Int?
 
@@ -640,6 +670,7 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
         </html>
         """
         ensureWindow()
+        loginAuthBar?.isHidden = true
         webView?.loadHTMLString(html, baseURL: nil)
         window?.makeKeyAndOrderFront(nil)
         NSApplication.shared.activate(ignoringOtherApps: true)
@@ -650,60 +681,74 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
             return
         }
         let config = WKWebViewConfiguration()
-        let wv = WKWebView(frame: NSRect(x: 0, y: 0, width: 1120, height: 720), configuration: config)
+        let wv = DashboardWebView(frame: NSRect(x: 0, y: 0, width: 1120, height: 740), configuration: config)
         wv.navigationDelegate = self
         wv.translatesAutoresizingMaskIntoConstraints = false
+        wv.onNavigateBack = { [weak self] in self?.goBack() }
+        wv.onNavigateForward = { [weak self] in self?.goForward() }
+        wv.onReload = { [weak self] in self?.reloadPage() }
 
-        let bar = NSStackView()
-        bar.orientation = .horizontal
-        bar.spacing = 8
-        bar.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
-        bar.translatesAutoresizingMaskIntoConstraints = false
+        // Only shown on /login so the dashboard itself stays clean with no browser chrome.
+        let authBar = NSStackView()
+        authBar.orientation = .horizontal
+        authBar.alignment = .centerY
+        authBar.spacing = 10
+        authBar.edgeInsets = NSEdgeInsets(top: 10, left: 16, bottom: 10, right: 16)
+        authBar.translatesAutoresizingMaskIntoConstraints = false
+        authBar.wantsLayer = true
+        authBar.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
 
-        let backBtn = NSButton(title: "‹ Back", target: self, action: #selector(goBack))
-        let fwdBtn = NSButton(title: "Forward ›", target: self, action: #selector(goForward))
-        let reloadBtn = NSButton(title: "Reload", target: self, action: #selector(reloadPage))
+        let hint = NSTextField(labelWithString: "Sign in faster using your Mac:")
+        hint.textColor = .secondaryLabelColor
+        hint.font = .systemFont(ofSize: 13)
         let touchIdBtn = NSButton(title: "Unlock with Touch ID", target: self, action: #selector(unlockWithTouchID))
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let browserBtn = NSButton(title: "Open in Browser", target: self, action: #selector(openInBrowser))
+        touchIdBtn.bezelStyle = .rounded
+        let spacerLeft = NSView()
+        spacerLeft.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let spacerRight = NSView()
+        spacerRight.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        for btn in [backBtn, fwdBtn, reloadBtn, touchIdBtn, browserBtn] {
-            btn.bezelStyle = .rounded
-        }
-        bar.addArrangedSubview(backBtn)
-        bar.addArrangedSubview(fwdBtn)
-        bar.addArrangedSubview(reloadBtn)
-        bar.addArrangedSubview(touchIdBtn)
-        bar.addArrangedSubview(spacer)
-        bar.addArrangedSubview(browserBtn)
+        authBar.addArrangedSubview(spacerLeft)
+        authBar.addArrangedSubview(hint)
+        authBar.addArrangedSubview(touchIdBtn)
+        authBar.addArrangedSubview(spacerRight)
+        authBar.isHidden = true
 
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: 1120, height: 760))
-        container.addSubview(bar)
-        container.addSubview(wv)
+        let stack = NSStackView(views: [authBar, wv])
+        stack.orientation = .vertical
+        stack.spacing = 0
+        stack.alignment = .leading
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 1120, height: 740))
+        container.addSubview(stack)
         NSLayoutConstraint.activate([
-            bar.topAnchor.constraint(equalTo: container.topAnchor),
-            bar.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            bar.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            wv.topAnchor.constraint(equalTo: bar.bottomAnchor),
-            wv.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            wv.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            wv.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            stack.topAnchor.constraint(equalTo: container.topAnchor),
+            stack.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            stack.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            authBar.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            wv.widthAnchor.constraint(equalTo: stack.widthAnchor),
         ])
 
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1120, height: 760),
+            contentRect: NSRect(x: 0, y: 0, width: 1120, height: 740),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
-        win.title = "NetKaaval Dashboard"
+        win.title = "NetKaaval"
         win.contentView = container
         win.center()
         win.isReleasedWhenClosed = false
 
         self.webView = wv
+        self.loginAuthBar = authBar
         self.window = win
+    }
+
+    private func updateAuthBarVisibility(for url: URL?) {
+        loginAuthBar?.isHidden = (url?.path != "/login")
     }
 
     @objc private func goBack() {
@@ -720,10 +765,6 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
         } else {
             webView?.load(URLRequest(url: DaemonController.readDashboardBaseURL()))
         }
-    }
-
-    @objc private func openInBrowser() {
-        NSWorkspace.shared.open(DaemonController.readDashboardBaseURL())
     }
 
     @objc private func unlockWithTouchID() {
@@ -781,6 +822,7 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
         allowedHost = url.host?.lowercased()
         allowedPort = Self.effectivePort(for: url)
         ensureWindow()
+        updateAuthBarVisibility(for: nil)
         webView?.load(URLRequest(url: url))
         window?.makeKeyAndOrderFront(nil)
         NSApplication.shared.activate(ignoringOtherApps: true)
@@ -809,15 +851,25 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
         decisionHandler(.cancel)
     }
 
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        updateAuthBarVisibility(for: webView.url)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        updateAuthBarVisibility(for: webView.url)
+    }
+
     func webView(
         _ webView: WKWebView,
         didFailProvisionalNavigation navigation: WKNavigation!,
         withError error: Error
     ) {
+        loginAuthBar?.isHidden = true
         showLoadError(in: webView, error: error)
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        loginAuthBar?.isHidden = true
         showLoadError(in: webView, error: error)
     }
 

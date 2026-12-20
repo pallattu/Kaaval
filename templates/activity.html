@@ -17,7 +17,7 @@
   <a href="/activity?view=grouped&amp;device={{ selected_device }}&amp;decision={{ selected_decision }}&amp;q={{ search_query }}"{% if view_mode == "grouped" %} aria-current="page"{% endif %}>Grouped by domain</a>
   <a href="/alerts">Security alerts</a>
 </nav>
-<p class="lead">Requested domain names from the last 24 hours, kept in memory only. Shows domains (like <code>youtube.com</code>), not full URLs, search terms, or screen time. Nothing is written to disk or backups.</p>
+<p class="lead">Requested domain names from the last 24 hours, stored in a separate local SQLite file (<code>activity.db</code>). Shows domains (like <code>youtube.com</code>), not full URLs, search terms, or screen time. Never included in policy backups.</p>
 
 {% if let Some(msg) = flash %}
 <div class="notice notice-ok" role="status">{{ msg }}</div>
@@ -43,7 +43,7 @@
   <p>
     Status:
     {% if enabled %}
-    <span class="badge badge-allow">Recording (in memory, 24h max)</span>
+    <span class="badge badge-allow">Recording (local SQLite, 24h max)</span>
     {% else %}
     <span class="badge badge-warn">Paused</span>
     {% endif %}

@@ -10,7 +10,9 @@ use std::sync::Arc;
 
 use config::AppConfig;
 use control::{bind_control_socket, send_command, serve_control, ControlState};
-use netkaaval_dns::{DnsServer, DynamicProfileResolver, ScheduleState, SystemClock};
+use netkaaval_dns::{
+    DnsServer, DynamicProfileResolver, ScheduleState, SystemClock, SystemWallClock, WallClock,
+};
 use netkaaval_storage::Store;
 use netkaaval_web::{build_router, WebConfig, WebState, DEFAULT_SESSION_TTL};
 
@@ -355,19 +357,55 @@ fn run_start(config_path: &Path) -> ExitCode {
                 .map_err(|e| format!("invalid dashboard configuration: {e}"))?;
             let web_store =
                 Store::open(&db_path).map_err(|e| format!("dashboard database error: {e}"))?;
-            let web_state = Arc::new(
-                WebState::with_dependencies(
-                    web_store,
-                    DEFAULT_SESSION_TTL,
-                    tls_configured,
-                    Arc::new(SystemClock),
-                    Some(handle.clone()),
-                )
-                .with_profile_resolver(profile_resolver.clone()),
-            );
+            let activity_db_path = db_path.with_file_name("activity.db");
+            let mut web_state = WebState::with_dependencies(
+                web_store,
+                DEFAULT_SESSION_TTL,
+                tls_configured,
+                Arc::new(SystemClock),
+                Some(handle.clone()),
+            )
+            .with_profile_resolver(profile_resolver.clone());
+            if let Ok(mut act_store) = netkaaval_storage::ActivityStore::open(&activity_db_path) {
+                if handle.activity_log_enabled() {
+                    let now_unix = SystemWallClock.unix_secs();
+                    if let Ok(rows) = act_store.recent(
+                        now_unix,
+                        netkaaval_storage::DEFAULT_ACTIVITY_RETENTION_SECS,
+                        netkaaval_dns::MAX_ACTIVITY_LOG_ENTRIES,
+                    ) {
+                        let seeded = rows
+                            .into_iter()
+                            .filter_map(|r| {
+                                let ip = r.client_ip.parse::<std::net::IpAddr>().ok()?;
+                                let action = match r.action.as_str() {
+                                    "allow" => netkaaval_core::Action::Allow,
+                                    "block" => netkaaval_core::Action::Block,
+                                    _ => return None,
+                                };
+                                let profile_id = r
+                                    .profile_id
+                                    .and_then(|p| netkaaval_core::ProfileId::new(&p));
+                                Some(netkaaval_dns::ActivityEntry {
+                                    timestamp_unix: r.timestamp_unix,
+                                    client_ip: ip,
+                                    profile_id,
+                                    domain: r.domain,
+                                    action,
+                                    reason: r.reason,
+                                })
+                            })
+                            .collect();
+                        handle.seed_activity_log(seeded);
+                    }
+                }
+                web_state = web_state.with_activity_store(act_store);
+            }
+            let web_state = Arc::new(web_state);
             web_state.sync_live_state();
             web_state.spawn_background_scanner(std::time::Duration::from_secs(300));
             web_state.spawn_feed_refresher(std::time::Duration::from_secs(300));
+            web_state.spawn_activity_flusher(std::time::Duration::from_secs(10));
             let listener = tokio::net::TcpListener::bind(addr)
                 .await
                 .map_err(|e| format!("failed to bind dashboard listener {addr}: {e}"))?;
