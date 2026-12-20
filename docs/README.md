@@ -6,3 +6,4 @@
 - [Offline recovery guide](recovery.md) (NK-307): recovering when one or all DNS nodes are down, fallback warnings, and lost password recovery.
 - [Linux gateway topology specification](gateway-topology.md) (NK-401, NK-410): routed gateway architecture, `nftables` boundaries, failure behavior, and rollback.
 - [Compatibility, sizing, and troubleshooting](compatibility.md) (NK-504, NK-505): platform matrix, hardware sizing targets, and quick troubleshooting.
+- [Securing LAN dashboard access with HTTPS](lan-https.md) (NK-109): optional TLS configuration for managing NetKaaval from a phone on home Wi-Fi.

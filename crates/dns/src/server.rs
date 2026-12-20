@@ -1,6 +1,6 @@
 //! Loopback DNS listener, upstream forwarder, and policy-gated handler.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -29,6 +29,9 @@ const MAX_UDP_RESPONSE_LEN: usize = 512;
 
 /// Maximum DNS message size allowed on wire (RFC 1035 TCP 2-byte length limit).
 const MAX_DNS_MESSAGE_LEN: usize = 65_535;
+
+/// Maximum distinct DNS client IPs tracked in the passive "new devices" inbox.
+const MAX_SEEN_CLIENTS: usize = 512;
 
 /// Upper bound on UDP receive buffer for incoming EDNS queries.
 const MAX_UDP_RECV_LEN: usize = 4_096;
@@ -274,6 +277,7 @@ struct SharedState {
     clock: Arc<dyn Clock>,
     wall_clock: Arc<dyn WallClock>,
     metrics: DnsMetrics,
+    seen_clients: Mutex<BTreeMap<IpAddr, i64>>,
     in_flight: Semaphore,
     next_upstream_id: AtomicU64,
 }
@@ -304,6 +308,18 @@ impl DnsHandle {
         if let Ok(mut guard) = self.state.schedules.write() {
             *guard = Arc::new(schedule_state);
         }
+    }
+
+    /// Return recently seen non-loopback DNS client IPs and last-seen Unix timestamps.
+    ///
+    /// No raw domain names or browsing history are stored.
+    pub fn seen_clients(&self) -> Vec<(IpAddr, i64)> {
+        let Ok(guard) = self.state.seen_clients.lock() else {
+            return Vec::new();
+        };
+        let mut list: Vec<(IpAddr, i64)> = guard.iter().map(|(&ip, &ts)| (ip, ts)).collect();
+        list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        list
     }
 
     /// Return current aggregate counters.
@@ -372,6 +388,7 @@ impl DnsServer {
             clock,
             wall_clock: Arc::new(SystemWallClock),
             metrics: DnsMetrics::default(),
+            seen_clients: Mutex::new(BTreeMap::new()),
             in_flight: Semaphore::new(config.max_in_flight),
             next_upstream_id: AtomicU64::new(1),
         });
@@ -571,6 +588,15 @@ async fn process_packet(
             Some(&query),
             ResponseCode::Refused,
         ));
+    }
+
+    // Record client IP only (no raw domains or history) for passive "new devices" discovery.
+    let client_ip = peer.ip();
+    if !client_ip.is_loopback() {
+        let ts = state.wall_clock.unix_secs();
+        if let Ok(mut seen) = state.seen_clients.lock() {
+            record_seen_client(&mut seen, client_ip, ts);
+        }
     }
 
     // Step 1: Resolve client -> profile and evaluate overrides, schedules, then domain policy
@@ -827,9 +853,47 @@ fn finalize_response(resp: Message, is_tcp: bool) -> Option<Vec<u8>> {
     Some(encoded)
 }
 
+fn record_seen_client(seen: &mut BTreeMap<IpAddr, i64>, client_ip: IpAddr, ts: i64) {
+    if client_ip.is_loopback() {
+        return;
+    }
+    if !seen.contains_key(&client_ip) && seen.len() >= MAX_SEEN_CLIENTS {
+        if let Some(oldest_ip) = seen.iter().min_by_key(|(_, &t)| t).map(|(&ip, _)| ip) {
+            seen.remove(&oldest_ip);
+        }
+    }
+    seen.insert(client_ip, ts);
+}
+
 fn encode_message(msg: &Message) -> Option<Vec<u8>> {
     let mut buf = Vec::with_capacity(128);
     let mut encoder = BinEncoder::new(&mut buf);
     msg.emit(&mut encoder).ok()?;
     Some(buf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seen_clients_ignores_loopback_and_bounds_entries() {
+        let mut seen = BTreeMap::new();
+        record_seen_client(&mut seen, IpAddr::V4(Ipv4Addr::LOCALHOST), 100);
+        record_seen_client(&mut seen, IpAddr::V6(Ipv6Addr::LOCALHOST), 101);
+        assert!(seen.is_empty());
+
+        for i in 0..(MAX_SEEN_CLIENTS + 5) {
+            let b = ((i / 250) as u8) + 1;
+            let c = (i % 250) as u8;
+            let ip = IpAddr::V4(Ipv4Addr::new(192, 0, b, c));
+            record_seen_client(&mut seen, ip, i as i64);
+        }
+        assert_eq!(seen.len(), MAX_SEEN_CLIENTS);
+        // The oldest 5 entries (timestamps 0..5) should have been evicted.
+        assert!(!seen.contains_key(&IpAddr::V4(Ipv4Addr::new(192, 0, 1, 0))));
+        assert!(!seen.contains_key(&IpAddr::V4(Ipv4Addr::new(192, 0, 1, 4))));
+        assert!(seen.contains_key(&IpAddr::V4(Ipv4Addr::new(192, 0, 1, 5))));
+        assert!(seen.contains_key(&IpAddr::V4(Ipv4Addr::new(192, 0, 3, 16))));
+    }
 }

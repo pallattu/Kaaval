@@ -20,7 +20,7 @@ Use the IDs in pull requests. Check an item only after its acceptance test passe
 - [x] **NK-106** Persist policy revisions and settings in SQLite. Validate migrations, atomic edits, backup, restore and recovery from a failed write.
 - [x] **NK-107** Add CLI commands for configuration checks, start, stop, status and reload. Reject invalid settings while continuing to serve the previous revision.
 - [x] **NK-108** Build the local Axum and Askama dashboard with embedded HTML and CSS. Add accessible forms for listing, creating, editing and deleting rules. Verify keyboard and phone layouts. *(Verified live on desktop 1280x800 and phone 390x844; fixed `Referrer-Policy: same-origin` for browser form POSTs and badge wrapping.)*
-- [x] **NK-109** Protect setup, sign-in, sessions and changes. Test unauthorized requests, CSRF rejection, session expiry, recovery and explicit opt-in for secured LAN administration.
+- [x] **NK-109** Protect setup, sign-in, sessions and changes. Test unauthorized requests, CSRF rejection, session expiry, recovery and explicit opt-in for secured LAN administration. *(Added opt-in `rustls` TLS listener requiring `web_allow_lan = true`, `web_tls_cert`, and `web_tls_key`; setup guide in [lan-https.md](docs/lan-https.md).)*
 - [x] **NK-110** Show aggregate allowed and blocked counts and resolver health. Default to no raw browsing history. Test retention, deletion and opt-in diagnostics.
 - [x] **NK-111** Guide a user through one-device setup, then optional router DHCP configuration for IPv4 and IPv6. Cover Deco router and access point modes, fixed addresses and restoration of the prior DNS settings ([setup-guide.md](docs/setup-guide.md)).
 - [ ] **NK-112** Package a native executable for macOS and Linux, including Apple Silicon and x86-64 targets where supported. Document launchd, systemd, port 53 conflicts, restricted binding, startup and clean removal. *(Docs, service templates, and release workflow added; multi-target CI build pending.)*
@@ -29,7 +29,7 @@ Use the IDs in pull requests. Check an item only after its acceptance test passe
 ## v0.2 — Family profiles and schedules
 
 - [ ] **NK-201** Discover devices through available lease and neighbor information. Support manual naming and IP reservations. Flag uncertain mappings, private MAC addresses, shared DNS proxies and changing IPv6 addresses.
-- [ ] **NK-202** Register devices, notify admins of new ones and assign multiple devices to a family profile. Define an explicit unknown-device policy and test reassignment.
+- [ ] **NK-202** Register devices, notify admins of new ones and assign multiple devices to a family profile. Define an explicit unknown-device policy and test reassignment. *(Passive IP-only DNS new-device inbox added on Home and Devices pages; full unknown-device UI enforcement still pending.)*
 - [x] **NK-203** Apply household and profile policies. Show the winning rule in a preview. Confirm two clients can receive opposite decisions for the same lookup.
 - [x] **NK-204** Add service groups for video, social and gaming platforms including YouTube, TikTok and Roblox. Test both browsers and apps. Document shared-domain side effects and unsupported individual video filtering. *(Domain matching, UI toggles, and side-effect notes verified; real browser/app field trials still recommended.)*
 - [ ] **NK-205** Add optional adult-content, malicious-domain and educational lists. Check source licenses, freshness, exceptions, failed imports and rollback to a known-good version.
@@ -73,7 +73,7 @@ Use the IDs in pull requests. Check an item only after its acceptance test passe
 
 ## Optional investigations
 
-- [ ] **NK-601** Evaluate a PWA or native companion after testing the responsive dashboard. Keep remote administration opt-in and avoid a required cloud account.
+- [ ] **NK-601** Evaluate a PWA or native companion after testing the responsive dashboard. Keep remote administration opt-in and avoid a required cloud account. *(Added thin macOS SwiftUI menu-bar wrapper in `apps/macos/` for start/stop, dashboard launch, and CoreWLAN Wi-Fi names.)*
 - [ ] **NK-602** Assess optional router integrations for Wi-Fi radio schedules and device controls. Document supported models, vendor APIs and fallback behavior.
 - [ ] **NK-603** Evaluate a Linux VM on macOS for gateway use, including bridged interfaces, host sleep and recovery. Evaluate Windows support separately.
 - [ ] **NK-604** Assess local traffic classification, intrusion alerts and anomaly detection against privacy, accuracy and resource budgets. Keep packet capture disabled by default.

@@ -24,6 +24,7 @@ Introduce each dependency only in the crate and milestone that requires it, neve
 | `argon2` | `web` | MIT OR Apache-2.0 | Yes | Platform-independent pure Rust (RustCrypto) | Low; includes `password-hash` and `OsRng` for PHC salted Argon2id hashing | Default features for local admin password hashing and verification. | Added in `crates/web` (`0.5`, NK-109) |
 | `serde` | `web` | MIT OR Apache-2.0 | Yes | Platform-independent | Very low | `features = ["derive"]` for Axum form deserialization only. | Added in `crates/web` (`1.0.230`, NK-108) |
 | `rand_core` | `web` | MIT OR Apache-2.0 | Yes | Platform-independent | Very low (uses `getrandom`) | `version = "0.6", features = ["getrandom"]` for `OsRng` compatible with `argon2 0.5` / `password-hash 0.5` and random session/CSRF tokens. | Added in `crates/web` (`0.6.4`, NK-109) |
+| `tokio-rustls`, `rustls`, `rustls-pki-types`, `hyper`, `hyper-util` | `web` | MIT OR Apache-2.0 (`MIT` for `hyper`/`hyper-util`) | Yes | macOS, Linux (x86-64, ARM64); pure Rust TLS + `ring`, no OpenSSL or CMake/NASM system dependency | Moderate | `default-features = false`, `features = ["ring", "tls12"]` (plus `std` on `rustls`), `hyper` `http1`/`server`, `hyper-util` `service`/`tokio` for opt-in LAN HTTPS dashboard access with PEM cert/key loading. `ring` is chosen over `aws-lc-rs` for portable cross-platform builds. | Added in `crates/web` (`tokio-rustls 0.26.6`, `rustls 0.23.49`, `rustls-pki-types 1.16.0`, NK-109) |
 
 ### Key rationale
 

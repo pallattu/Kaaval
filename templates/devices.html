@@ -10,6 +10,36 @@
 <div class="notice notice-error" role="alert">{{ msg }}</div>
 {% endif %}
 
+{% if !seen_dns_devices.is_empty() %}
+<section class="panel">
+  <h2>New devices spotted via DNS ({{ seen_dns_devices.len() }})</h2>
+  <p>These devices sent a DNS lookup to NetKaaval recently (no browsing history is stored).</p>
+  <div class="device-grid">
+    {% for s in seen_dns_devices %}
+    <div class="device-card">
+      <div class="device-card-title">{{ s.suggested_name }}</div>
+      <div class="device-meta">IP: {{ s.ip }}</div>
+      <form class="compact-form" method="post" action="/devices">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="ip" value="{{ s.ip }}">
+        <input type="hidden" name="mac" value="">
+        <label for="dns-name-{{ loop.index }}" class="hint">Device name</label>
+        <input id="dns-name-{{ loop.index }}" name="display_name" type="text" value="{{ s.suggested_name }}" maxlength="80" required>
+        <label for="dns-prof-{{ loop.index }}" class="hint">Assign profile</label>
+        <select id="dns-prof-{{ loop.index }}" name="profile_id">
+          <option value="">Everyone at home</option>
+          {% for p in profile_ids %}
+          <option value="{{ p }}">{{ p }}</option>
+          {% endfor %}
+        </select>
+        <button class="btn btn-primary btn-sm" type="submit">Add device</button>
+      </form>
+    </div>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
 <section class="panel">
   <h2>Connected network</h2>
   {% if let Some(subnet) = scan_subnet %}

@@ -18,6 +18,9 @@ pub struct AppConfig {
     pub allow_privileged_port: bool,
     pub allowed_clients: Vec<ClientCidr>,
     pub web_listen: Option<SocketAddr>,
+    pub web_allow_lan: bool,
+    pub web_tls_cert: Option<PathBuf>,
+    pub web_tls_key: Option<PathBuf>,
     pub upstreams: Vec<SocketAddr>,
     pub upstream_timeout_ms: u64,
     pub upstream_retries: u8,
@@ -49,6 +52,9 @@ impl AppConfig {
         let mut allow_privileged_port = false;
         let mut allowed_clients: Vec<ClientCidr> = Vec::new();
         let mut web_listen: Option<SocketAddr> = None;
+        let mut web_allow_lan = false;
+        let mut web_tls_cert: Option<PathBuf> = None;
+        let mut web_tls_key: Option<PathBuf> = None;
         let mut upstreams: Vec<SocketAddr> = Vec::new();
         let mut upstream_timeout_ms: u64 = 1500;
         let mut upstream_retries: u8 = 1;
@@ -116,12 +122,30 @@ impl AppConfig {
                             "line {line_no}: invalid web_listen address '{value}'"
                         ))
                     })?;
-                    if !addr.ip().is_loopback() {
+                    web_listen = Some(addr);
+                }
+                "web_allow_lan" => {
+                    web_allow_lan = parse_bool(value).ok_or_else(|| {
+                        ConfigError::new(format!(
+                            "line {line_no}: web_allow_lan must be true or false"
+                        ))
+                    })?;
+                }
+                "web_tls_cert" => {
+                    if value.is_empty() {
                         return Err(ConfigError::new(format!(
-                            "line {line_no}: web_listen must be loopback (LAN admin requires TLS opt-in)"
+                            "line {line_no}: web_tls_cert must not be empty"
                         )));
                     }
-                    web_listen = Some(addr);
+                    web_tls_cert = Some(resolve_path(base_dir, Path::new(value)));
+                }
+                "web_tls_key" => {
+                    if value.is_empty() {
+                        return Err(ConfigError::new(format!(
+                            "line {line_no}: web_tls_key must not be empty"
+                        )));
+                    }
+                    web_tls_key = Some(resolve_path(base_dir, Path::new(value)));
                 }
                 "upstream" => {
                     let mut parsed = Vec::new();
@@ -204,12 +228,29 @@ impl AppConfig {
             }
         }
 
+        if let Some(addr) = web_listen {
+            if !addr.ip().is_loopback() {
+                if !web_allow_lan {
+                    return Err(ConfigError::new(format!(
+                        "refusing non-loopback web_listen {addr} without web_allow_lan = true"
+                    )));
+                }
+                if web_tls_cert.is_none() || web_tls_key.is_none() {
+                    return Err(ConfigError::new(format!(
+                        "refusing non-loopback web_listen {addr} without both web_tls_cert and web_tls_key"
+                    )));
+                }
+            }
+        }
         let cfg = Self {
             listen,
             allow_lan,
             allow_privileged_port,
             allowed_clients,
             web_listen,
+            web_allow_lan,
+            web_tls_cert,
+            web_tls_key,
             upstreams,
             upstream_timeout_ms,
             upstream_retries,

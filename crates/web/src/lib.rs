@@ -3,6 +3,7 @@
 mod auth;
 mod diagnostics;
 mod routes_v2;
+mod tls;
 
 use std::fmt;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -31,6 +32,7 @@ pub use auth::{
     ADMIN_HASH_SETTING, MIN_PASSWORD_LEN, SESSION_COOKIE_NAME,
 };
 pub use diagnostics::{DiagnosticEvent, DiagnosticsStore, MAX_RETENTION_DAYS};
+pub use tls::{load_tls_config, serve_tls_listener};
 
 /// Embedded stylesheet served without external CDNs, fonts, or JS toolchains.
 const DASHBOARD_CSS: &str = include_str!("../../../assets/dashboard.css");

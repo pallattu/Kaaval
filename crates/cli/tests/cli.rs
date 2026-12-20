@@ -237,3 +237,53 @@ fn init_creates_valid_default_config_and_refuses_overwrite() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn check_enforces_lan_web_tls_opt_in() {
+    let dir = temp_dir("webtls");
+    let cfg_path = dir.join("netkaaval.conf");
+    let port = unused_loopback_port();
+    let web_port = unused_loopback_port();
+    let upstream_port = unused_loopback_port();
+
+    // Non-loopback web_listen rejected without web_allow_lan = true.
+    std::fs::write(
+        &cfg_path,
+        format!(
+            "listen = 127.0.0.1:{port}\nweb_listen = 0.0.0.0:{web_port}\nupstream = 127.0.0.1:{upstream_port}\n"
+        ),
+    )
+    .unwrap();
+    assert!(!run(&["check", "--config", cfg_path.to_str().unwrap()])
+        .status
+        .success());
+
+    // Non-loopback web_listen rejected without TLS cert + key.
+    std::fs::write(
+        &cfg_path,
+        format!(
+            "listen = 127.0.0.1:{port}\nweb_listen = 0.0.0.0:{web_port}\nweb_allow_lan = true\nupstream = 127.0.0.1:{upstream_port}\n"
+        ),
+    )
+    .unwrap();
+    assert!(!run(&["check", "--config", cfg_path.to_str().unwrap()])
+        .status
+        .success());
+
+    // Accepted when web_allow_lan = true and both cert + key paths are provided.
+    std::fs::write(
+        &cfg_path,
+        format!(
+            "listen = 127.0.0.1:{port}\nweb_listen = 0.0.0.0:{web_port}\nweb_allow_lan = true\nweb_tls_cert = cert.pem\nweb_tls_key = key.pem\nupstream = 127.0.0.1:{upstream_port}\n"
+        ),
+    )
+    .unwrap();
+    let ok = run(&["check", "--config", cfg_path.to_str().unwrap()]);
+    assert!(
+        ok.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

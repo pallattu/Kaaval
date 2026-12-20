@@ -86,6 +86,7 @@ struct HomeTemplate {
     device_count: usize,
     profile_count: usize,
     rule_count: usize,
+    new_dns_device_count: usize,
     blocked_queries: u64,
     profiles: Vec<HomeProfileCard>,
 }
@@ -143,6 +144,11 @@ struct WifiRow {
     security: String,
 }
 
+struct SeenDnsRow {
+    ip: String,
+    suggested_name: String,
+}
+
 #[derive(Template)]
 #[template(path = "devices.html")]
 struct DevicesTemplate {
@@ -152,6 +158,7 @@ struct DevicesTemplate {
     csrf_token: String,
     profile_ids: Vec<String>,
     devices: Vec<DeviceRow>,
+    seen_dns_devices: Vec<SeenDnsRow>,
     active_interface: Option<String>,
     gateway_ip: Option<String>,
     scan_subnet: Option<String>,
@@ -261,20 +268,32 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
         .map(|h| h.local_addr().to_string())
         .unwrap_or_else(|| "Not attached".to_owned());
 
-    let (device_count, rule_count, profiles_raw, overrides) = state
+    let (device_count, saved_ips, rule_count, profiles_raw, overrides) = state
         .store
         .lock()
         .map(|s| {
-            let dc = s.load_devices().map(|d| d.len()).unwrap_or(0);
+            let devs = s.load_devices().unwrap_or_default();
+            let dc = devs.len();
+            let ips: std::collections::BTreeSet<IpAddr> = devs.iter().map(|d| d.ip).collect();
             let rc = s
                 .load_active_snapshot()
                 .map(|sn| sn.rules().len())
                 .unwrap_or(0);
             let pr = s.load_profiles().unwrap_or_default();
             let ov = s.load_overrides().unwrap_or_default();
-            (dc, rc, pr, ov)
+            (dc, ips, rc, pr, ov)
         })
         .unwrap_or_default();
+    let new_dns_device_count = state
+        .dns_handle
+        .as_ref()
+        .map(|h| {
+            h.seen_clients()
+                .into_iter()
+                .filter(|(ip, _)| !saved_ips.contains(ip))
+                .count()
+        })
+        .unwrap_or(0);
 
     let profiles: Vec<HomeProfileCard> = profiles_raw
         .into_iter()
@@ -303,6 +322,7 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
             device_count,
             profile_count: profiles.len(),
             rule_count,
+            new_dns_device_count,
             blocked_queries: metrics.blocked_queries,
             profiles,
         },
@@ -630,6 +650,26 @@ fn render_devices_page(
         .unwrap_or_default();
 
     let saved_ips: std::collections::BTreeSet<IpAddr> = devices.iter().map(|d| d.ip).collect();
+    let seen_dns_devices: Vec<SeenDnsRow> = state
+        .dns_handle
+        .as_ref()
+        .map(|h| {
+            h.seen_clients()
+                .into_iter()
+                .filter(|(ip, _)| !saved_ips.contains(ip))
+                .map(|(ip, _)| {
+                    let suffix = match ip {
+                        IpAddr::V4(v4) => format!(".{}", v4.octets()[3]),
+                        IpAddr::V6(v6) => format!("::{:x}", v6.segments()[7]),
+                    };
+                    SeenDnsRow {
+                        ip: ip.to_string(),
+                        suggested_name: format!("New device ({suffix})"),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let rows = devices
         .into_iter()
         .map(|d| DeviceRow {
@@ -704,6 +744,7 @@ fn render_devices_page(
             csrf_token: session.csrf_token.clone(),
             profile_ids: profiles,
             devices: rows,
+            seen_dns_devices,
             active_interface,
             gateway_ip,
             scan_subnet,

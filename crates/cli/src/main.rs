@@ -306,6 +306,9 @@ fn run_start(config_path: &Path) -> ExitCode {
     let socket_path = cfg.control_socket_path();
     let db_path = cfg.db_path.clone();
     let web_listen = cfg.web_listen;
+    let web_allow_lan = cfg.web_allow_lan;
+    let web_tls_cert = cfg.web_tls_cert.clone();
+    let web_tls_key = cfg.web_tls_key.clone();
 
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -337,8 +340,11 @@ fn run_start(config_path: &Path) -> ExitCode {
             .map_err(|e| format!("failed to bind control socket: {e}"))?;
 
         let web_task = if let Some(addr) = web_listen {
+            let tls_configured = web_tls_cert.is_some() && web_tls_key.is_some();
             let mut web_cfg = WebConfig::loopback(addr.port());
             web_cfg.bind_addr = addr;
+            web_cfg.allow_lan_admin = web_allow_lan;
+            web_cfg.tls_configured = tls_configured;
             web_cfg
                 .validate()
                 .map_err(|e| format!("invalid dashboard configuration: {e}"))?;
@@ -348,7 +354,7 @@ fn run_start(config_path: &Path) -> ExitCode {
                 WebState::with_dependencies(
                     web_store,
                     DEFAULT_SESSION_TTL,
-                    false,
+                    tls_configured,
                     Arc::new(SystemClock),
                     Some(handle.clone()),
                 )
@@ -357,10 +363,22 @@ fn run_start(config_path: &Path) -> ExitCode {
             let listener = tokio::net::TcpListener::bind(addr)
                 .await
                 .map_err(|e| format!("failed to bind dashboard listener {addr}: {e}"))?;
-            println!("Dashboard listening on http://{addr}");
-            Some(tokio::spawn(async move {
-                let _ = netkaaval_web::serve_listener(listener, build_router(web_state)).await;
-            }))
+            let router = build_router(web_state);
+            if let (Some(cert), Some(key)) = (web_tls_cert, web_tls_key) {
+                println!("Dashboard listening on https://{addr}");
+                Some(tokio::spawn(async move {
+                    if let Err(err) =
+                        netkaaval_web::serve_tls_listener(listener, router, &cert, &key).await
+                    {
+                        eprintln!("Dashboard TLS error: {err}");
+                    }
+                }))
+            } else {
+                println!("Dashboard listening on http://{addr}");
+                Some(tokio::spawn(async move {
+                    let _ = netkaaval_web::serve_listener(listener, router).await;
+                }))
+            }
         } else {
             None
         };

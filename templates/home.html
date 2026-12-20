@@ -3,6 +3,13 @@
 <h1 id="main-content" tabindex="-1">Welcome to NetKaaval</h1>
 <p class="lead">Your home network rules stay private on this computer. No account, no subscription.</p>
 
+{% if new_dns_device_count > 0 %}
+<div class="notice notice-warn" role="status">
+  <strong>{{ new_dns_device_count }} new device(s)</strong> spotted using NetKaaval DNS.
+  <a href="/devices">Name and assign them</a>.
+</div>
+{% endif %}
+
 <section class="panel">
   <h2>Network overview</h2>
   <p>
