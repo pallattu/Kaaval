@@ -1,6 +1,6 @@
 //! Loopback DNS listener, upstream forwarder, and policy-gated handler.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
@@ -8,10 +8,11 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
-use hickory_proto::rr::rdata::{A, AAAA};
+use hickory_proto::rr::rdata::{A, AAAA, CNAME};
 use hickory_proto::rr::{Name, RData, Record, RecordType};
 use hickory_proto::serialize::binary::{BinDecodable, BinEncodable, BinEncoder};
 use netkaaval_core::{Action, DomainName, ProfileId};
+use netkaaval_policy::safesearch::safe_search_cname;
 use netkaaval_policy::PolicySnapshot;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
@@ -292,6 +293,7 @@ struct SharedState {
     block_mode: BlockResponseMode,
     policy: RwLock<Arc<PolicySnapshot>>,
     schedules: RwLock<Arc<ScheduleState>>,
+    safe_search_profiles: RwLock<BTreeSet<ProfileId>>,
     profile_resolver: Arc<dyn ProfileResolver>,
     cache: Mutex<DnsCache>,
     clock: Arc<dyn Clock>,
@@ -330,6 +332,13 @@ impl DnsHandle {
     pub fn update_schedules(&self, schedule_state: ScheduleState) {
         if let Ok(mut guard) = self.state.schedules.write() {
             *guard = Arc::new(schedule_state);
+        }
+    }
+
+    /// Replace the set of profiles with DNS Safe Search enforcement enabled.
+    pub fn update_safe_search_profiles(&self, profiles: BTreeSet<ProfileId>) {
+        if let Ok(mut guard) = self.state.safe_search_profiles.write() {
+            *guard = profiles;
         }
     }
 
@@ -455,6 +464,7 @@ impl DnsServer {
             block_mode: config.block_mode,
             policy: RwLock::new(Arc::new(policy)),
             schedules: RwLock::new(Arc::new(ScheduleState::default())),
+            safe_search_profiles: RwLock::new(BTreeSet::new()),
             profile_resolver,
             cache: Mutex::new(DnsCache::new(
                 config.cache_max_entries,
@@ -749,6 +759,28 @@ async fn process_packet(
             .metrics
             .allowed_queries
             .fetch_add(1, Ordering::Relaxed);
+        if let Some(ref pid) = profile_id {
+            let safe_enabled = state
+                .safe_search_profiles
+                .read()
+                .map(|set| set.contains(pid))
+                .unwrap_or(false);
+            if safe_enabled {
+                if let Some(target) = safe_search_cname(&domain) {
+                    if let Some(resp) = build_cname_response(&request, &query, target, 300) {
+                        maybe_record_activity(
+                            state,
+                            client_ip,
+                            profile_id.as_ref(),
+                            domain.as_str(),
+                            Action::Allow,
+                            "Allowed (Safe Search)",
+                        );
+                        return finalize_response(resp, is_tcp);
+                    }
+                }
+            }
+        }
         maybe_record_activity(
             state,
             client_ip,
@@ -911,6 +943,26 @@ async fn exchange_tcp(
     })
     .await
     .map_err(|_| ())?
+}
+
+fn build_cname_response(
+    request: &Message,
+    query: &Query,
+    target_fqdn: &str,
+    ttl: u32,
+) -> Option<Message> {
+    let target = Name::from_ascii(target_fqdn).ok()?;
+    let mut resp = Message::response(request.metadata.id, OpCode::Query);
+    resp.metadata.recursion_desired = request.metadata.recursion_desired;
+    resp.metadata.recursion_available = true;
+    resp.metadata.response_code = ResponseCode::NoError;
+    resp.add_query(query.clone());
+    resp.add_answer(Record::from_rdata(
+        query.name.clone(),
+        ttl,
+        RData::CNAME(CNAME(target)),
+    ));
+    Some(resp)
 }
 
 fn build_blocked_response(request: &Message, query: &Query, mode: BlockResponseMode) -> Message {
@@ -1110,5 +1162,16 @@ mod tests {
         assert!(is_filtering_paused(1_300, 1_299));
         assert!(!is_filtering_paused(1_300, 1_300));
         assert!(!is_filtering_paused(1_300, 1_301));
+    }
+
+    #[test]
+    fn build_cname_response_targets_safe_search_host() {
+        let mut req = Message::new(1, MessageType::Query, OpCode::Query);
+        let q = Query::query(Name::from_ascii("www.google.com.").unwrap(), RecordType::A);
+        req.add_query(q.clone());
+        let resp = build_cname_response(&req, &q, "forcesafesearch.google.com.", 300).unwrap();
+        assert_eq!(resp.metadata.response_code, ResponseCode::NoError);
+        assert_eq!(resp.answers.len(), 1);
+        assert!(matches!(resp.answers[0].data, RData::CNAME(_)));
     }
 }

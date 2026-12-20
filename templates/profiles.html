@@ -58,9 +58,24 @@
     {% if let Some(pause_text) = p.pause_status %}
     | <span class="badge badge-block">[||] Paused ({{ pause_text }})</span>
     {% endif %}
+    | Safe Search:
+    {% if p.safe_search_enabled %}
+    <span class="badge badge-allow">[+] On</span>
+    {% else %}
+    <span class="badge badge-warn">Off</span>
+    {% endif %}
   </p>
 
   <div class="actions-row">
+    <form class="inline-form" method="post" action="/profiles/{{ p.id }}/safesearch">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="enabled" value="{% if p.safe_search_enabled %}false{% else %}true{% endif %}">
+      {% if p.safe_search_enabled %}
+      <button class="btn btn-secondary btn-sm" type="submit">Turn off Safe Search</button>
+      {% else %}
+      <button class="btn btn-primary btn-sm" type="submit">Enable Safe Search</button>
+      {% endif %}
+    </form>
     <form class="inline-form" method="post" action="/profiles/{{ p.id }}/pause">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <input type="hidden" name="minutes" value="30">

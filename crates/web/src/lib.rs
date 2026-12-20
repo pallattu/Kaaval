@@ -226,6 +226,12 @@ impl WebState {
                 .and_then(|v| v.parse::<i64>().ok())
                 .unwrap_or(0);
             handle.pause_filtering_until(pause_until);
+            let ss_raw = store
+                .get_setting(routes_v2::SAFE_SEARCH_SETTING)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            handle.update_safe_search_profiles(routes_v2::parse_profile_id_set(&ss_raw));
         }
         if let Some(ref resolver) = self.profile_resolver {
             if let Ok(reg) = store.load_device_registry() {
@@ -283,6 +289,10 @@ pub fn build_router(state: Arc<WebState>) -> Router {
         .route(
             "/profiles/{id}/resume",
             post(routes_v2::resume_profile_submit),
+        )
+        .route(
+            "/profiles/{id}/safesearch",
+            post(routes_v2::toggle_safe_search_submit),
         )
         .route(
             "/devices",

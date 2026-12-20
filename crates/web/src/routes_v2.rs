@@ -22,6 +22,20 @@ use crate::{
 pub const UTC_OFFSET_SETTING: &str = "utc_offset_secs";
 pub const ACTIVITY_LOG_SETTING: &str = "activity_log_enabled";
 pub const GLOBAL_PAUSE_SETTING: &str = "filtering_paused_until_unix";
+pub const SAFE_SEARCH_SETTING: &str = "safe_search_profiles";
+
+pub(crate) fn parse_profile_id_set(raw: &str) -> std::collections::BTreeSet<ProfileId> {
+    raw.split(',')
+        .filter_map(|part| ProfileId::new(part.trim()))
+        .collect()
+}
+
+fn format_profile_id_set(set: &std::collections::BTreeSet<ProfileId>) -> String {
+    set.iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(",")
+}
 
 struct TzOption {
     offset_secs: i32,
@@ -104,6 +118,7 @@ struct GroupToggleRow {
 struct ProfileCard {
     id: String,
     is_allowlist_only: bool,
+    safe_search_enabled: bool,
     pause_status: Option<String>,
     groups: Vec<GroupToggleRow>,
 }
@@ -356,14 +371,21 @@ fn render_profiles_page(
     status: StatusCode,
 ) -> Response {
     let now_unix = state.wall_clock.unix_secs();
-    let (profiles, groups, overrides) = state
+    let (profiles, groups, overrides, safe_search_set) = state
         .store
         .lock()
         .map(|s| {
+            let ss = s
+                .get_setting(SAFE_SEARCH_SETTING)
+                .ok()
+                .flatten()
+                .map(|v| parse_profile_id_set(&v))
+                .unwrap_or_default();
             (
                 s.load_profiles().unwrap_or_default(),
                 s.load_service_groups().unwrap_or_default(),
                 s.load_overrides().unwrap_or_default(),
+                ss,
             )
         })
         .unwrap_or_default();
@@ -396,6 +418,7 @@ fn render_profiles_page(
             ProfileCard {
                 id: p.id.to_string(),
                 is_allowlist_only: p.default_action == Action::Block,
+                safe_search_enabled: safe_search_set.contains(&p.id),
                 pause_status,
                 groups: svc_rows,
             }
@@ -414,6 +437,56 @@ fn render_profiles_page(
         },
         status,
     )
+}
+
+pub(crate) async fn toggle_safe_search_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Form(form): Form<ActivityToggleForm>,
+) -> Response {
+    let session = match validate_mutation(&state, &headers, &form.csrf_token) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let Some(pid) = ProfileId::new(&id) else {
+        return render_profiles_page(
+            &state,
+            &session,
+            None,
+            Some("Invalid profile ID.".to_owned()),
+            StatusCode::BAD_REQUEST,
+        );
+    };
+    let enabled = matches!(form.enabled.trim(), "true" | "1" | "on");
+    let res = state
+        .store
+        .lock()
+        .map_err(|_| "Store lock poisoned.".to_owned())
+        .and_then(|mut s| {
+            let raw = s
+                .get_setting(SAFE_SEARCH_SETTING)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            let mut set = parse_profile_id_set(&raw);
+            if enabled {
+                set.insert(pid);
+            } else {
+                set.remove(&pid);
+            }
+            s.set_setting(SAFE_SEARCH_SETTING, &format_profile_id_set(&set))
+                .map_err(|e| e.to_string())
+        });
+    match res {
+        Ok(()) => {
+            state.sync_live_state();
+            Redirect::to("/profiles").into_response()
+        }
+        Err(err) => {
+            render_profiles_page(&state, &session, None, Some(err), StatusCode::BAD_REQUEST)
+        }
+    }
 }
 
 pub(crate) async fn create_profile_submit(
