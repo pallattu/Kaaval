@@ -279,6 +279,11 @@ struct DeviceRow {
     is_self: bool,
     allowed_count: usize,
     blocked_count: usize,
+    coverage_label: &'static str,
+    last_seen_label: String,
+    confidence_label: &'static str,
+    confidence_uncertain: bool,
+    uncertainty_reason: String,
 }
 
 struct WifiRow {
@@ -915,10 +920,41 @@ fn render_devices_page(
                 .collect()
         })
         .unwrap_or_default();
+    let seen_timestamps: std::collections::BTreeMap<IpAddr, i64> = state
+        .dns_handle
+        .as_ref()
+        .map(|h| h.seen_clients().into_iter().collect())
+        .unwrap_or_default();
+    let last_scan_ts = state
+        .last_scan_unix
+        .load(std::sync::atomic::Ordering::Relaxed);
+    let now_unix = state.wall_clock.unix_secs();
+    let (scan_ips, scan_gateway_ip): (std::collections::BTreeSet<IpAddr>, Option<IpAddr>) = state
+        .last_scan
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .map(|r| {
+            let ips = r.devices.into_iter().map(|d| d.ip).collect();
+            (ips, r.overview.gateway_ip.map(IpAddr::V4))
+        })
+        .unwrap_or_default();
+
     let rows: Vec<DeviceRow> = devices
         .into_iter()
         .map(|d| {
             let (allowed_count, blocked_count) = counts_by_ip.get(&d.ip).copied().unwrap_or((0, 0));
+            let discovered = scan_ips.contains(&d.ip);
+            let dns_ts = seen_timestamps.get(&d.ip).copied();
+            let scan_ts = (discovered && last_scan_ts > 0).then_some(last_scan_ts);
+            let is_proxy = scan_gateway_ip == Some(d.ip);
+            let cov = netkaaval_devices::classify_device_coverage(
+                discovered, dns_ts, scan_ts, false, is_proxy, d.mac, d.ip,
+            );
+            let last_seen_label = cov
+                .last_seen_unix
+                .map(|ts| format_relative_age(ts, now_unix))
+                .unwrap_or_else(|| "Never".to_owned());
             DeviceRow {
                 id: d.id.to_string(),
                 display_name: d.display_name,
@@ -933,6 +969,11 @@ fn render_devices_page(
                     .unwrap_or_else(|| "Everyone at home".to_owned()),
                 allowed_count,
                 blocked_count,
+                coverage_label: cov.coverage.as_str(),
+                last_seen_label,
+                confidence_label: cov.confidence_label,
+                confidence_uncertain: cov.uncertain,
+                uncertainty_reason: cov.uncertainty_reason.unwrap_or_default(),
             }
         })
         .collect();
@@ -1019,6 +1060,11 @@ fn render_devices_page(
                 is_self: r.is_self,
                 allowed_count: r.allowed_count,
                 blocked_count: r.blocked_count,
+                coverage_label: r.coverage_label,
+                last_seen_label: r.last_seen_label.clone(),
+                confidence_label: r.confidence_label,
+                confidence_uncertain: r.confidence_uncertain,
+                uncertainty_reason: r.uncertainty_reason.clone(),
             });
     }
     let device_groups: Vec<DeviceGroup> = grouped_map
@@ -1193,6 +1239,11 @@ struct DeviceDetailTemplate {
     profile_ids: Vec<String>,
     private_mac_warning: bool,
     is_self: bool,
+    coverage_label: &'static str,
+    last_seen_label: String,
+    confidence_label: &'static str,
+    confidence_uncertain: bool,
+    uncertainty_reason: String,
     allowed_count: usize,
     blocked_count: usize,
     total_count: usize,
@@ -1306,6 +1357,39 @@ fn render_device_detail(
     };
 
     let now_unix = state.wall_clock.unix_secs();
+    let dns_ts = state.dns_handle.as_ref().and_then(|h| {
+        h.seen_clients()
+            .into_iter()
+            .find(|(ip, _)| *ip == dev.ip)
+            .map(|(_, ts)| ts)
+    });
+    let last_scan_ts = state
+        .last_scan_unix
+        .load(std::sync::atomic::Ordering::Relaxed);
+    let (discovered, is_proxy) = state
+        .last_scan
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .map(|r| {
+            let found = r.devices.iter().any(|d| d.ip == dev.ip);
+            let proxy = r.overview.gateway_ip.map(IpAddr::V4) == Some(dev.ip);
+            (found, proxy)
+        })
+        .unwrap_or((false, false));
+    let cov = netkaaval_devices::classify_device_coverage(
+        discovered,
+        dns_ts,
+        (discovered && last_scan_ts > 0).then_some(last_scan_ts),
+        false,
+        is_proxy,
+        dev.mac,
+        dev.ip,
+    );
+    let last_seen_label = cov
+        .last_seen_unix
+        .map(|ts| format_relative_age(ts, now_unix))
+        .unwrap_or_else(|| "Never".to_owned());
     let recent: Vec<ActivityRow> = raw_entries
         .into_iter()
         .take(40)
@@ -1335,6 +1419,11 @@ fn render_device_detail(
             vendor: dev.mac.and_then(lookup_vendor).unwrap_or("").to_owned(),
             private_mac_warning: dev.mac.is_some_and(|m| m.is_locally_administered()),
             is_self: host_lan_ip(state) == Some(dev.ip),
+            coverage_label: cov.coverage.as_str(),
+            last_seen_label,
+            confidence_label: cov.confidence_label,
+            confidence_uncertain: cov.uncertain,
+            uncertainty_reason: cov.uncertainty_reason.unwrap_or_default(),
             mac: dev.mac.map(|m| m.to_string()).unwrap_or_default(),
             profile_id,
             profile_label,

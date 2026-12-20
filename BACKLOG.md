@@ -103,7 +103,7 @@ Show which clients use NetKaaval, how they are identified and which controls act
 ### Discovery and enrollment
 
 - [ ] **NK-841** **P1 · Unknown device detection.** Extend NK-201 and NK-202 with a first-seen alert and choices to recognize, assign or leave a device unassigned. Apply household security while waiting. Deduplicate reconnects and never silently transfer a trusted identity after an address change.
-- [ ] **NK-842** **P0 · Coverage per device.** Distinguish discovered, DNS observed, gateway managed and unknown. Show last seen, profile and identity confidence. Test a phone, laptop, console, smart TV and camera using synthetic clients, including a shared router proxy. Label uncertain attribution clearly.
+- [x] **NK-842** **P0 · Coverage per device.** Distinguish discovered, DNS observed, gateway managed and unknown. Show last seen, profile and identity confidence. Test a phone, laptop, console, smart TV and camera using synthetic clients, including a shared router proxy. Label uncertain attribution clearly.
 - [ ] **NK-843** **P1 · IoT protection.** Let an administrator review required destinations for a smart device before applying a narrow allowlist. Verify normal operation and firmware updates, denied unrelated traffic and one-click rollback. Explain which limits require a gateway and which require segmentation in NK-810.
 
 - [ ] **NK-201** Discover devices through available lease and neighbor information. Support manual naming and IP reservations. Flag uncertain mappings, private MAC addresses, shared DNS proxies and changing IPv6 addresses.

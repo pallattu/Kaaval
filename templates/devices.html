@@ -182,6 +182,7 @@
         <tr>
           <th scope="col">Name</th>
           <th scope="col">IP</th>
+          <th scope="col">Coverage</th>
           <th scope="col">Activity (24h)</th>
           <th scope="col">Details</th>
           <th scope="col">Actions</th>
@@ -195,6 +196,19 @@
             {% if d.is_self %} <span class="badge badge-self">My device</span>{% endif %}
           </th>
           <td data-label="IP"><code>{{ d.ip }}</code></td>
+          <td data-label="Coverage">
+            {% if d.coverage_label == "DNS observed" || d.coverage_label == "Gateway managed" %}
+            <span class="badge badge-allow">{{ d.coverage_label }}</span>
+            {% else if d.coverage_label == "Discovered" %}
+            <span class="badge badge-warn">{{ d.coverage_label }}</span>
+            {% else %}
+            <span class="badge badge-block">{{ d.coverage_label }}</span>
+            {% endif %}
+            <div class="hint">Seen: {{ d.last_seen_label }}</div>
+            {% if d.confidence_uncertain %}
+            <div class="hint">Identity: <strong>{{ d.confidence_label }}</strong> ({{ d.uncertainty_reason }})</div>
+            {% endif %}
+          </td>
           <td data-label="Activity">
             {% if d.allowed_count + d.blocked_count > 0 %}
             <a href="/activity?device={{ d.ip }}">{{ d.allowed_count }} allowed, {{ d.blocked_count }} blocked</a>

@@ -114,6 +114,96 @@ impl fmt::Display for DeviceId {
     }
 }
 
+/// Coverage state describing how a device is observed or protected (NK-842).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DeviceCoverage {
+    GatewayManaged,
+    DnsObserved,
+    Discovered,
+    Unknown,
+}
+
+impl DeviceCoverage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::GatewayManaged => "Gateway managed",
+            Self::DnsObserved => "DNS observed",
+            Self::Discovered => "Discovered",
+            Self::Unknown => "Unknown",
+        }
+    }
+}
+
+/// Summary of coverage status, recency, and identity confidence for a device.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DeviceCoverageReport {
+    pub coverage: DeviceCoverage,
+    pub last_seen_unix: Option<i64>,
+    pub uncertain: bool,
+    pub confidence_label: &'static str,
+    pub uncertainty_reason: Option<String>,
+}
+
+/// Classify a client's protection coverage and identity confidence without side effects.
+pub fn classify_device_coverage(
+    discovered: bool,
+    dns_last_seen_unix: Option<i64>,
+    scan_last_seen_unix: Option<i64>,
+    gateway_managed: bool,
+    is_shared_proxy: bool,
+    mac: Option<MacAddr>,
+    ip: IpAddr,
+) -> DeviceCoverageReport {
+    let coverage = if gateway_managed {
+        DeviceCoverage::GatewayManaged
+    } else if dns_last_seen_unix.is_some() {
+        DeviceCoverage::DnsObserved
+    } else if discovered {
+        DeviceCoverage::Discovered
+    } else {
+        DeviceCoverage::Unknown
+    };
+
+    let last_seen_unix = match (dns_last_seen_unix, scan_last_seen_unix) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+
+    let mut reasons = Vec::new();
+    if is_shared_proxy {
+        reasons.push("Shared router DNS proxy (multiple devices may share this IP)");
+    }
+    match mac {
+        Some(m) if m.is_locally_administered() => {
+            reasons.push("Private/randomized Wi-Fi MAC address");
+        }
+        None => {
+            reasons.push("No MAC address (IP-only attribution)");
+        }
+        Some(m) => {
+            if let IpAddr::V6(v6) = ip {
+                if !v6.is_loopback() && !m.matches_ipv6_eui64(&v6) {
+                    reasons.push("Temporary/changing IPv6 address");
+                }
+            }
+        }
+    }
+
+    let uncertain = !reasons.is_empty();
+    let confidence_label = if uncertain { "Uncertain" } else { "High" };
+    let uncertainty_reason = (!reasons.is_empty()).then(|| reasons.join("; "));
+
+    DeviceCoverageReport {
+        coverage,
+        last_seen_unix,
+        uncertain,
+        confidence_label,
+        uncertainty_reason,
+    }
+}
+
 /// Source of a network observation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ObservationSource {
@@ -662,5 +752,98 @@ malformed line\n";
         assert!(reg.assign_profile(&dev_id, Some(adults.clone())));
         assert!(reg.devices_in_profile(&kids).is_empty());
         assert_eq!(reg.devices_in_profile(&adults).len(), 1);
+    }
+
+    #[test]
+    fn classifies_coverage_for_phone_laptop_console_tv_camera_and_router_proxy() {
+        let public_mac = MacAddr::parse("00:11:22:33:44:55").unwrap();
+        let private_mac = MacAddr::parse("02:11:22:33:44:55").unwrap();
+
+        // Phone: DNS observed, private MAC -> Uncertain.
+        let phone = classify_device_coverage(
+            true,
+            Some(1_500),
+            Some(1_400),
+            false,
+            false,
+            Some(private_mac),
+            IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10)),
+        );
+        assert_eq!(phone.coverage, DeviceCoverage::DnsObserved);
+        assert_eq!(phone.last_seen_unix, Some(1_500));
+        assert!(phone.uncertain);
+        assert!(phone.uncertainty_reason.unwrap().contains("Private"));
+
+        // Laptop: DNS observed, stable MAC -> High confidence.
+        let laptop = classify_device_coverage(
+            true,
+            Some(1_600),
+            Some(1_500),
+            false,
+            false,
+            Some(public_mac),
+            IpAddr::V4(Ipv4Addr::new(192, 0, 2, 11)),
+        );
+        assert_eq!(laptop.coverage, DeviceCoverage::DnsObserved);
+        assert!(!laptop.uncertain);
+        assert_eq!(laptop.confidence_label, "High");
+
+        // Console: discovered on LAN scan only, no DNS yet.
+        let console = classify_device_coverage(
+            true,
+            None,
+            Some(1_300),
+            false,
+            false,
+            Some(public_mac),
+            IpAddr::V4(Ipv4Addr::new(192, 0, 2, 12)),
+        );
+        assert_eq!(console.coverage, DeviceCoverage::Discovered);
+        assert_eq!(console.last_seen_unix, Some(1_300));
+        assert!(!console.uncertain);
+
+        // Smart TV: gateway-managed path.
+        let tv = classify_device_coverage(
+            true,
+            Some(1_700),
+            Some(1_650),
+            true,
+            false,
+            Some(public_mac),
+            IpAddr::V4(Ipv4Addr::new(192, 0, 2, 13)),
+        );
+        assert_eq!(tv.coverage, DeviceCoverage::GatewayManaged);
+        assert!(!tv.uncertain);
+
+        // Camera: manually saved with no MAC and never observed -> Unknown + Uncertain.
+        let camera = classify_device_coverage(
+            false,
+            None,
+            None,
+            false,
+            false,
+            None,
+            IpAddr::V4(Ipv4Addr::new(192, 0, 2, 14)),
+        );
+        assert_eq!(camera.coverage, DeviceCoverage::Unknown);
+        assert_eq!(camera.last_seen_unix, None);
+        assert!(camera.uncertain);
+
+        // Shared router DNS proxy -> explicitly flagged Uncertain.
+        let router = classify_device_coverage(
+            true,
+            Some(1_800),
+            Some(1_800),
+            false,
+            true,
+            Some(public_mac),
+            IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)),
+        );
+        assert_eq!(router.coverage, DeviceCoverage::DnsObserved);
+        assert!(router.uncertain);
+        assert!(router
+            .uncertainty_reason
+            .unwrap()
+            .contains("Shared router DNS proxy"));
     }
 }

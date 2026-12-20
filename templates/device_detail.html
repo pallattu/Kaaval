@@ -29,6 +29,30 @@
 {% endif %}
 
 <section class="panel">
+  <h2>Coverage and identity confidence</h2>
+  <p>
+    Status:
+    {% if coverage_label == "DNS observed" || coverage_label == "Gateway managed" %}
+    <span class="badge badge-allow">{{ coverage_label }}</span>
+    {% else if coverage_label == "Discovered" %}
+    <span class="badge badge-warn">{{ coverage_label }}</span>
+    {% else %}
+    <span class="badge badge-block">{{ coverage_label }}</span>
+    {% endif %}
+    | Last seen: <strong>{{ last_seen_label }}</strong>
+    | Identity confidence:
+    {% if confidence_uncertain %}
+    <span class="badge badge-warn">{{ confidence_label }}</span>
+    {% else %}
+    <span class="badge badge-allow">{{ confidence_label }}</span>
+    {% endif %}
+  </p>
+  {% if !uncertainty_reason.is_empty() %}
+  <p class="hint">Attribution note: {{ uncertainty_reason }}</p>
+  {% endif %}
+</section>
+
+<section class="panel">
   <h2 id="edit-device-heading">Name and profile</h2>
   <form class="inline-row" method="post" action="/devices/{{ id }}" aria-labelledby="edit-device-heading">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
