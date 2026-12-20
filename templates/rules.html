@@ -128,4 +128,50 @@
     </table>
   </div>
 </section>
+
+<section class="panel">
+  <h2 id="rewrites-heading">Local hostnames (DNS rewrites)</h2>
+  <p>Map friendly local names like <code>netkaaval.home</code> or <code>nas.home</code> directly to LAN IP addresses. Answered locally even if upstream DNS is offline.</p>
+  <form class="inline-row" method="post" action="/rewrites" aria-labelledby="rewrites-heading">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="field">
+      <label for="rw_domain">Hostname</label>
+      <input id="rw_domain" name="domain" type="text" placeholder="nas.home" autocorrect="off" autocapitalize="none" spellcheck="false" required>
+    </div>
+    <div class="field">
+      <label for="rw_ip">IP address</label>
+      <input id="rw_ip" name="ip" type="text" placeholder="192.168.68.10" autocorrect="off" autocapitalize="none" spellcheck="false" required>
+    </div>
+    <button class="btn btn-primary" type="submit">Save hostname</button>
+  </form>
+
+  {% if !rewrites.is_empty() %}
+  <div tabindex="0" role="region" aria-label="Local DNS rewrites" class="table-wrapper spacer-top">
+    <table>
+      <thead>
+        <tr>
+          <th scope="col">Hostname</th>
+          <th scope="col">IP address</th>
+          <th scope="col">Action</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for rw in rewrites %}
+        <tr>
+          <th scope="row"><code>{{ rw.domain }}</code></th>
+          <td><code>{{ rw.ip }}</code></td>
+          <td>
+            <form class="inline-form" method="post" action="/rewrites/delete">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="domain" value="{{ rw.domain }}">
+              <button class="btn btn-danger btn-sm" type="submit">Remove</button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
 {% endblock %}

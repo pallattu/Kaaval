@@ -23,6 +23,123 @@ pub const UTC_OFFSET_SETTING: &str = "utc_offset_secs";
 pub const ACTIVITY_LOG_SETTING: &str = "activity_log_enabled";
 pub const GLOBAL_PAUSE_SETTING: &str = "filtering_paused_until_unix";
 pub const SAFE_SEARCH_SETTING: &str = "safe_search_profiles";
+pub const LOCAL_REWRITES_SETTING: &str = "local_dns_rewrites";
+
+pub(crate) struct RewriteRow {
+    pub domain: String,
+    pub ip: String,
+}
+
+pub(crate) fn parse_local_rewrites(raw: &str) -> std::collections::BTreeMap<String, IpAddr> {
+    let mut map = std::collections::BTreeMap::new();
+    for line in raw.lines() {
+        let Some((d, ip_s)) = line.split_once('=') else {
+            continue;
+        };
+        if let (Ok(domain), Ok(ip)) = (
+            netkaaval_core::DomainName::parse(d.trim()),
+            ip_s.trim().parse::<IpAddr>(),
+        ) {
+            map.insert(domain.as_str().to_owned(), ip);
+        }
+    }
+    map
+}
+
+fn format_local_rewrites(map: &std::collections::BTreeMap<String, IpAddr>) -> String {
+    map.iter()
+        .map(|(d, ip)| format!("{d}={ip}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct RewriteForm {
+    csrf_token: String,
+    domain: String,
+    ip: String,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct RewriteDeleteForm {
+    csrf_token: String,
+    domain: String,
+}
+
+pub(crate) async fn add_rewrite_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<RewriteForm>,
+) -> Response {
+    let _session = match validate_mutation(&state, &headers, &form.csrf_token) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let domain = match netkaaval_core::DomainName::parse(&form.domain) {
+        Ok(d) => d,
+        Err(err) => {
+            return (StatusCode::BAD_REQUEST, format!("Invalid hostname: {err}")).into_response();
+        }
+    };
+    let ip = match form.ip.trim().parse::<IpAddr>() {
+        Ok(addr) => addr,
+        Err(_) => {
+            return (StatusCode::BAD_REQUEST, "Invalid IPv4 or IPv6 address.").into_response();
+        }
+    };
+    let res = state
+        .store
+        .lock()
+        .map_err(|_| "Store lock poisoned.".to_owned())
+        .and_then(|mut s| {
+            let raw = s
+                .get_setting(LOCAL_REWRITES_SETTING)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            let mut map = parse_local_rewrites(&raw);
+            map.insert(domain.as_str().to_owned(), ip);
+            s.set_setting(LOCAL_REWRITES_SETTING, &format_local_rewrites(&map))
+                .map_err(|e| e.to_string())
+        });
+    if let Err(err) = res {
+        return (StatusCode::INTERNAL_SERVER_ERROR, err).into_response();
+    }
+    state.sync_live_state();
+    Redirect::to("/rules").into_response()
+}
+
+pub(crate) async fn delete_rewrite_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<RewriteDeleteForm>,
+) -> Response {
+    let _session = match validate_mutation(&state, &headers, &form.csrf_token) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let key = form.domain.trim().to_ascii_lowercase();
+    let res = state
+        .store
+        .lock()
+        .map_err(|_| "Store lock poisoned.".to_owned())
+        .and_then(|mut s| {
+            let raw = s
+                .get_setting(LOCAL_REWRITES_SETTING)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            let mut map = parse_local_rewrites(&raw);
+            map.remove(&key);
+            s.set_setting(LOCAL_REWRITES_SETTING, &format_local_rewrites(&map))
+                .map_err(|e| e.to_string())
+        });
+    if let Err(err) = res {
+        return (StatusCode::INTERNAL_SERVER_ERROR, err).into_response();
+    }
+    state.sync_live_state();
+    Redirect::to("/rules").into_response()
+}
 
 pub(crate) fn parse_profile_id_set(raw: &str) -> std::collections::BTreeSet<ProfileId> {
     raw.split(',')

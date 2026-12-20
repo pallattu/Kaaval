@@ -232,6 +232,12 @@ impl WebState {
                 .flatten()
                 .unwrap_or_default();
             handle.update_safe_search_profiles(routes_v2::parse_profile_id_set(&ss_raw));
+            let rw_raw = store
+                .get_setting(routes_v2::LOCAL_REWRITES_SETTING)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            handle.update_local_rewrites(routes_v2::parse_local_rewrites(&rw_raw));
         }
         if let Some(ref resolver) = self.profile_resolver {
             if let Ok(reg) = store.load_device_registry() {
@@ -265,6 +271,8 @@ pub fn build_router(state: Arc<WebState>) -> Router {
         .route("/login", get(login_page).post(login_submit))
         .route("/logout", post(logout_submit))
         .route("/rules", get(rules_page).post(create_rule_submit))
+        .route("/rewrites", post(routes_v2::add_rewrite_submit))
+        .route("/rewrites/delete", post(routes_v2::delete_rewrite_submit))
         .route(
             "/rules/{id}/edit",
             get(edit_rule_page).post(edit_rule_submit),
@@ -436,6 +444,7 @@ struct RulesTemplate {
     revision: u64,
     profile_ids: Vec<String>,
     rules: Vec<RuleRow>,
+    rewrites: Vec<routes_v2::RewriteRow>,
     preview_domain: String,
     preview_profile: String,
     preview_result: Option<PreviewResult>,
@@ -701,7 +710,7 @@ fn render_rules_page_with_preview(
     error: Option<String>,
     status: StatusCode,
 ) -> Response {
-    let (snapshot, effective, profile_ids) = state
+    let (snapshot, effective, profile_ids, rewrites) = state
         .store
         .lock()
         .ok()
@@ -716,12 +725,25 @@ fn render_rules_page_with_preview(
                 .into_iter()
                 .map(|p| p.id.to_string())
                 .collect::<Vec<_>>();
-            (base, eff, pids)
+            let rw_raw = s
+                .get_setting(routes_v2::LOCAL_REWRITES_SETTING)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            let rw = routes_v2::parse_local_rewrites(&rw_raw)
+                .into_iter()
+                .map(|(domain, ip)| routes_v2::RewriteRow {
+                    domain,
+                    ip: ip.to_string(),
+                })
+                .collect::<Vec<_>>();
+            (base, eff, pids, rw)
         })
         .unwrap_or_else(|| {
             (
                 netkaaval_policy::PolicySnapshot::allow_all(),
                 netkaaval_policy::PolicySnapshot::allow_all(),
+                Vec::new(),
                 Vec::new(),
             )
         });
@@ -777,6 +799,7 @@ fn render_rules_page_with_preview(
             revision: snapshot.revision(),
             profile_ids,
             rules,
+            rewrites,
             preview_domain: query.preview_domain.clone(),
             preview_profile: query.preview_profile.clone(),
             preview_result,

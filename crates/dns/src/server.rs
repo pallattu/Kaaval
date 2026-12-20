@@ -294,6 +294,7 @@ struct SharedState {
     policy: RwLock<Arc<PolicySnapshot>>,
     schedules: RwLock<Arc<ScheduleState>>,
     safe_search_profiles: RwLock<BTreeSet<ProfileId>>,
+    local_rewrites: RwLock<BTreeMap<String, IpAddr>>,
     profile_resolver: Arc<dyn ProfileResolver>,
     cache: Mutex<DnsCache>,
     clock: Arc<dyn Clock>,
@@ -339,6 +340,13 @@ impl DnsHandle {
     pub fn update_safe_search_profiles(&self, profiles: BTreeSet<ProfileId>) {
         if let Ok(mut guard) = self.state.safe_search_profiles.write() {
             *guard = profiles;
+        }
+    }
+
+    /// Replace custom local DNS hostname rewrites (`domain -> IPv4/IPv6`).
+    pub fn update_local_rewrites(&self, rewrites: BTreeMap<String, IpAddr>) {
+        if let Ok(mut guard) = self.state.local_rewrites.write() {
+            *guard = rewrites;
         }
     }
 
@@ -465,6 +473,7 @@ impl DnsServer {
             policy: RwLock::new(Arc::new(policy)),
             schedules: RwLock::new(Arc::new(ScheduleState::default())),
             safe_search_profiles: RwLock::new(BTreeSet::new()),
+            local_rewrites: RwLock::new(BTreeMap::new()),
             profile_resolver,
             cache: Mutex::new(DnsCache::new(
                 config.cache_max_entries,
@@ -687,9 +696,30 @@ async fn process_packet(
         }
     }
 
-    // Step 1: Resolve client -> profile and check global pause, overrides, schedules, then domain
-    // policy strictly BEFORE checking cache or forwarding upstream.
+    // Step 1: Check local DNS rewrites first (household hostnames stay local even offline),
+    // then global pause, overrides, schedules, and domain policy before cache or upstream.
     let profile_id = state.profile_resolver.profile_for_client(peer);
+    if let Some(rewrite_ip) = state
+        .local_rewrites
+        .read()
+        .ok()
+        .and_then(|map| map.get(domain.as_str()).copied())
+    {
+        state
+            .metrics
+            .allowed_queries
+            .fetch_add(1, Ordering::Relaxed);
+        maybe_record_activity(
+            state,
+            client_ip,
+            profile_id.as_ref(),
+            domain.as_str(),
+            Action::Allow,
+            "Local rewrite",
+        );
+        let resp = build_rewrite_response(&request, &query, rewrite_ip, 60);
+        return finalize_response(resp, is_tcp);
+    }
     let now_unix = state.wall_clock.unix_secs();
     let paused_until = state.filtering_paused_until_unix.load(Ordering::Relaxed);
     if is_filtering_paused(paused_until, now_unix) {
@@ -945,6 +975,28 @@ async fn exchange_tcp(
     .map_err(|_| ())?
 }
 
+fn build_rewrite_response(request: &Message, query: &Query, ip: IpAddr, ttl: u32) -> Message {
+    let mut resp = Message::response(request.metadata.id, OpCode::Query);
+    resp.metadata.recursion_desired = request.metadata.recursion_desired;
+    resp.metadata.recursion_available = true;
+    resp.metadata.response_code = ResponseCode::NoError;
+    resp.add_query(query.clone());
+    match (query.query_type, ip) {
+        (RecordType::A, IpAddr::V4(v4)) => {
+            resp.add_answer(Record::from_rdata(query.name.clone(), ttl, RData::A(A(v4))));
+        }
+        (RecordType::AAAA, IpAddr::V6(v6)) => {
+            resp.add_answer(Record::from_rdata(
+                query.name.clone(),
+                ttl,
+                RData::AAAA(AAAA(v6)),
+            ));
+        }
+        _ => {}
+    }
+    resp
+}
+
 fn build_cname_response(
     request: &Message,
     query: &Query,
@@ -1173,5 +1225,36 @@ mod tests {
         assert_eq!(resp.metadata.response_code, ResponseCode::NoError);
         assert_eq!(resp.answers.len(), 1);
         assert!(matches!(resp.answers[0].data, RData::CNAME(_)));
+    }
+
+    #[test]
+    fn build_rewrite_response_handles_ipv4_ipv6_and_mismatch() {
+        let mut req = Message::new(2, MessageType::Query, OpCode::Query);
+        let qa = Query::query(Name::from_ascii("nas.home.").unwrap(), RecordType::A);
+        req.add_query(qa.clone());
+        let resp_v4 =
+            build_rewrite_response(&req, &qa, IpAddr::V4(Ipv4Addr::new(192, 168, 68, 10)), 60);
+        assert_eq!(resp_v4.metadata.response_code, ResponseCode::NoError);
+        assert_eq!(resp_v4.answers.len(), 1);
+        assert!(matches!(resp_v4.answers[0].data, RData::A(_)));
+
+        let qaaaa = Query::query(Name::from_ascii("nas.home.").unwrap(), RecordType::AAAA);
+        let resp_mismatch = build_rewrite_response(
+            &req,
+            &qaaaa,
+            IpAddr::V4(Ipv4Addr::new(192, 168, 68, 10)),
+            60,
+        );
+        assert_eq!(resp_mismatch.metadata.response_code, ResponseCode::NoError);
+        assert!(resp_mismatch.answers.is_empty());
+
+        let resp_v6 = build_rewrite_response(
+            &req,
+            &qaaaa,
+            IpAddr::V6(Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 10)),
+            60,
+        );
+        assert_eq!(resp_v6.answers.len(), 1);
+        assert!(matches!(resp_v6.answers[0].data, RData::AAAA(_)));
     }
 }
