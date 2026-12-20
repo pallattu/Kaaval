@@ -1,10 +1,45 @@
-use std::process::Command;
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-fn run(args: &[&str]) -> std::process::Output {
+use netkaaval_core::{Action, DomainPattern, Rule, RuleId, RuleScope};
+use netkaaval_storage::Store;
+
+fn run(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_netkaaval"))
         .args(args)
         .output()
         .expect("run the workspace binary")
+}
+
+fn temp_dir(name: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .subsec_nanos();
+    let tag = &name[..name.len().min(3)];
+    // Keep path short so Unix domain control socket stays within macOS SUN_LEN (104 bytes).
+    let dir = std::env::temp_dir().join(format!("nk-{tag}-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn unused_loopback_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+struct ChildGuard(Child);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 #[test]
@@ -29,4 +64,154 @@ fn reports_the_package_version() {
 fn rejects_unknown_options_and_extra_arguments() {
     assert!(!run(&["--unknown"]).status.success());
     assert!(!run(&["--version", "extra"]).status.success());
+}
+
+#[test]
+fn check_validates_good_config_and_rejects_bad_configs() {
+    let dir = temp_dir("check");
+    let cfg_path = dir.join("netkaaval.conf");
+    let port = unused_loopback_port();
+    let upstream_port = unused_loopback_port();
+
+    std::fs::write(
+        &cfg_path,
+        format!(
+            "# synthetic test config\nlisten = 127.0.0.1:{port}\nupstream = 127.0.0.1:{upstream_port}\nblock_mode = nxdomain\n"
+        ),
+    )
+    .unwrap();
+    let ok = run(&["check", "--config", cfg_path.to_str().unwrap()]);
+    assert!(
+        ok.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    assert!(String::from_utf8_lossy(&ok.stdout).contains("OK listen="));
+
+    // Reject non-loopback bind.
+    std::fs::write(
+        &cfg_path,
+        format!("listen = 0.0.0.0:{port}\nupstream = 127.0.0.1:{upstream_port}\n"),
+    )
+    .unwrap();
+    assert!(!run(&["check", "--config", cfg_path.to_str().unwrap()])
+        .status
+        .success());
+
+    // Reject upstream loop.
+    std::fs::write(
+        &cfg_path,
+        format!("listen = 127.0.0.1:{port}\nupstream = 127.0.0.1:{port}\n"),
+    )
+    .unwrap();
+    assert!(!run(&["check", "--config", cfg_path.to_str().unwrap()])
+        .status
+        .success());
+
+    // Reject unknown key.
+    std::fs::write(
+        &cfg_path,
+        format!("listen = 127.0.0.1:{port}\nupstream = 127.0.0.1:{upstream_port}\nbogus = 1\n"),
+    )
+    .unwrap();
+    assert!(!run(&["check", "--config", cfg_path.to_str().unwrap()])
+        .status
+        .success());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn lifecycle_start_status_reload_rejects_bad_config_and_stops() {
+    let dir = temp_dir("lifecycle");
+    let cfg_path = dir.join("netkaaval.conf");
+    let db_path = dir.join("netkaaval.db");
+    let port = unused_loopback_port();
+    let upstream_port = unused_loopback_port();
+
+    let valid_cfg = format!(
+        "listen = 127.0.0.1:{port}\nupstream = 127.0.0.1:{upstream_port}\ndb_path = netkaaval.db\nstate_dir = state\n"
+    );
+    std::fs::write(&cfg_path, &valid_cfg).unwrap();
+
+    // Seed revision 0 -> start daemon.
+    let mut child = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_netkaaval"))
+            .args(["start", "--config", cfg_path.to_str().unwrap()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn netkaaval start"),
+    );
+
+    let sock_path = dir.join("state").join("control.sock");
+    let mut ready = false;
+    for _ in 0..50 {
+        if sock_path.exists() {
+            let st = run(&["status", "--config", cfg_path.to_str().unwrap()]);
+            if st.status.success() {
+                ready = true;
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(ready, "daemon control socket did not become ready");
+
+    // Add a rule to SQLite -> reload -> verify revision bumped to 1.
+    let mut store = Store::open(&db_path).unwrap();
+    store
+        .upsert_rule(Rule {
+            id: RuleId::new("block-video").unwrap(),
+            scope: RuleScope::Household,
+            pattern: DomainPattern::parse("video.example").unwrap(),
+            action: Action::Block,
+            note: None,
+        })
+        .unwrap();
+    drop(store);
+
+    let reloaded = run(&["reload", "--config", cfg_path.to_str().unwrap()]);
+    assert!(
+        reloaded.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&reloaded.stderr)
+    );
+    assert!(String::from_utf8_lossy(&reloaded.stdout).contains("revision=1"));
+
+    // Break config on disk and send RELOAD directly to the daemon socket so the
+    // server itself must reject the invalid config and keep serving revision 1.
+    let bad_cfg = format!("listen = 127.0.0.1:{port}\nupstream = 127.0.0.1:{port}\n");
+    std::fs::write(&cfg_path, &bad_cfg).unwrap();
+    let rejected_cli = run(&["reload", "--config", cfg_path.to_str().unwrap()]);
+    assert!(!rejected_cli.status.success());
+    {
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixStream;
+        let mut sock = UnixStream::connect(&sock_path).unwrap();
+        sock.write_all(b"RELOAD").unwrap();
+        sock.flush().unwrap();
+        let mut reply = String::new();
+        sock.read_to_string(&mut reply).unwrap();
+        assert!(
+            reply.starts_with("ERR reload rejected:"),
+            "unexpected daemon reply: {reply}"
+        );
+    }
+
+    // Restore valid config and verify server is still serving revision 1.
+    std::fs::write(&cfg_path, &valid_cfg).unwrap();
+    let status = run(&["status", "--config", cfg_path.to_str().unwrap()]);
+    assert!(status.status.success());
+    let status_out = String::from_utf8_lossy(&status.stdout);
+    assert!(status_out.contains("status=running"));
+    assert!(status_out.contains("revision=1"));
+
+    // Clean stop.
+    let stopped = run(&["stop", "--config", cfg_path.to_str().unwrap()]);
+    assert!(stopped.status.success());
+    let exit = child.0.wait().unwrap();
+    assert!(exit.success());
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

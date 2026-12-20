@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+{% block content %}
+<h1 id="main-content" tabindex="-1">Domain rules</h1>
+<p>Active policy revision: <strong>{{ revision }}</strong>. Changes apply atomically and never drop filtering during validation.</p>
+
+{% if let Some(msg) = flash %}
+<div class="notice notice-ok" role="status">{{ msg }}</div>
+{% endif %}
+{% if let Some(msg) = error %}
+<div class="notice notice-error" role="alert">{{ msg }}</div>
+{% endif %}
+
+<section class="panel">
+  <h2 id="add-rule-heading">Add a rule</h2>
+  <form method="post" action="/rules" aria-labelledby="add-rule-heading">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+    <div class="field">
+      <label for="rule_id">Rule ID</label>
+      <span id="rule-id-hint" class="hint">Short unique name (for example, block-video).</span>
+      <input id="rule_id" name="id" type="text" maxlength="64" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="rule-id-hint" required>
+    </div>
+
+    <div class="field">
+      <label for="pattern">Domain or wildcard</label>
+      <span id="pattern-hint" class="hint">Example: video.example or *.video.example</span>
+      <input id="pattern" name="pattern" type="text" maxlength="255" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="pattern-hint" required>
+    </div>
+
+    <fieldset>
+      <legend>Action</legend>
+      <div class="choice-row">
+        <div class="choice">
+          <input id="action_block" name="action" type="radio" value="block" checked>
+          <label for="action_block">Block</label>
+        </div>
+        <div class="choice">
+          <input id="action_allow" name="action" type="radio" value="allow">
+          <label for="action_allow">Allow</label>
+        </div>
+      </div>
+    </fieldset>
+
+    <div class="field">
+      <label for="note">Note (optional)</label>
+      <input id="note" name="note" type="text" maxlength="160">
+    </div>
+
+    <button class="btn btn-primary" type="submit">Save rule</button>
+  </form>
+</section>
+
+<section class="panel">
+  <div tabindex="0" role="region" aria-labelledby="rules-caption" class="table-wrapper">
+    <table>
+      <caption id="rules-caption">Configured household rules ({{ rules.len() }})</caption>
+      <thead>
+        <tr>
+          <th scope="col">Rule ID</th>
+          <th scope="col">Pattern</th>
+          <th scope="col">Action</th>
+          <th scope="col">Scope</th>
+          <th scope="col">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% if rules.is_empty() %}
+        <tr>
+          <td colspan="5">No rules configured yet. Unmatched domains follow the household default.</td>
+        </tr>
+        {% else %}
+        {% for rule in rules %}
+        <tr>
+          <th scope="row">{{ rule.id }}</th>
+          <td data-label="Pattern">{{ rule.pattern }}</td>
+          <td data-label="Action">
+            {% if rule.is_allow %}
+            <span class="badge badge-allow" aria-label="Allow">[+] Allow</span>
+            {% else %}
+            <span class="badge badge-block" aria-label="Block">[x] Block</span>
+            {% endif %}
+          </td>
+          <td data-label="Scope">{{ rule.scope }}</td>
+          <td data-label="Actions">
+            <div class="actions-row">
+              <a class="btn btn-secondary btn-sm" href="/rules/{{ rule.id }}/edit">Edit <span class="visually-hidden">{{ rule.id }}</span></a>
+              <form class="inline-form" method="post" action="/rules/{{ rule.id }}/delete">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button class="btn btn-danger btn-sm" type="submit">Delete <span class="visually-hidden">{{ rule.id }}</span></button>
+              </form>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+        {% endif %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

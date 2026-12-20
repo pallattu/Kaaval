@@ -1,0 +1,8 @@
+# NetKaaval documentation
+
+- [Setup guide](setup-guide.md) (NK-111): one-device trial, fixed addresses, Deco router vs. access point mode, IPv4/IPv6 DHCP setup, and restoring prior DNS settings.
+- [Packaging and service setup](packaging.md) (NK-112): native target matrix, port 53 conflicts, `systemd` and `launchd` templates, and clean removal.
+- [Network activity vs. screen time](activity-vs-screen-time.md) (NK-209): definitions, idle thresholds, overlapping devices, and why DNS counts are never reported as screen time.
+- [Offline recovery guide](recovery.md) (NK-307): recovering when one or all DNS nodes are down, fallback warnings, and lost password recovery.
+- [Linux gateway topology specification](gateway-topology.md) (NK-401, NK-410): routed gateway architecture, `nftables` boundaries, failure behavior, and rollback.
+- [Compatibility, sizing, and troubleshooting](compatibility.md) (NK-504, NK-505): platform matrix, hardware sizing targets, and quick troubleshooting.

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>dev.pallattu.netkaaval</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/local/bin/netkaaval</string>
+        <string>start</string>
+        <string>--config</string>
+        <string>/Users/REPLACE_USER/Library/Application Support/NetKaaval/netkaaval.conf</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+    <key>WorkingDirectory</key>
+    <string>/Users/REPLACE_USER/Library/Application Support/NetKaaval</string>
+    <key>StandardOutPath</key>
+    <string>/Users/REPLACE_USER/Library/Logs/netkaaval.out.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/REPLACE_USER/Library/Logs/netkaaval.err.log</string>
+    <key>ProcessType</key>
+    <string>Background</string>
+</dict>
+</plist>

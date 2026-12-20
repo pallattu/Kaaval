@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% block content %}
+<h1 id="main-content" tabindex="-1">Resolver status</h1>
+
+{% if let Some(msg) = flash %}
+<div class="notice notice-ok" role="status">{{ msg }}</div>
+{% endif %}
+{% if let Some(msg) = error %}
+<div class="notice notice-error" role="alert">{{ msg }}</div>
+{% endif %}
+
+<section class="panel">
+  <h2>Health</h2>
+  <p>
+    Status:
+    {% if healthy %}
+    <span class="badge badge-allow">[+] Healthy</span>
+    {% else %}
+    <span class="badge badge-warn">[!] Degraded (upstream failures detected)</span>
+    {% endif %}
+    | Policy revision: <strong>{{ revision }}</strong>
+  </p>
+</section>
+
+<div class="stats-grid" aria-label="Aggregate DNS counters">
+  <div class="stat-card">
+    <span class="stat-label">Allowed queries</span>
+    <span class="stat-value">{{ allowed_queries }}</span>
+  </div>
+  <div class="stat-card">
+    <span class="stat-label">Blocked queries</span>
+    <span class="stat-value">{{ blocked_queries }}</span>
+  </div>
+  <div class="stat-card">
+    <span class="stat-label">Cache hits</span>
+    <span class="stat-value">{{ cache_hits }}</span>
+  </div>
+  <div class="stat-card">
+    <span class="stat-label">Upstream requests</span>
+    <span class="stat-value">{{ upstream_requests }}</span>
+  </div>
+  <div class="stat-card">
+    <span class="stat-label">Upstream failures</span>
+    <span class="stat-value">{{ upstream_failures }}</span>
+  </div>
+  <div class="stat-card">
+    <span class="stat-label">Malformed packets</span>
+    <span class="stat-value">{{ malformed_queries }}</span>
+  </div>
+</div>
+
+<section class="panel">
+  <h2 id="privacy-heading">Privacy and diagnostics</h2>
+  <p>Raw browsing history is <strong>{% if raw_history_enabled %}enabled (opt-in){% else %}disabled by default{% endif %}</strong>. Only aggregate counters are recorded unless you explicitly opt in to diagnostics.</p>
+  <p>Stored diagnostic records: <strong>{{ stored_diagnostics }}</strong> | Retention window: <strong>{{ retention_days }} days</strong>.</p>
+
+  <form method="post" action="/diagnostics" aria-labelledby="privacy-heading">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <fieldset>
+      <legend>Optional local diagnostics</legend>
+      <div class="choice">
+        <input id="diagnostics_enabled" name="diagnostics_enabled" type="checkbox" value="true"{% if diagnostics_enabled %} checked{% endif %}>
+        <label for="diagnostics_enabled">Enable opt-in resolver diagnostics</label>
+      </div>
+    </fieldset>
+    <div class="field">
+      <label for="retention_days">Retention days</label>
+      <span id="retention-hint" class="hint">0 to 30 days. Set 0 to keep no diagnostic events.</span>
+      <input id="retention_days" name="retention_days" type="number" min="0" max="30" value="{{ retention_days }}" aria-describedby="retention-hint" required>
+    </div>
+    <button class="btn btn-primary" type="submit">Save privacy settings</button>
+  </form>
+
+  <form class="spacer-top" method="post" action="/diagnostics/delete">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button class="btn btn-danger" type="submit">Delete stored diagnostics</button>
+  </form>
+</section>
+{% endblock %}

@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block content %}
+<h1 id="main-content" tabindex="-1">Edit rule {{ rule.id }}</h1>
+
+{% if let Some(msg) = error %}
+<div class="notice notice-error" role="alert">{{ msg }}</div>
+{% endif %}
+
+<section class="panel">
+  <form method="post" action="/rules/{{ rule.id }}/edit" aria-labelledby="main-content">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+    <div class="field">
+      <label for="pattern">Domain or wildcard</label>
+      <span id="pattern-hint" class="hint">Example: video.example or *.video.example</span>
+      <input id="pattern" name="pattern" type="text" value="{{ rule.pattern }}" maxlength="255" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="pattern-hint" required>
+    </div>
+
+    <fieldset>
+      <legend>Action</legend>
+      <div class="choice-row">
+        <div class="choice">
+          <input id="action_block" name="action" type="radio" value="block"{% if !rule.is_allow %} checked{% endif %}>
+          <label for="action_block">Block</label>
+        </div>
+        <div class="choice">
+          <input id="action_allow" name="action" type="radio" value="allow"{% if rule.is_allow %} checked{% endif %}>
+          <label for="action_allow">Allow</label>
+        </div>
+      </div>
+    </fieldset>
+
+    <div class="field">
+      <label for="note">Note (optional)</label>
+      <input id="note" name="note" type="text" value="{{ rule.note }}" maxlength="160">
+    </div>
+
+    <div class="actions-row">
+      <button class="btn btn-primary" type="submit">Update rule</button>
+      <a class="btn btn-secondary" href="/rules">Cancel</a>
+    </div>
+  </form>
+</section>
+{% endblock %}

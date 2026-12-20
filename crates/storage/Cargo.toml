@@ -9,3 +9,8 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+netkaaval-core = { path = "../core" }
+netkaaval-policy = { path = "../policy" }
+rusqlite = { version = "0.44", features = ["backup", "bundled"] }

@@ -1,0 +1,764 @@
+//! Loopback DNS listener, upstream forwarder, and policy-gated handler.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
+
+use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
+use hickory_proto::rr::rdata::{A, AAAA};
+use hickory_proto::rr::{Name, RData, Record, RecordType};
+use hickory_proto::serialize::binary::{BinDecodable, BinEncodable, BinEncoder};
+use netkaaval_core::{Action, DomainName, ProfileId};
+use netkaaval_policy::PolicySnapshot;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::sync::{watch, Semaphore};
+use tokio::time::timeout;
+
+use crate::cache::{CacheKey, Clock, DnsCache, SystemClock};
+
+/// Default unprivileged port used when configuring local loopback tests.
+pub const DEFAULT_LOOPBACK_PORT: u16 = 5353;
+
+/// Conservative classic UDP DNS payload limit before truncation triggers TCP fallback.
+const MAX_UDP_RESPONSE_LEN: usize = 512;
+
+/// Maximum DNS message size allowed on wire (RFC 1035 TCP 2-byte length limit).
+const MAX_DNS_MESSAGE_LEN: usize = 65_535;
+
+/// Upper bound on UDP receive buffer for incoming EDNS queries.
+const MAX_UDP_RECV_LEN: usize = 4_096;
+
+/// Hard cap on configured retries to prevent runaway retry loops.
+const MAX_ALLOWED_RETRIES: u8 = 5;
+
+/// Response sent when a policy rule blocks a DNS lookup.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum BlockResponseMode {
+    /// Return NXDOMAIN (default).
+    #[default]
+    NxDomain,
+    /// Return REFUSED.
+    Refused,
+    /// Return `0.0.0.0` for A and `::` for AAAA, NXDOMAIN for other record types.
+    UnspecifiedIp,
+}
+
+/// Maps a client socket address to an optional household profile ID.
+pub trait ProfileResolver: Send + Sync + 'static {
+    fn profile_for_client(&self, client: SocketAddr) -> Option<ProfileId>;
+}
+
+/// Always returns the same profile (or `None` for household-only evaluation).
+#[derive(Clone, Debug, Default)]
+pub struct StaticProfileResolver(pub Option<ProfileId>);
+
+impl ProfileResolver for StaticProfileResolver {
+    fn profile_for_client(&self, _client: SocketAddr) -> Option<ProfileId> {
+        self.0.clone()
+    }
+}
+
+/// Maps specific client IP addresses to profile IDs (useful for testing and local setups).
+#[derive(Clone, Debug, Default)]
+pub struct ClientMapProfileResolver {
+    map: HashMap<IpAddr, ProfileId>,
+}
+
+impl ClientMapProfileResolver {
+    pub fn new(map: HashMap<IpAddr, ProfileId>) -> Self {
+        Self { map }
+    }
+}
+
+impl ProfileResolver for ClientMapProfileResolver {
+    fn profile_for_client(&self, client: SocketAddr) -> Option<ProfileId> {
+        self.map.get(&client.ip()).cloned()
+    }
+}
+
+/// Explicit upstream forwarding configuration (no OS fallback).
+#[derive(Clone, Debug)]
+pub struct UpstreamConfig {
+    pub servers: Vec<SocketAddr>,
+    pub timeout: Duration,
+    pub max_retries: u8,
+    pub retry_backoff: Duration,
+}
+
+impl UpstreamConfig {
+    pub fn new(servers: Vec<SocketAddr>) -> Self {
+        Self {
+            servers,
+            timeout: Duration::from_millis(1500),
+            max_retries: 1,
+            retry_backoff: Duration::from_millis(50),
+        }
+    }
+}
+
+/// Configuration for the loopback DNS forwarding server.
+#[derive(Clone, Debug)]
+pub struct DnsConfig {
+    pub bind_addr: SocketAddr,
+    pub upstream: UpstreamConfig,
+    pub block_mode: BlockResponseMode,
+    pub cache_max_entries: usize,
+    pub cache_max_ttl: Duration,
+    pub max_in_flight: usize,
+}
+
+impl DnsConfig {
+    /// Construct a safe loopback-only configuration bound to `127.0.0.1:<port>`.
+    pub fn loopback(port: u16, upstream_servers: Vec<SocketAddr>) -> Self {
+        Self {
+            bind_addr: SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+            upstream: UpstreamConfig::new(upstream_servers),
+            block_mode: BlockResponseMode::NxDomain,
+            cache_max_entries: 1024,
+            cache_max_ttl: Duration::from_secs(3600),
+            max_in_flight: 128,
+        }
+    }
+
+    /// Validate bind address, port, explicit upstreams, retry bounds, and loop prevention.
+    pub fn validate(&self) -> Result<(), DnsError> {
+        if !self.bind_addr.ip().is_loopback() {
+            return Err(DnsError::NonLoopbackBind(self.bind_addr));
+        }
+        if self.bind_addr.port() != 0 && self.bind_addr.port() < 1024 {
+            return Err(DnsError::PrivilegedPort(self.bind_addr.port()));
+        }
+        if self.upstream.servers.is_empty() {
+            return Err(DnsError::NoUpstreams);
+        }
+        if self.upstream.timeout.is_zero() {
+            return Err(DnsError::InvalidConfig("upstream timeout must be > 0"));
+        }
+        if self.upstream.max_retries > MAX_ALLOWED_RETRIES {
+            return Err(DnsError::InvalidConfig(
+                "upstream max_retries exceeds safety limit of 5",
+            ));
+        }
+        if self.max_in_flight == 0 {
+            return Err(DnsError::InvalidConfig("max_in_flight must be >= 1"));
+        }
+        if self.bind_addr.port() != 0 {
+            for &server in &self.upstream.servers {
+                if server == self.bind_addr {
+                    return Err(DnsError::UpstreamLoop(server));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Errors produced by DNS configuration validation or server startup.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DnsError {
+    NonLoopbackBind(SocketAddr),
+    PrivilegedPort(u16),
+    NoUpstreams,
+    UpstreamLoop(SocketAddr),
+    InvalidConfig(&'static str),
+    Io(String),
+}
+
+impl fmt::Display for DnsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NonLoopbackBind(addr) => {
+                write!(f, "loopback-only server refuses non-loopback bind {addr}")
+            }
+            Self::PrivilegedPort(port) => {
+                write!(
+                    f,
+                    "unprivileged loopback prototype requires port 0 or >= 1024, got {port}"
+                )
+            }
+            Self::NoUpstreams => f.write_str("at least one explicit upstream server is required"),
+            Self::UpstreamLoop(addr) => {
+                write!(
+                    f,
+                    "upstream server {addr} points back to the listener address"
+                )
+            }
+            Self::InvalidConfig(msg) => write!(f, "invalid DNS configuration: {msg}"),
+            Self::Io(msg) => write!(f, "DNS I/O error: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for DnsError {}
+
+impl From<std::io::Error> for DnsError {
+    fn from(value: std::io::Error) -> Self {
+        Self::Io(value.to_string())
+    }
+}
+
+/// Aggregate operational counters (no raw query domains or client histories).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct DnsMetricsSnapshot {
+    pub allowed_queries: u64,
+    pub blocked_queries: u64,
+    pub cache_hits: u64,
+    pub upstream_requests: u64,
+    pub upstream_failures: u64,
+    pub malformed_queries: u64,
+    pub loop_rejections: u64,
+    pub tcp_fallbacks: u64,
+}
+
+#[derive(Default)]
+struct DnsMetrics {
+    allowed_queries: AtomicU64,
+    blocked_queries: AtomicU64,
+    cache_hits: AtomicU64,
+    upstream_requests: AtomicU64,
+    upstream_failures: AtomicU64,
+    malformed_queries: AtomicU64,
+    loop_rejections: AtomicU64,
+    tcp_fallbacks: AtomicU64,
+}
+
+impl DnsMetrics {
+    fn snapshot(&self) -> DnsMetricsSnapshot {
+        DnsMetricsSnapshot {
+            allowed_queries: self.allowed_queries.load(Ordering::Relaxed),
+            blocked_queries: self.blocked_queries.load(Ordering::Relaxed),
+            cache_hits: self.cache_hits.load(Ordering::Relaxed),
+            upstream_requests: self.upstream_requests.load(Ordering::Relaxed),
+            upstream_failures: self.upstream_failures.load(Ordering::Relaxed),
+            malformed_queries: self.malformed_queries.load(Ordering::Relaxed),
+            loop_rejections: self.loop_rejections.load(Ordering::Relaxed),
+            tcp_fallbacks: self.tcp_fallbacks.load(Ordering::Relaxed),
+        }
+    }
+}
+
+struct SharedState {
+    listen_addr: SocketAddr,
+    upstream: UpstreamConfig,
+    block_mode: BlockResponseMode,
+    policy: RwLock<Arc<PolicySnapshot>>,
+    profile_resolver: Arc<dyn ProfileResolver>,
+    cache: Mutex<DnsCache>,
+    clock: Arc<dyn Clock>,
+    metrics: DnsMetrics,
+    in_flight: Semaphore,
+    next_upstream_id: AtomicU64,
+}
+
+/// Control handle for a running [`DnsServer`].
+#[derive(Clone)]
+pub struct DnsHandle {
+    local_addr: SocketAddr,
+    state: Arc<SharedState>,
+    shutdown_tx: watch::Sender<bool>,
+}
+
+impl DnsHandle {
+    /// Actual bound loopback address and port.
+    pub fn local_addr(&self) -> SocketAddr {
+        self.local_addr
+    }
+
+    /// Atomically swap in a validated policy snapshot without dropping traffic.
+    pub fn update_policy(&self, snapshot: PolicySnapshot) {
+        if let Ok(mut guard) = self.state.policy.write() {
+            *guard = Arc::new(snapshot);
+        }
+    }
+
+    /// Return current aggregate counters.
+    pub fn metrics(&self) -> DnsMetricsSnapshot {
+        self.state.metrics.snapshot()
+    }
+
+    /// Signal the UDP and TCP listeners to stop gracefully.
+    pub fn shutdown(&self) {
+        let _ = self.shutdown_tx.send(true);
+    }
+}
+
+/// Loopback UDP+TCP DNS server that applies policy strictly before caching or forwarding.
+pub struct DnsServer {
+    handle: DnsHandle,
+    udp_socket: Arc<UdpSocket>,
+    tcp_listener: TcpListener,
+    shutdown_rx: watch::Receiver<bool>,
+}
+
+impl DnsServer {
+    /// Bind UDP and TCP sockets on the configured loopback address using [`SystemClock`].
+    pub async fn bind(config: DnsConfig, policy: PolicySnapshot) -> Result<Self, DnsError> {
+        Self::bind_with(
+            config,
+            policy,
+            Arc::new(StaticProfileResolver::default()),
+            Arc::new(SystemClock),
+        )
+        .await
+    }
+
+    /// Bind UDP and TCP sockets with a custom profile resolver and injectable clock.
+    pub async fn bind_with(
+        config: DnsConfig,
+        policy: PolicySnapshot,
+        profile_resolver: Arc<dyn ProfileResolver>,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, DnsError> {
+        config.validate()?;
+
+        let udp_socket = UdpSocket::bind(config.bind_addr).await?;
+        let local_addr = udp_socket.local_addr()?;
+        // Double-check against ephemeral port 0 matching an upstream.
+        for &server in &config.upstream.servers {
+            if server == local_addr {
+                return Err(DnsError::UpstreamLoop(server));
+            }
+        }
+        let tcp_listener = TcpListener::bind(local_addr).await?;
+
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let state = Arc::new(SharedState {
+            listen_addr: local_addr,
+            upstream: config.upstream,
+            block_mode: config.block_mode,
+            policy: RwLock::new(Arc::new(policy)),
+            profile_resolver,
+            cache: Mutex::new(DnsCache::new(
+                config.cache_max_entries,
+                config.cache_max_ttl,
+            )),
+            clock,
+            metrics: DnsMetrics::default(),
+            in_flight: Semaphore::new(config.max_in_flight),
+            next_upstream_id: AtomicU64::new(1),
+        });
+
+        Ok(Self {
+            handle: DnsHandle {
+                local_addr,
+                state,
+                shutdown_tx,
+            },
+            udp_socket: Arc::new(udp_socket),
+            tcp_listener,
+            shutdown_rx,
+        })
+    }
+
+    /// Obtain a handle for reloading policy, inspecting metrics, or shutting down.
+    pub fn handle(&self) -> DnsHandle {
+        self.handle.clone()
+    }
+
+    /// Run both UDP and TCP accept loops until [`DnsHandle::shutdown`] is called.
+    pub async fn serve(self) -> Result<(), DnsError> {
+        let udp_state = self.handle.state.clone();
+        let udp_socket = self.udp_socket;
+        let mut udp_shutdown = self.shutdown_rx.clone();
+
+        let udp_task = tokio::spawn(async move {
+            let mut buf = vec![0u8; MAX_UDP_RECV_LEN];
+            loop {
+                tokio::select! {
+                    _ = udp_shutdown.changed() => {
+                        if *udp_shutdown.borrow() {
+                            break;
+                        }
+                    }
+                    recv = udp_socket.recv_from(&mut buf) => {
+                        let Ok((len, peer)) = recv else {
+                            continue;
+                        };
+                        let packet = buf[..len].to_vec();
+                        let state = udp_state.clone();
+                        let sock = udp_socket.clone();
+                        tokio::spawn(async move {
+                            if let Some(reply) = process_packet(&state, peer, &packet, false).await {
+                                let _ = sock.send_to(&reply, peer).await;
+                            }
+                        });
+                    }
+                }
+            }
+        });
+
+        let tcp_state = self.handle.state;
+        let tcp_listener = self.tcp_listener;
+        let mut tcp_shutdown = self.shutdown_rx;
+
+        let tcp_task = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = tcp_shutdown.changed() => {
+                        if *tcp_shutdown.borrow() {
+                            break;
+                        }
+                    }
+                    accepted = tcp_listener.accept() => {
+                        let Ok((stream, peer)) = accepted else {
+                            continue;
+                        };
+                        let state = tcp_state.clone();
+                        tokio::spawn(async move {
+                            let _ = handle_tcp_client(state, stream, peer).await;
+                        });
+                    }
+                }
+            }
+        });
+
+        let _ = tokio::join!(udp_task, tcp_task);
+        Ok(())
+    }
+}
+
+async fn handle_tcp_client(
+    state: Arc<SharedState>,
+    mut stream: TcpStream,
+    peer: SocketAddr,
+) -> std::io::Result<()> {
+    let io_timeout = Duration::from_secs(5);
+    let mut len_buf = [0u8; 2];
+    timeout(io_timeout, stream.read_exact(&mut len_buf))
+        .await
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "tcp read timeout"))??;
+    let msg_len = u16::from_be_bytes(len_buf) as usize;
+    if msg_len == 0 || msg_len > MAX_DNS_MESSAGE_LEN {
+        return Ok(());
+    }
+    let mut query = vec![0u8; msg_len];
+    timeout(io_timeout, stream.read_exact(&mut query))
+        .await
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "tcp read timeout"))??;
+
+    if let Some(reply) = process_packet(&state, peer, &query, true).await {
+        if reply.len() <= MAX_DNS_MESSAGE_LEN {
+            let reply_len = (reply.len() as u16).to_be_bytes();
+            let _ = timeout(io_timeout, async {
+                stream.write_all(&reply_len).await?;
+                stream.write_all(&reply).await?;
+                stream.flush().await
+            })
+            .await;
+        }
+    }
+    Ok(())
+}
+
+async fn process_packet(
+    state: &SharedState,
+    peer: SocketAddr,
+    packet: &[u8],
+    is_tcp: bool,
+) -> Option<Vec<u8>> {
+    // Ignore packets shorter than the 12-byte DNS header.
+    if packet.len() < 12 {
+        state
+            .metrics
+            .malformed_queries
+            .fetch_add(1, Ordering::Relaxed);
+        return None;
+    }
+
+    let request = match Message::from_bytes(packet) {
+        Ok(msg) => msg,
+        Err(_) => {
+            state
+                .metrics
+                .malformed_queries
+                .fetch_add(1, Ordering::Relaxed);
+            // If QR is already 1 (response), drop silently to avoid reflection loops.
+            if (packet[2] & 0x80) != 0 {
+                return None;
+            }
+            let id = u16::from_be_bytes([packet[0], packet[1]]);
+            return encode_message(&build_error_response(id, None, ResponseCode::FormErr));
+        }
+    };
+
+    // Never answer response packets or non-query opcodes.
+    if request.metadata.message_type != MessageType::Query {
+        state
+            .metrics
+            .malformed_queries
+            .fetch_add(1, Ordering::Relaxed);
+        return None;
+    }
+    if request.metadata.op_code != OpCode::Query || request.queries.len() != 1 {
+        state
+            .metrics
+            .malformed_queries
+            .fetch_add(1, Ordering::Relaxed);
+        return encode_message(&build_error_response(
+            request.metadata.id,
+            request.queries.first(),
+            ResponseCode::FormErr,
+        ));
+    }
+
+    let query = request.queries[0].clone();
+    let domain = match DomainName::parse(&query.name.to_utf8()) {
+        Ok(d) => d,
+        Err(_) => {
+            state
+                .metrics
+                .malformed_queries
+                .fetch_add(1, Ordering::Relaxed);
+            return encode_message(&build_error_response(
+                request.metadata.id,
+                Some(&query),
+                ResponseCode::FormErr,
+            ));
+        }
+    };
+
+    // Step 1: Resolve client -> profile and evaluate policy BEFORE cache or upstream.
+    let profile_id = state.profile_resolver.profile_for_client(peer);
+    let snapshot = state
+        .policy
+        .read()
+        .map(|guard| Arc::clone(&guard))
+        .unwrap_or_else(|_| Arc::new(PolicySnapshot::allow_all()));
+
+    let decision = snapshot.evaluate(profile_id.as_ref(), &domain);
+    if decision.action == Action::Block {
+        state
+            .metrics
+            .blocked_queries
+            .fetch_add(1, Ordering::Relaxed);
+        let resp = build_blocked_response(&request, &query, state.block_mode);
+        return encode_message(&resp);
+    }
+    state
+        .metrics
+        .allowed_queries
+        .fetch_add(1, Ordering::Relaxed);
+
+    // Step 2: Check cache only after policy allows the request.
+    let cache_key = CacheKey {
+        name: domain,
+        record_type: query.query_type,
+        dns_class: query.query_class,
+    };
+    let now = state.clock.now();
+    if let Ok(mut cache) = state.cache.lock() {
+        if let Some(answers) = cache.get(&cache_key, now) {
+            state.metrics.cache_hits.fetch_add(1, Ordering::Relaxed);
+            let mut resp = Message::response(request.metadata.id, OpCode::Query);
+            resp.metadata.recursion_desired = request.metadata.recursion_desired;
+            resp.metadata.recursion_available = true;
+            resp.metadata.response_code = ResponseCode::NoError;
+            resp.add_query(query.clone());
+            for ans in answers {
+                resp.add_answer(ans);
+            }
+            return finalize_response(resp, is_tcp);
+        }
+    }
+
+    // Step 3: Forward upstream with loop protection, bounded concurrency, and retries.
+    let upstream_resp = match forward_to_upstreams(state, &request).await {
+        Some(mut msg) => {
+            msg.metadata.id = request.metadata.id;
+            if msg.metadata.response_code == ResponseCode::NoError && !msg.answers.is_empty() {
+                if let Ok(mut cache) = state.cache.lock() {
+                    cache.insert(cache_key, msg.answers.clone(), state.clock.now());
+                }
+            }
+            msg
+        }
+        None => {
+            state
+                .metrics
+                .upstream_failures
+                .fetch_add(1, Ordering::Relaxed);
+            build_error_response(request.metadata.id, Some(&query), ResponseCode::ServFail)
+        }
+    };
+
+    finalize_response(upstream_resp, is_tcp)
+}
+
+async fn forward_to_upstreams(state: &SharedState, request: &Message) -> Option<Message> {
+    let _permit = state.in_flight.try_acquire().ok()?;
+
+    let mut outgoing = request.clone();
+    let tx_id = (state.next_upstream_id.fetch_add(1, Ordering::Relaxed) as u16).wrapping_add(1);
+    outgoing.metadata.id = tx_id;
+    let wire = encode_message(&outgoing)?;
+
+    let attempts = usize::from(state.upstream.max_retries) + 1;
+    let servers = &state.upstream.servers;
+
+    for attempt in 0..attempts {
+        if attempt > 0 && !state.upstream.retry_backoff.is_zero() {
+            tokio::time::sleep(state.upstream.retry_backoff).await;
+        }
+        for &server in servers {
+            if server == state.listen_addr {
+                state
+                    .metrics
+                    .loop_rejections
+                    .fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
+            state
+                .metrics
+                .upstream_requests
+                .fetch_add(1, Ordering::Relaxed);
+            match exchange_udp(server, tx_id, &wire, state.upstream.timeout).await {
+                Ok(resp) if resp.metadata.truncation => {
+                    state.metrics.tcp_fallbacks.fetch_add(1, Ordering::Relaxed);
+                    if let Ok(tcp_resp) =
+                        exchange_tcp(server, tx_id, &wire, state.upstream.timeout).await
+                    {
+                        return Some(tcp_resp);
+                    }
+                }
+                Ok(resp) => return Some(resp),
+                Err(_) => continue,
+            }
+        }
+    }
+    None
+}
+
+async fn exchange_udp(
+    server: SocketAddr,
+    expected_id: u16,
+    wire: &[u8],
+    dur: Duration,
+) -> Result<Message, ()> {
+    let bind_ip: IpAddr = if server.is_ipv6() {
+        IpAddr::V6(Ipv6Addr::UNSPECIFIED)
+    } else {
+        IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+    };
+    let sock = UdpSocket::bind(SocketAddr::new(bind_ip, 0))
+        .await
+        .map_err(|_| ())?;
+    sock.send_to(wire, server).await.map_err(|_| ())?;
+
+    let mut buf = vec![0u8; MAX_UDP_RECV_LEN];
+    let (len, from) = timeout(dur, sock.recv_from(&mut buf))
+        .await
+        .map_err(|_| ())?
+        .map_err(|_| ())?;
+    if from != server {
+        return Err(());
+    }
+    let msg = Message::from_bytes(&buf[..len]).map_err(|_| ())?;
+    if msg.metadata.id != expected_id || msg.metadata.message_type != MessageType::Response {
+        return Err(());
+    }
+    Ok(msg)
+}
+
+async fn exchange_tcp(
+    server: SocketAddr,
+    expected_id: u16,
+    wire: &[u8],
+    dur: Duration,
+) -> Result<Message, ()> {
+    if wire.len() > MAX_DNS_MESSAGE_LEN {
+        return Err(());
+    }
+    timeout(dur, async {
+        let mut stream = TcpStream::connect(server).await.map_err(|_| ())?;
+        let len_bytes = (wire.len() as u16).to_be_bytes();
+        stream.write_all(&len_bytes).await.map_err(|_| ())?;
+        stream.write_all(wire).await.map_err(|_| ())?;
+        stream.flush().await.map_err(|_| ())?;
+
+        let mut resp_len_buf = [0u8; 2];
+        stream.read_exact(&mut resp_len_buf).await.map_err(|_| ())?;
+        let resp_len = u16::from_be_bytes(resp_len_buf) as usize;
+        if resp_len == 0 || resp_len > MAX_DNS_MESSAGE_LEN {
+            return Err(());
+        }
+        let mut resp_buf = vec![0u8; resp_len];
+        stream.read_exact(&mut resp_buf).await.map_err(|_| ())?;
+        let msg = Message::from_bytes(&resp_buf).map_err(|_| ())?;
+        if msg.metadata.id != expected_id || msg.metadata.message_type != MessageType::Response {
+            return Err(());
+        }
+        Ok(msg)
+    })
+    .await
+    .map_err(|_| ())?
+}
+
+fn build_blocked_response(request: &Message, query: &Query, mode: BlockResponseMode) -> Message {
+    let mut resp = Message::response(request.metadata.id, OpCode::Query);
+    resp.metadata.recursion_desired = request.metadata.recursion_desired;
+    resp.metadata.recursion_available = true;
+    resp.add_query(query.clone());
+
+    match mode {
+        BlockResponseMode::NxDomain => {
+            resp.metadata.response_code = ResponseCode::NXDomain;
+        }
+        BlockResponseMode::Refused => {
+            resp.metadata.response_code = ResponseCode::Refused;
+        }
+        BlockResponseMode::UnspecifiedIp => {
+            let name: Name = query.name.clone();
+            match query.query_type {
+                RecordType::A => {
+                    resp.metadata.response_code = ResponseCode::NoError;
+                    resp.add_answer(Record::from_rdata(
+                        name,
+                        60,
+                        RData::A(A(Ipv4Addr::UNSPECIFIED)),
+                    ));
+                }
+                RecordType::AAAA => {
+                    resp.metadata.response_code = ResponseCode::NoError;
+                    resp.add_answer(Record::from_rdata(
+                        name,
+                        60,
+                        RData::AAAA(AAAA(Ipv6Addr::UNSPECIFIED)),
+                    ));
+                }
+                _ => {
+                    resp.metadata.response_code = ResponseCode::NXDomain;
+                }
+            }
+        }
+    }
+    resp
+}
+
+fn build_error_response(id: u16, query: Option<&Query>, code: ResponseCode) -> Message {
+    let mut resp = Message::error_msg(id, OpCode::Query, code);
+    resp.metadata.recursion_available = true;
+    if let Some(q) = query {
+        resp.metadata.recursion_desired = true;
+        resp.add_query(q.clone());
+    }
+    resp
+}
+
+fn finalize_response(resp: Message, is_tcp: bool) -> Option<Vec<u8>> {
+    let encoded = encode_message(&resp)?;
+    if !is_tcp && encoded.len() > MAX_UDP_RESPONSE_LEN {
+        return encode_message(&resp.truncate());
+    }
+    Some(encoded)
+}
+
+fn encode_message(msg: &Message) -> Option<Vec<u8>> {
+    let mut buf = Vec::with_capacity(128);
+    let mut encoder = BinEncoder::new(&mut buf);
+    msg.emit(&mut encoder).ok()?;
+    Some(buf)
+}

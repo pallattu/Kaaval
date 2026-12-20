@@ -8,23 +8,23 @@ Use the IDs in pull requests. Check an item only after its acceptance test passe
 - [x] **NK-002** Add the Apache 2.0 license, contribution guide, agent instructions, product requirements, architecture, security plan and test plan.
 - [x] **NK-003** Define CI jobs for formatting, Clippy, tests and CLI smoke checks on Linux and macOS.
 - [x] **NK-004** Verify formatting, Clippy, all five tests and CLI startup on [Ubuntu and macOS in GitHub Actions](https://github.com/pallattu/netkaaval/actions/runs/50572169464).
-- [ ] **NK-005** Review the proposed Tokio, Hickory DNS, Axum, Askama and SQLite bindings. Record license compatibility, target support, build footprint and feature choices as each dependency is introduced.
+- [x] **NK-005** Review the proposed Tokio, Hickory DNS, Axum, Askama and SQLite bindings. Record license compatibility, target support, build footprint and feature choices as each dependency is introduced ([ADR 0002](specs/adr/0002-runtime-dependencies.md)).
 
 ## v0.1 — Local DNS filtering
 
-- [ ] **NK-101** Build a loopback-only DNS forwarding prototype with a configurable high port. Use a local fake upstream to test UDP, TCP fallback, A and AAAA, timeouts and invalid packets. No administrator privileges needed.
-- [ ] **NK-102** Add explicit upstream selection, loop detection, bounded retries and predictable failure responses. A failed upstream must never silently disable filtering.
-- [ ] **NK-103** Validate and normalize domain names. Cover case, trailing dots, international names, malformed input and label boundaries. A suffix match must exclude unrelated lookalikes.
-- [ ] **NK-104** Implement exact allow and block rules, wildcard subdomains and allowlist-only profiles. Test conflicting and unmatched rules against the documented precedence.
-- [ ] **NK-105** Apply rules before forwarding or returning cached results. Respect TTLs, isolate decisions between profiles and verify that a blocked name never reaches the upstream.
-- [ ] **NK-106** Persist policy revisions and settings in SQLite. Validate migrations, atomic edits, backup, restore and recovery from a failed write.
-- [ ] **NK-107** Add CLI commands for configuration checks, start, stop, status and reload. Reject invalid settings while continuing to serve the previous revision.
-- [ ] **NK-108** Build the local Axum and Askama dashboard with embedded HTML and CSS. Add accessible forms for listing, creating, editing and deleting rules. Verify keyboard and phone layouts.
-- [ ] **NK-109** Protect setup, sign-in, sessions and changes. Test unauthorized requests, CSRF rejection, session expiry, recovery and explicit opt-in for secured LAN administration.
-- [ ] **NK-110** Show aggregate allowed and blocked counts and resolver health. Default to no raw browsing history. Test retention, deletion and opt-in diagnostics.
-- [ ] **NK-111** Guide a user through one-device setup, then optional router DHCP configuration for IPv4 and IPv6. Cover Deco router and access point modes, fixed addresses and restoration of the prior DNS settings.
-- [ ] **NK-112** Package a native executable for macOS and Linux, including Apple Silicon and x86-64 targets where supported. Document launchd, systemd, port 53 conflicts, restricted binding, startup and clean removal.
-- [ ] **NK-113** Run the [single-client acceptance test](tests/README.md). Verify blocked, allowed and restored behavior, cached responses, restart persistence and an unrelated site as a control.
+- [x] **NK-101** Build a loopback-only DNS forwarding prototype with a configurable high port. Use a local fake upstream to test UDP, TCP fallback, A and AAAA, timeouts and invalid packets. No administrator privileges needed.
+- [x] **NK-102** Add explicit upstream selection, loop detection, bounded retries and predictable failure responses. A failed upstream must never silently disable filtering.
+- [x] **NK-103** Validate and normalize domain names. Cover case, trailing dots, international names, malformed input and label boundaries. A suffix match must exclude unrelated lookalikes.
+- [x] **NK-104** Implement exact allow and block rules, wildcard subdomains and allowlist-only profiles. Test conflicting and unmatched rules against the documented precedence.
+- [x] **NK-105** Apply rules before forwarding or returning cached results. Respect TTLs, isolate decisions between profiles and verify that a blocked name never reaches the upstream.
+- [x] **NK-106** Persist policy revisions and settings in SQLite. Validate migrations, atomic edits, backup, restore and recovery from a failed write.
+- [x] **NK-107** Add CLI commands for configuration checks, start, stop, status and reload. Reject invalid settings while continuing to serve the previous revision.
+- [ ] **NK-108** Build the local Axum and Askama dashboard with embedded HTML and CSS. Add accessible forms for listing, creating, editing and deleting rules. Verify keyboard and phone layouts. *(Implemented and HTTP-tested; manual keyboard/phone browser verification pending.)*
+- [x] **NK-109** Protect setup, sign-in, sessions and changes. Test unauthorized requests, CSRF rejection, session expiry, recovery and explicit opt-in for secured LAN administration.
+- [x] **NK-110** Show aggregate allowed and blocked counts and resolver health. Default to no raw browsing history. Test retention, deletion and opt-in diagnostics.
+- [x] **NK-111** Guide a user through one-device setup, then optional router DHCP configuration for IPv4 and IPv6. Cover Deco router and access point modes, fixed addresses and restoration of the prior DNS settings ([setup-guide.md](docs/setup-guide.md)).
+- [ ] **NK-112** Package a native executable for macOS and Linux, including Apple Silicon and x86-64 targets where supported. Document launchd, systemd, port 53 conflicts, restricted binding, startup and clean removal. *(Docs, service templates, and release workflow added; multi-target CI build pending.)*
+- [x] **NK-113** Run the [single-client acceptance test](tests/README.md). Verify blocked, allowed and restored behavior, cached responses, restart persistence and an unrelated site as a control. *(Automated loopback suite passing in `crates/cli/tests/acceptance.rs`.)*
 
 ## v0.2 — Family profiles and schedules
 
@@ -36,7 +36,7 @@ Use the IDs in pull requests. Check an item only after its acceptance test passe
 - [ ] **NK-206** Support local time zones, daily, weekday and weekend access windows, including overnight ranges. Test daylight-saving transitions, restarts and clock changes.
 - [ ] **NK-207** Add pause, resume and time-limited exceptions with an expiry display. In DNS mode, explain the effect on future lookups and existing streams before applying.
 - [ ] **NK-208** Build a phone-friendly profile editor and quick controls. Test keyboard navigation, non-color status indicators, error recovery and long device names.
-- [ ] **NK-209** Define network activity versus screen time, idle thresholds and overlapping devices. Never infer actual screen time from DNS requests. Reserve enforced usage quotas for the gateway.
+- [x] **NK-209** Define network activity versus screen time, idle thresholds and overlapping devices. Never infer actual screen time from DNS requests. Reserve enforced usage quotas for the gateway ([activity-vs-screen-time.md](docs/activity-vs-screen-time.md)).
 
 ## v0.3 — Redundant DNS and administration
 

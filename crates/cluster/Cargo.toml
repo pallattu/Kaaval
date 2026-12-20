@@ -9,3 +9,9 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+netkaaval-policy = { path = "../policy" }
+
+[dev-dependencies]
+netkaaval-core = { path = "../core" }

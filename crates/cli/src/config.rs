@@ -1,0 +1,239 @@
+//! Strict, human-readable configuration loader for NetKaaval CLI commands.
+
+use std::collections::BTreeSet;
+use std::fmt;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use netkaaval_dns::{BlockResponseMode, DnsConfig, UpstreamConfig, DEFAULT_LOOPBACK_PORT};
+
+/// Validated runtime configuration loaded from a key=value config file.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AppConfig {
+    pub listen: SocketAddr,
+    pub web_listen: Option<SocketAddr>,
+    pub upstreams: Vec<SocketAddr>,
+    pub upstream_timeout_ms: u64,
+    pub upstream_retries: u8,
+    pub block_mode: BlockResponseMode,
+    pub db_path: PathBuf,
+    pub state_dir: PathBuf,
+    pub cache_max_entries: usize,
+    pub cache_max_ttl_secs: u64,
+}
+
+impl AppConfig {
+    /// Load and validate configuration from `path`.
+    /// Relative paths (`db_path`, `state_dir`) resolve against the config file's parent directory.
+    pub fn load(path: &Path) -> Result<Self, ConfigError> {
+        let raw = std::fs::read_to_string(path).map_err(|err| {
+            ConfigError::new(format!("failed to read config '{}': {err}", path.display()))
+        })?;
+        let base_dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        Self::parse(&raw, base_dir)
+    }
+
+    /// Parse and validate configuration text relative to `base_dir`.
+    pub fn parse(raw: &str, base_dir: &Path) -> Result<Self, ConfigError> {
+        let mut listen = SocketAddr::from((Ipv4Addr::LOCALHOST, DEFAULT_LOOPBACK_PORT));
+        let mut web_listen: Option<SocketAddr> = None;
+        let mut upstreams: Vec<SocketAddr> = Vec::new();
+        let mut upstream_timeout_ms: u64 = 1500;
+        let mut upstream_retries: u8 = 1;
+        let mut block_mode = BlockResponseMode::NxDomain;
+        let mut db_path: Option<PathBuf> = None;
+        let mut state_dir: Option<PathBuf> = None;
+        let mut cache_max_entries: usize = 1024;
+        let mut cache_max_ttl_secs: u64 = 3600;
+        let mut seen = BTreeSet::new();
+
+        for (idx, line) in raw.lines().enumerate() {
+            let line_no = idx + 1;
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let Some((key, value)) = trimmed.split_once('=') else {
+                return Err(ConfigError::new(format!(
+                    "line {line_no}: expected 'key = value'"
+                )));
+            };
+            let key = key.trim();
+            let value = value.trim();
+            if !seen.insert(key.to_owned()) {
+                return Err(ConfigError::new(format!(
+                    "line {line_no}: duplicate setting '{key}'"
+                )));
+            }
+            match key {
+                "listen" => {
+                    listen = value.parse::<SocketAddr>().map_err(|_| {
+                        ConfigError::new(format!(
+                            "line {line_no}: invalid socket address '{value}'"
+                        ))
+                    })?;
+                }
+                "web_listen" => {
+                    let addr = value.parse::<SocketAddr>().map_err(|_| {
+                        ConfigError::new(format!(
+                            "line {line_no}: invalid web_listen address '{value}'"
+                        ))
+                    })?;
+                    if !addr.ip().is_loopback() {
+                        return Err(ConfigError::new(format!(
+                            "line {line_no}: web_listen must be loopback (LAN admin requires TLS opt-in)"
+                        )));
+                    }
+                    web_listen = Some(addr);
+                }
+                "upstream" => {
+                    let mut parsed = Vec::new();
+                    for part in value.split(',') {
+                        let addr_str = part.trim();
+                        if addr_str.is_empty() {
+                            continue;
+                        }
+                        let addr = addr_str.parse::<SocketAddr>().map_err(|_| {
+                            ConfigError::new(format!(
+                                "line {line_no}: invalid upstream address '{addr_str}'"
+                            ))
+                        })?;
+                        parsed.push(addr);
+                    }
+                    upstreams = parsed;
+                }
+                "upstream_timeout_ms" => {
+                    upstream_timeout_ms = value.parse::<u64>().map_err(|_| {
+                        ConfigError::new(format!("line {line_no}: invalid timeout '{value}'"))
+                    })?;
+                    if upstream_timeout_ms == 0 || upstream_timeout_ms > 30_000 {
+                        return Err(ConfigError::new(format!(
+                            "line {line_no}: upstream_timeout_ms must be between 1 and 30000"
+                        )));
+                    }
+                }
+                "upstream_retries" => {
+                    upstream_retries = value.parse::<u8>().map_err(|_| {
+                        ConfigError::new(format!("line {line_no}: invalid retry count '{value}'"))
+                    })?;
+                }
+                "block_mode" => {
+                    block_mode = match value.to_ascii_lowercase().as_str() {
+                        "nxdomain" => BlockResponseMode::NxDomain,
+                        "refused" => BlockResponseMode::Refused,
+                        "unspecified_ip" => BlockResponseMode::UnspecifiedIp,
+                        _ => {
+                            return Err(ConfigError::new(format!(
+                                "line {line_no}: block_mode must be nxdomain, refused, or unspecified_ip"
+                            )));
+                        }
+                    };
+                }
+                "db_path" => {
+                    if value.is_empty() {
+                        return Err(ConfigError::new(format!(
+                            "line {line_no}: db_path must not be empty"
+                        )));
+                    }
+                    db_path = Some(resolve_path(base_dir, Path::new(value)));
+                }
+                "state_dir" => {
+                    if value.is_empty() {
+                        return Err(ConfigError::new(format!(
+                            "line {line_no}: state_dir must not be empty"
+                        )));
+                    }
+                    state_dir = Some(resolve_path(base_dir, Path::new(value)));
+                }
+                "cache_max_entries" => {
+                    cache_max_entries = value.parse::<usize>().map_err(|_| {
+                        ConfigError::new(format!(
+                            "line {line_no}: invalid cache_max_entries '{value}'"
+                        ))
+                    })?;
+                }
+                "cache_max_ttl_secs" => {
+                    cache_max_ttl_secs = value.parse::<u64>().map_err(|_| {
+                        ConfigError::new(format!(
+                            "line {line_no}: invalid cache_max_ttl_secs '{value}'"
+                        ))
+                    })?;
+                }
+                unknown => {
+                    return Err(ConfigError::new(format!(
+                        "line {line_no}: unknown setting '{unknown}'"
+                    )));
+                }
+            }
+        }
+
+        let cfg = Self {
+            listen,
+            web_listen,
+            upstreams,
+            upstream_timeout_ms,
+            upstream_retries,
+            block_mode,
+            db_path: db_path.unwrap_or_else(|| base_dir.join("netkaaval.db")),
+            state_dir: state_dir.unwrap_or_else(|| base_dir.join("state")),
+            cache_max_entries,
+            cache_max_ttl_secs,
+        };
+        cfg.to_dns_config()
+            .validate()
+            .map_err(|err| ConfigError::new(err.to_string()))?;
+        Ok(cfg)
+    }
+
+    /// Convert to [`DnsConfig`].
+    pub fn to_dns_config(&self) -> DnsConfig {
+        DnsConfig {
+            bind_addr: self.listen,
+            upstream: UpstreamConfig {
+                servers: self.upstreams.clone(),
+                timeout: Duration::from_millis(self.upstream_timeout_ms),
+                max_retries: self.upstream_retries,
+                retry_backoff: Duration::from_millis(50),
+            },
+            block_mode: self.block_mode,
+            cache_max_entries: self.cache_max_entries,
+            cache_max_ttl: Duration::from_secs(self.cache_max_ttl_secs),
+            max_in_flight: 128,
+        }
+    }
+
+    /// Local Unix socket path used by `status`, `reload`, and `stop`.
+    pub fn control_socket_path(&self) -> PathBuf {
+        self.state_dir.join("control.sock")
+    }
+}
+
+fn resolve_path(base_dir: &Path, candidate: &Path) -> PathBuf {
+    if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        base_dir.join(candidate)
+    }
+}
+
+/// Configuration loading or validation error.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConfigError(String);
+
+impl ConfigError {
+    pub fn new(msg: impl Into<String>) -> Self {
+        Self(msg.into())
+    }
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ConfigError {}

@@ -1,0 +1,36 @@
+[Unit]
+Description=NetKaaval local DNS filtering service
+Documentation=https://github.com/Pallattu/netkaaval
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStartPre=/usr/local/bin/netkaaval check --config /etc/netkaaval/netkaaval.conf
+ExecStart=/usr/local/bin/netkaaval start --config /etc/netkaaval/netkaaval.conf
+ExecReload=/usr/local/bin/netkaaval reload --config /etc/netkaaval/netkaaval.conf
+ExecStop=/usr/local/bin/netkaaval stop --config /etc/netkaaval/netkaaval.conf
+Restart=on-failure
+RestartSec=3
+
+# Least-privilege hardening
+DynamicUser=yes
+StateDirectory=netkaaval
+StateDirectoryMode=0700
+ConfigurationDirectory=netkaaval
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+# Uncomment only if binding directly to port 53:
+# AmbientCapabilities=CAP_NET_BIND_SERVICE
+# CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,177 @@
+//! Authentication, Argon2id password hashing, expiring sessions, and CSRF protection.
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use argon2::Argon2;
+use rand_core::{OsRng, RngCore};
+
+/// Minimum length required for administrator passwords.
+pub const MIN_PASSWORD_LEN: usize = 12;
+
+/// Cookie name used for authenticated dashboard sessions.
+pub const SESSION_COOKIE_NAME: &str = "nk_session";
+
+/// SQLite settings key storing the Argon2id password hash.
+pub const ADMIN_HASH_SETTING: &str = "admin_password_hash";
+
+/// Session metadata returned after validating a cookie.
+#[derive(Clone, Debug)]
+pub struct Session {
+    pub id: String,
+    pub csrf_token: String,
+    pub expires_at: Instant,
+}
+
+/// In-memory expiring session store backed by an injectable [`Clock`].
+pub struct SessionStore {
+    ttl: Duration,
+    sessions: HashMap<String, Session>,
+}
+
+impl SessionStore {
+    pub fn new(ttl: Duration) -> Self {
+        Self {
+            ttl,
+            sessions: HashMap::new(),
+        }
+    }
+
+    /// Create a new authenticated session with random 256-bit session and CSRF tokens.
+    pub fn create(&mut self, now: Instant) -> Session {
+        self.prune_expired(now);
+        let id = random_hex_token();
+        let csrf_token = random_hex_token();
+        let session = Session {
+            id: id.clone(),
+            csrf_token,
+            expires_at: now + self.ttl,
+        };
+        self.sessions.insert(id, session.clone());
+        session
+    }
+
+    /// Return the session if present and unexpired; remove it otherwise.
+    pub fn get(&mut self, id: &str, now: Instant) -> Option<Session> {
+        let expired = now >= self.sessions.get(id)?.expires_at;
+        if expired {
+            self.sessions.remove(id);
+            return None;
+        }
+        self.sessions.get(id).cloned()
+    }
+
+    /// Explicitly destroy a session (sign-out).
+    pub fn remove(&mut self, id: &str) {
+        self.sessions.remove(id);
+    }
+
+    /// Clear all active sessions (used after offline password recovery).
+    pub fn clear(&mut self) {
+        self.sessions.clear();
+    }
+
+    pub fn prune_expired(&mut self, now: Instant) {
+        self.sessions.retain(|_, s| now < s.expires_at);
+    }
+
+    pub fn len(&self) -> usize {
+        self.sessions.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.sessions.is_empty()
+    }
+}
+
+/// Hash a password with Argon2id and a fresh random salt.
+pub fn hash_password(password: &str) -> Result<String, String> {
+    if password.len() < MIN_PASSWORD_LEN {
+        return Err(format!(
+            "Password must be at least {MIN_PASSWORD_LEN} characters."
+        ));
+    }
+    let salt = SaltString::generate(&mut OsRng);
+    Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map(|h| h.to_string())
+        .map_err(|_| "Failed to hash password.".to_owned())
+}
+
+/// Verify a candidate password against a stored Argon2id PHC hash string.
+pub fn verify_password(password: &str, phc_hash: &str) -> bool {
+    let Ok(parsed) = PasswordHash::new(phc_hash) else {
+        return false;
+    };
+    Argon2::default()
+        .verify_password(password.as_bytes(), &parsed)
+        .is_ok()
+}
+
+/// Constant-time comparison for CSRF tokens and secrets.
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Extract the session token value from a `Cookie` header.
+pub fn extract_session_cookie(cookie_header: Option<&str>) -> Option<String> {
+    let raw = cookie_header?;
+    for part in raw.split(';') {
+        let trimmed = part.trim();
+        if let Some(val) = trimmed.strip_prefix(&format!("{SESSION_COOKIE_NAME}=")) {
+            if !val.is_empty() {
+                return Some(val.to_owned());
+            }
+        }
+    }
+    None
+}
+
+/// Build the `Set-Cookie` header for a new session.
+pub fn session_cookie_header(token: &str, max_age: Duration, secure: bool) -> String {
+    let secure_attr = if secure { "; Secure" } else { "" };
+    format!(
+        "{SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}{secure_attr}",
+        max_age.as_secs()
+    )
+}
+
+/// Build the `Set-Cookie` header that clears the session cookie on sign-out.
+pub fn clear_session_cookie_header(secure: bool) -> String {
+    let secure_attr = if secure { "; Secure" } else { "" };
+    format!("{SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0{secure_attr}")
+}
+
+/// Reject cross-origin requests when an `Origin` header is present and does not match `Host`.
+pub fn origin_matches_host(origin: Option<&str>, host: Option<&str>) -> bool {
+    let Some(origin) = origin else {
+        return true;
+    };
+    let Some(host) = host else {
+        return false;
+    };
+    let origin_host = origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("https://"))
+        .unwrap_or("");
+    !origin_host.is_empty() && origin_host.eq_ignore_ascii_case(host)
+}
+
+fn random_hex_token() -> String {
+    let mut bytes = [0u8; 32];
+    OsRng.fill_bytes(&mut bytes);
+    let mut hex = String::with_capacity(64);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
+}

@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ title }} | NetKaaval</title>
+  <link rel="stylesheet" href="/assets/dashboard.css">
+</head>
+<body>
+  <a href="#main-content" class="skip-link visually-hidden">Skip to main content</a>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="/rules">NetKaaval</a>
+      {% if authenticated %}
+      <nav aria-label="Primary">
+        <ul>
+          <li><a href="/rules"{% if active_nav == "rules" %} aria-current="page"{% endif %}>Rules</a></li>
+          <li><a href="/status"{% if active_nav == "status" %} aria-current="page"{% endif %}>Status</a></li>
+          <li>
+            <form class="inline-form" method="post" action="/logout">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button class="nav-button" type="submit">Sign out</button>
+            </form>
+          </li>
+        </ul>
+      </nav>
+      {% endif %}
+    </div>
+  </header>
+  <main class="container">
+    {% block content %}{% endblock %}
+  </main>
+  <footer class="site-footer">
+    Local-first DNS filtering. No cloud account or raw browsing history required.
+  </footer>
+</body>
+</html>

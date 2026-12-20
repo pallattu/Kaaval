@@ -9,3 +9,14 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+netkaaval-core = { path = "../core" }
+netkaaval-dns = { path = "../dns" }
+netkaaval-policy = { path = "../policy" }
+netkaaval-storage = { path = "../storage" }
+netkaaval-web = { path = "../web" }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+
+[dev-dependencies]
+hickory-proto = { version = "0.26", default-features = false }

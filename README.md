@@ -4,7 +4,7 @@
 
 NetKaaval is an open-source project for households that want to choose which websites their devices can reach and when they can go online. The goal is to keep settings and activity data at home, with no required cloud account, subscription or proprietary appliance.
 
-**Status · Development scaffold.** The command prints help and version information. The policy crate tests explicit actions against profile defaults. DNS, device discovery, the dashboard, failover and gateway enforcement are planned. Running this checkout leaves network settings unchanged.
+**Status · v0.1 prototype (loopback verified).** The CLI provides `check`, `start`, `status`, `reload`, `stop`, `backup`, `restore`, and `reset-password` backed by a loopback-only UDP/TCP DNS forwarder, pure policy engine, SQLite storage, and an authenticated local Axum/Askama dashboard. Core logic modules for devices, schedules, service groups, lists, cluster replication, and `nftables` ruleset generation are implemented and unit-tested. Live LAN/router testing, multi-node replication transport, and privileged Linux gateway enforcement remain planned. Running automated tests leaves host network settings unchanged.
 
 ## Try the workspace
 
