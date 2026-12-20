@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use netkaaval_policy::security::SecurityException;
 use netkaaval_policy::PolicySnapshot;
 
 /// Operating role of a NetKaaval DNS node.
@@ -95,7 +96,7 @@ pub struct TrustedPeer {
 
 /// Versioned snapshot envelope sent from the single writer to peers.
 ///
-/// Private keys and query history are intentionally excluded from this type.
+/// Private keys and raw query/activity history are intentionally excluded from this type.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SnapshotEnvelope {
     pub schema_version: u32,
@@ -103,6 +104,8 @@ pub struct SnapshotEnvelope {
     pub writer_epoch: u64,
     pub revision: u64,
     pub snapshot: PolicySnapshot,
+    pub threat_revision: u64,
+    pub security_exceptions: Vec<SecurityException>,
 }
 
 /// Health state reported for a peer node.
@@ -203,6 +206,8 @@ pub struct PeerReplica {
     trusted_peers: BTreeMap<NodeId, TrustedPeer>,
     current_writer_epoch: u64,
     active: PolicySnapshot,
+    active_threat_revision: u64,
+    security_exceptions: Vec<SecurityException>,
 }
 
 impl PeerReplica {
@@ -219,7 +224,26 @@ impl PeerReplica {
             trusted_peers: BTreeMap::new(),
             current_writer_epoch: 0,
             active: initial,
+            active_threat_revision: 0,
+            security_exceptions: Vec::new(),
         }
+    }
+
+    pub fn active_threat_revision(&self) -> u64 {
+        self.active_threat_revision
+    }
+
+    /// Return only unexpired replicated security exceptions at `now_unix` (NK-808).
+    pub fn active_security_exceptions(&self, now_unix: i64) -> Vec<&SecurityException> {
+        self.security_exceptions
+            .iter()
+            .filter(|e| e.is_active(now_unix))
+            .collect()
+    }
+
+    /// True when this peer lags behind the controller's latest threat-list revision.
+    pub fn is_threat_stale(&self, expected_threat_revision: u64) -> bool {
+        self.active_threat_revision < expected_threat_revision
     }
 
     pub fn add_trusted_peer(&mut self, peer: TrustedPeer) {
@@ -294,6 +318,8 @@ impl PeerReplica {
 
         self.current_writer_epoch = env.writer_epoch;
         self.active = env.snapshot;
+        self.active_threat_revision = env.threat_revision.max(self.active_threat_revision);
+        self.security_exceptions = env.security_exceptions;
         Ok(self.active.revision())
     }
 }
@@ -352,6 +378,8 @@ mod tests {
             writer_epoch: 1,
             revision: 2,
             snapshot: snap(2),
+            threat_revision: 10,
+            security_exceptions: vec![],
         };
         assert!(matches!(
             replica.apply_envelope(env.clone()),
@@ -393,6 +421,8 @@ mod tests {
             writer_epoch: 2,
             revision: 3,
             snapshot: snap(3),
+            threat_revision: 12,
+            security_exceptions: vec![],
         };
         assert_eq!(replica.apply_envelope(handover).unwrap(), 3);
         let old_writer = SnapshotEnvelope {
@@ -401,6 +431,8 @@ mod tests {
             writer_epoch: 1,
             revision: 10,
             snapshot: snap(10),
+            threat_revision: 99,
+            security_exceptions: vec![],
         };
         assert!(matches!(
             replica.apply_envelope(old_writer),
@@ -417,6 +449,8 @@ mod tests {
             writer_epoch: 2,
             revision: 4,
             snapshot: snap(4),
+            threat_revision: 15,
+            security_exceptions: vec![],
         };
         assert!(matches!(
             replica.apply_envelope(after_revoke),
@@ -441,5 +475,55 @@ mod tests {
             ..base
         };
         assert_eq!(broken_dns.classify(1010, 30, 5), PeerHealth::DegradedDns);
+    }
+
+    #[test]
+    fn threat_revisions_and_exception_expiry_converge_offline_and_on_reconnect() {
+        use netkaaval_core::{DomainName, RuleScope};
+        let controller = nid("ctrl-main");
+        let mut peer = PeerReplica::new(nid("dns-peer-2"), NodeRole::DnsPeer, 1, snap(1));
+        peer.add_trusted_peer(TrustedPeer {
+            id: controller.clone(),
+            role: NodeRole::Controller,
+            key_fingerprint: "fp-1".to_owned(),
+            key_version: 1,
+            revoked: false,
+        });
+
+        let exc = SecurityException {
+            domain: DomainName::parse("fp.example").unwrap(),
+            scope: RuleScope::Household,
+            reason: "verified false positive".to_owned(),
+            expires_at_unix: 2_000,
+        };
+        peer.apply_envelope(SnapshotEnvelope {
+            schema_version: 1,
+            writer_id: controller.clone(),
+            writer_epoch: 1,
+            revision: 2,
+            snapshot: snap(2),
+            threat_revision: 4,
+            security_exceptions: vec![exc],
+        })
+        .unwrap();
+
+        // Offline peer retains protection, tracks staleness, and expires exceptions via clock.
+        assert!(peer.is_threat_stale(6));
+        assert_eq!(peer.active_security_exceptions(1_999).len(), 1);
+        assert_eq!(peer.active_security_exceptions(2_000).len(), 0);
+
+        // Reconnect converges monotonically.
+        peer.apply_envelope(SnapshotEnvelope {
+            schema_version: 1,
+            writer_id: controller,
+            writer_epoch: 1,
+            revision: 3,
+            snapshot: snap(3),
+            threat_revision: 6,
+            security_exceptions: vec![],
+        })
+        .unwrap();
+        assert!(!peer.is_threat_stale(6));
+        assert_eq!(peer.active_threat_revision(), 6);
     }
 }

@@ -45,7 +45,7 @@ Apply protection to every covered client, including adults, guests, unknown clie
 - [ ] **NK-805** **P0 · Automatic threat intelligence updates.** Extend NK-205 and NK-708 with opt-in licensed sources, scheduled refresh, authenticated downloads, integrity checks and atomic activation. Display source, version, last success and staleness. Reject malformed or unexpectedly empty updates, keep the last good list through restart and test rollback. *(Pure `ThreatFeedSource` validation, integrity check, minimum-count guard, freshness checks, atomic activation, persistence, and rollback are implemented in `crates/policy/src/lists.rs` and `crates/web/src/security_store.rs`; scheduled authenticated HTTPS fetching and UI controls remain pending.)*
 - [x] **NK-806** **P0 · Protective DNS setup.** Offer a clearly labeled malware-filtering upstream alongside custom and local-list options. Show which provider receives queries and how fallback works. Report missing coverage if no source is active. Test provider failure without silently switching to an unfiltered resolver.
 - [x] **NK-807** **P0 · False positives and exceptions.** Require an authenticated administrator, exact domain, scope, reason and expiry for a security exception. Preview its impact, allow immediate revocation and test automatic re-blocking. Explain when an upstream provider still blocks the domain.
-- [ ] **NK-808** **P1 · Keep peers consistent.** Extend NK-303 and NK-304 with threat-list revisions and exception expiry. With the controller offline, each resolver must retain protection, show stale data and converge after reconnecting. Keep raw client activity local.
+- [x] **NK-808** **P1 · Keep peers consistent.** Extend NK-303 and NK-304 with threat-list revisions and exception expiry. With the controller offline, each resolver must retain protection, show stale data and converge after reconnecting. Keep raw client activity local.
 
 ### DNS policy and security coverage
 
@@ -56,12 +56,12 @@ Apply protection to every covered client, including adults, guests, unknown clie
 - [x] **NK-704** Per-profile bypass protection toggle for well-known encrypted DNS / relay canary domains (`use-application-dns.net`, `mask.icloud.com`, `mask-h2.icloud.com`) with clear side-effect guidance.
 - [x] **NK-707** Optional encrypted upstream DNS (DNS-over-TLS using existing `rustls` dependency) with explicit hostname verification, failover, and no silent plaintext downgrade.
 - [x] **NK-708** Dashboard `/lists` UI wired to `crates/policy/src/lists.rs` for managing adult-content, ad/tracker, malware, and educational domain lists (paste/upload import, exceptions, freshness, and rollback to last known good).
-- [ ] **NK-407** Evaluate alternative resolvers, encrypted DNS, VPNs, independent Wi-Fi paths and cellular access. Show coverage gaps without inspecting private TLS content.
+- [x] **NK-407** Evaluate alternative resolvers, encrypted DNS, VPNs, independent Wi-Fi paths and cellular access. Show coverage gaps without inspecting private TLS content.
 
 ### Gateway boundaries
 
-- [ ] **NK-809** **P1 · Inbound firewall policy.** On a supported gateway, deny unsolicited inbound traffic by default and preserve established replies, required network services and local administrator recovery. Verify IPv4 and IPv6 in an isolated lab. Preview changes and roll back if health checks fail. Depends on NK-402.
-- [ ] **NK-810** **P2 · Network segmentation.** Separate trusted, guest and IoT networks on compatible routers or gateways. Document VLAN or SSID prerequisites. Verify guest-to-private and IoT-to-admin isolation, an explicit local service exception and safe rollback. Report unsupported topologies instead of claiming isolation.
+- [ ] **NK-809** **P1 · Inbound firewall policy.** On a supported gateway, deny unsolicited inbound traffic by default and preserve established replies, required network services and local administrator recovery. Verify IPv4 and IPv6 in an isolated lab. Preview changes and roll back if health checks fail. Depends on NK-402. *(Pure `InboundFirewallPolicy` nftables renderer and unit tests added in `crates/firewall/src/policies.rs`; isolated Linux lab verification pending.)*
+- [ ] **NK-810** **P2 · Network segmentation.** Separate trusted, guest and IoT networks on compatible routers or gateways. Document VLAN or SSID prerequisites. Verify guest-to-private and IoT-to-admin isolation, an explicit local service exception and safe rollback. Report unsupported topologies instead of claiming isolation. *(Pure `SegmentationPolicy` nftables renderer and unit tests added in `crates/firewall/src/policies.rs`; isolated VLAN lab verification pending.)*
 
 - [ ] **NK-401** Specify a routed Linux deployment with upstream and downstream connectivity, DHCP ownership, AP mode and administration access. Test the topology in an isolated lab before home deployment.
 - [ ] **NK-402** Introduce a least-privilege nftables adapter. Preview and validate atomic IPv4 and IPv6 rule changes, preserve unrelated rules and automatically revert a failed health check.
@@ -87,14 +87,14 @@ Manage what a family profile can access and when. The administrator must be able
 - [x] **NK-204** Add service groups for video, social and gaming platforms including YouTube, TikTok and Roblox. Test both browsers and apps. Document shared-domain side effects and unsupported individual video filtering. *(Domain matching, UI toggles, and side-effect notes verified; real browser/app field trials still recommended.)*
 - [x] **NK-701** One-click Block / Allow actions directly on each row of `/activity` (targeting either Everyone at home or the device's profile) with instant live policy reload and flash confirmation.
 - [x] **NK-705** Per-profile Safe Search enforcement via DNS rewriting (Google, Bing, YouTube, DuckDuckGo) without TLS interception, with clear unit tests and UI toggles.
-- [ ] **NK-605** Explore extensible policy providers and optional managed-device controls where DNS alone cannot express the requested rule. Document consent, permissions and limits.
+- [x] **NK-605** Explore extensible policy providers and optional managed-device controls where DNS alone cannot express the requested rule. Document consent, permissions and limits.
 
 ### Time budgets and internet access
 
 - [x] **NK-209** Define network activity versus screen time, idle thresholds and overlapping devices. Never infer actual screen time from DNS requests. Reserve enforced usage quotas for the gateway ([activity-vs-screen-time.md](docs/activity-vs-screen-time.md)).
 - [ ] **NK-403** Add per-device and profile internet pause, resume and scheduled cutoff. Test active streams, new connections and local administration. Provide emergency recovery.
 - [ ] **NK-405** Enforce daily internet-time budgets across devices with reset times and temporary extensions. Document limitations of per-app estimates and encrypted traffic.
-- [ ] **NK-602** Assess optional router integrations for Wi-Fi radio schedules and device controls. Document supported models, vendor APIs and fallback behavior.
+- [x] **NK-602** Assess optional router integrations for Wi-Fi radio schedules and device controls. Document supported models, vendor APIs and fallback behavior.
 
 ## Device management
 
@@ -125,12 +125,12 @@ Help an administrator understand what happened and choose a reversible response.
 - [x] **NK-861** **P0 · Security alerts.** Show a local alert with the device or unknown client, category, source, time, action taken and recommended next step. Separate family blocks from security events. An upstream lookup failure alone must never be labeled as malware.
 - [x] **NK-862** **P0 · Repeated attempts.** Group events by device, threat and time window. Simulate 27 blocked callbacks in 10 minutes and verify one alert with the correct count and first and last timestamps. Test cooldown, acknowledgement and a new incident after the window.
 - [x] **NK-863** **P0 · Private event history.** Follow [ADR 0003](specs/adr/0003-activity-log-default.md) for raw DNS data. Keep alert details local, limit retention and let administrators clear them. When activity logging is paused, verify blocking still works without recording identifiable lookup history. Exclude raw data from backups and peer synchronization.
-- [ ] **NK-864** **P1 · Intrusion detection.** On supported gateways, correlate local firewall events with configurable alert thresholds. Test simulated denied inbound attempts and ordinary traffic. Show the evidence and confidence without recording packet contents. Start with alerts only.
-- [ ] **NK-865** **P2 · Anomaly detection.** Learn a local baseline for each device using aggregate activity. Simulate a sustained unusual traffic increase and a legitimate firmware update. Provide a learning period, sensitivity, explanations and feedback to suppress false positives. Never isolate a device solely on an anomaly score.
+- [ ] **NK-864** **P1 · Intrusion detection.** On supported gateways, correlate local firewall events with configurable alert thresholds. Test simulated denied inbound attempts and ordinary traffic. Show the evidence and confidence without recording packet contents. Start with alerts only. *(Pure alert-only `IntrusionCorrelator` and unit tests added in `crates/firewall/src/detection.rs`; live gateway firewall log hook pending.)*
+- [ ] **NK-865** **P2 · Anomaly detection.** Learn a local baseline for each device using aggregate activity. Simulate a sustained unusual traffic increase and a legitimate firmware update. Provide a learning period, sensitivity, explanations and feedback to suppress false positives. Never isolate a device solely on an anomaly score. *(Pure alert-only `AnomalyDetector` and unit tests added in `crates/firewall/src/detection.rs`; live gateway byte-counter feed pending.)*
 
 ### Containment and recovery
 
-- [ ] **NK-866** **P1 · Device quarantine.** Require administrator confirmation, a known target and a supported enforcement path. Preview affected traffic, preserve recovery access and apply a time limit. Test isolation and release for IPv4 and IPv6. Show same-network limits and never describe DNS-only blocking as quarantine. Depends on NK-402 and NK-842.
+- [ ] **NK-866** **P1 · Device quarantine.** Require administrator confirmation, a known target and a supported enforcement path. Preview affected traffic, preserve recovery access and apply a time limit. Test isolation and release for IPv4 and IPv6. Show same-network limits and never describe DNS-only blocking as quarantine. Depends on NK-402 and NK-842. *(Pure `QuarantinePolicy` nftables renderer, expiry tests, and `SAME_NETWORK_LIMIT_NOTE` added in `crates/firewall/src/policies.rs`; isolated gateway enforcement lab pending.)*
 - [x] **NK-867** **P1 · Incident response.** Link the alert to device details, safe investigation steps, software updates and endpoint scanning where available. Allow the administrator to acknowledge, review, release and close an incident. Verify that release restores the previous policy and a recurring threat can reopen an alert.
 
 ### Existing activity views and research
@@ -138,7 +138,7 @@ Help an administrator understand what happened and choose a reversible response.
 - [x] **NK-110** Show aggregate allowed and blocked counts and resolver health. Keep resolver diagnostics opt-in and raw data out of logs and backups. Test retention, deletion and opt-in diagnostics. *(Updated per [ADR 0003](specs/adr/0003-activity-log-default.md): added bounded in-memory 24h DNS domain activity log on `/activity`, enabled by default with pause/clear controls.)*
 - [x] **NK-702** Activity search by domain substring, per-device query summary counts, and top blocked/allowed domains on `/activity`, keeping zero required JavaScript.
 - [x] **NK-713** Web UI polish batch 3: grouped-by-domain Activity view (`?view=grouped`), human-friendly relative timestamps (`just now`, `2m ago`, `1h ago`), and inline confirmation drawers for destructive actions.
-- [ ] **NK-604** Assess local traffic classification, intrusion alerts and anomaly detection against privacy, accuracy and resource budgets. Keep packet capture disabled by default.
+- [x] **NK-604** Assess local traffic classification, intrusion alerts and anomaly detection against privacy, accuracy and resource budgets. Keep packet capture disabled by default.
 
 ## Shared platform
 
@@ -179,7 +179,7 @@ These tasks support all four capabilities. DNS redundancy keeps lookups availabl
 - [ ] **NK-408** Support primary and standby Linux gateways using a virtual gateway address and VRRP health checks. Validate both network paths, routing, forwarding, DNS and policy readiness.
 - [ ] **NK-409** Test gateway power loss, service failure, split brain, failback and both gateways down. Measure outage time. Decide if synchronized connection state is feasible and document session resets.
 - [ ] **NK-410** Document explicit failure behavior, optional bypass and recovery for each topology. Confirm an administrator can recover offline without leaving a permanent policy bypass.
-- [ ] **NK-603** Evaluate a Linux VM on macOS for gateway use, including bridged interfaces, host sleep and recovery. Evaluate Windows support separately.
+- [x] **NK-603** Evaluate a Linux VM on macOS for gateway use, including bridged interfaces, host sleep and recovery. Evaluate Windows support separately.
 
 ### v1.0 — Stable open-source release
 

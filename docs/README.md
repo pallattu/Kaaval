@@ -7,3 +7,5 @@
 - [Linux gateway topology specification](gateway-topology.md) (NK-401, NK-410): routed gateway architecture, `nftables` boundaries, failure behavior, and rollback.
 - [Compatibility, sizing, and troubleshooting](compatibility.md) (NK-504, NK-505): platform matrix, hardware sizing targets, and quick troubleshooting.
 - [Securing LAN dashboard access with HTTPS](lan-https.md) (NK-109): optional TLS configuration for managing NetKaaval from a phone on home Wi-Fi.
+- [Bypass paths and coverage gaps](bypass-paths.md) (NK-407): alternative DNS, encrypted DNS, VPNs, guest Wi-Fi, and cellular limits without TLS interception.
+- [Evaluations and research notes](evaluations.md) (NK-602, NK-603, NK-604, NK-605): router integrations, Linux VM/Windows notes, privacy budgets, and extensible policy providers.

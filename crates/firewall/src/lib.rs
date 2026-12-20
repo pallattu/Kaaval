@@ -3,6 +3,8 @@
 //! This crate generates and validates `nftables` rulesets purely in memory.
 //! Applying rules requires a separate privileged Linux adapter.
 
+pub mod detection;
+pub mod policies;
 pub mod usage;
 
 use std::collections::BTreeSet;
