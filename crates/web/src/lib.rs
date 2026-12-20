@@ -3,6 +3,7 @@
 mod auth;
 mod diagnostics;
 pub mod https_feed;
+pub mod passkeys;
 mod peer_api;
 mod routes_v2;
 mod security_store;
@@ -451,6 +452,7 @@ pub fn build_router(state: Arc<WebState>) -> Router {
         .route("/status", get(status_page))
         .route("/diagnostics", post(diagnostics_update_submit))
         .route("/diagnostics/delete", post(diagnostics_delete_submit))
+        .route("/passkeys/revoke", post(passkey_revoke_submit))
         .route("/backup/download", get(routes_v2::backup_download_handler))
         .route("/backup/restore", post(routes_v2::backup_restore_submit))
         .route("/api/peer/status", get(peer_api::peer_status_handler))
@@ -538,6 +540,7 @@ struct LoginTemplate {
     authenticated: bool,
     active_nav: &'static str,
     csrf_token: String,
+    passkey_host_eligible: bool,
     error: Option<String>,
 }
 
@@ -585,6 +588,13 @@ struct EditRuleTemplate {
     error: Option<String>,
 }
 
+struct PasskeyRow {
+    credential_id: String,
+    label: String,
+    rp_id: String,
+    sign_count: u32,
+}
+
 #[derive(Template)]
 #[template(path = "status.html")]
 struct StatusTemplate {
@@ -612,8 +622,17 @@ struct StatusTemplate {
     diagnostics_enabled: bool,
     retention_days: u32,
     stored_diagnostics: usize,
+    passkey_host: String,
+    passkey_host_eligible: bool,
+    passkeys: Vec<PasskeyRow>,
     flash: Option<String>,
     error: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct RevokePasskeyForm {
+    csrf_token: String,
+    credential_id: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -737,16 +756,21 @@ async fn setup_submit(
     ([(header::SET_COOKIE, cookie)], Redirect::to("/")).into_response()
 }
 
-async fn login_page(State(state): State<Arc<WebState>>) -> Response {
+async fn login_page(State(state): State<Arc<WebState>>, headers: HeaderMap) -> Response {
     if !state.is_configured() {
         return Redirect::to("/setup").into_response();
     }
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
     render_html(
         LoginTemplate {
             title: "Sign in",
             authenticated: false,
             active_nav: "",
             csrf_token: String::new(),
+            passkey_host_eligible: passkeys::is_passkey_rp_host_eligible(host),
             error: None,
         },
         StatusCode::OK,
@@ -775,12 +799,14 @@ async fn login_submit(
         .as_deref()
         .is_some_and(|h| verify_password(&form.password, h));
     if !valid {
+        let host_val = host.unwrap_or("");
         return render_html(
             LoginTemplate {
                 title: "Sign in",
                 authenticated: false,
                 active_nav: "",
                 csrf_token: String::new(),
+                passkey_host_eligible: passkeys::is_passkey_rp_host_eligible(host_val),
                 error: Some("Incorrect password.".to_owned()),
             },
             StatusCode::UNAUTHORIZED,
@@ -1282,12 +1308,17 @@ async fn status_page(State(state): State<Arc<WebState>>, headers: HeaderMap) -> 
     let Some(session) = current_session(&state, &headers) else {
         return Redirect::to("/login").into_response();
     };
-    render_status_page(&state, &session, None, None)
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("localhost");
+    render_status_page(&state, &session, host, None, None)
 }
 
 fn render_status_page(
     state: &WebState,
     session: &Session,
+    request_host: &str,
     flash: Option<String>,
     error: Option<String>,
 ) -> Response {
@@ -1394,6 +1425,24 @@ fn render_status_page(
         None
     };
 
+    let passkey_host = passkeys::strip_host_port(request_host);
+    let passkey_host_eligible = passkeys::is_passkey_rp_host_eligible(&passkey_host);
+    let passkeys_list = state
+        .store
+        .lock()
+        .ok()
+        .and_then(|s| s.get_setting(passkeys::PASSKEYS_SETTING).ok().flatten())
+        .map(|raw| passkeys::deserialize_passkeys(&raw))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|pk| PasskeyRow {
+            credential_id: pk.credential_id,
+            label: pk.label,
+            rp_id: pk.rp_id,
+            sign_count: pk.sign_count,
+        })
+        .collect();
+
     render_html(
         StatusTemplate {
             title: "Resolver status",
@@ -1430,6 +1479,9 @@ fn render_status_page(
             diagnostics_enabled,
             retention_days,
             stored_diagnostics,
+            passkey_host,
+            passkey_host_eligible,
+            passkeys: passkeys_list,
             flash,
             error,
         },
@@ -1450,9 +1502,14 @@ async fn diagnostics_update_submit(
     if let Ok(mut diag) = state.diagnostics.lock() {
         diag.configure(enabled, form.retention_days);
     }
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("localhost");
     render_status_page(
         &state,
         &session,
+        host,
         Some("Privacy settings saved.".to_owned()),
         None,
     )
@@ -1470,12 +1527,77 @@ async fn diagnostics_delete_submit(
     if let Ok(mut diag) = state.diagnostics.lock() {
         diag.clear();
     }
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("localhost");
     render_status_page(
         &state,
         &session,
+        host,
         Some("Stored diagnostics deleted.".to_owned()),
         None,
     )
+}
+
+async fn passkey_revoke_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<RevokePasskeyForm>,
+) -> Response {
+    let session = match validate_mutation(&state, &headers, &form.csrf_token) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("localhost");
+    let target = form.credential_id.trim();
+    let result = state
+        .store
+        .lock()
+        .map_err(|_| "store lock poisoned".to_owned())
+        .and_then(|mut store| {
+            let mut keys = store
+                .get_setting(passkeys::PASSKEYS_SETTING)
+                .map_err(|e| e.to_string())?
+                .map(|raw| passkeys::deserialize_passkeys(&raw))
+                .unwrap_or_default();
+            let before = keys.len();
+            keys.retain(|k| !constant_time_eq(k.credential_id.as_bytes(), target.as_bytes()));
+            if keys.len() == before {
+                return Ok(false);
+            }
+            let encoded = passkeys::serialize_passkeys(&keys);
+            store
+                .set_setting(passkeys::PASSKEYS_SETTING, &encoded)
+                .map_err(|e| e.to_string())?;
+            Ok(true)
+        });
+    match result {
+        Ok(true) => render_status_page(
+            &state,
+            &session,
+            host,
+            Some("Passkey revoked.".to_owned()),
+            None,
+        ),
+        Ok(false) => render_status_page(
+            &state,
+            &session,
+            host,
+            None,
+            Some("Passkey not found.".to_owned()),
+        ),
+        Err(_) => render_status_page(
+            &state,
+            &session,
+            host,
+            None,
+            Some("Failed to update passkey store.".to_owned()),
+        ),
+    }
 }
 
 fn rule_to_row(rule: &Rule) -> RuleRow {
@@ -2369,6 +2491,50 @@ mod tests {
         assert!(status_ok.contains("Protective DNS and upstream coverage"));
         assert!(status_ok.contains("Quad9 (malware filtering)"));
         assert!(status_ok.contains("Cloudflare Security (malware filtering)"));
+        assert!(status_ok.contains("Device sign-in and passkeys"));
+        assert!(status_ok.contains("Raw IP (not eligible for browser passkeys)"));
+
+        // ADR 0005: Stored passkeys render on /status and can be revoked with CSRF protection.
+        {
+            let sample = vec![passkeys::StoredPasskey {
+                credential_id: "cred-test-1".to_owned(),
+                label: "Kitchen Mac".to_owned(),
+                rp_id: "netkaaval.home".to_owned(),
+                public_key_b64: "MFkwEwYHKoZIzj0CAQ==".to_owned(),
+                sign_count: 3,
+                created_unix: 1_700_000_000,
+            }];
+            let enc = passkeys::serialize_passkeys(&sample);
+            state
+                .store
+                .lock()
+                .expect("store lock")
+                .set_setting(passkeys::PASSKEYS_SETTING, &enc)
+                .expect("save passkey");
+        }
+        let status_pk = raw_http(
+            addr,
+            &format!(
+                "GET /status HTTP/1.1\r\nHost: netkaaval.home:443\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(status_pk.starts_with("HTTP/1.1 200"));
+        assert!(status_pk.contains("Eligible for browser passkeys"));
+        assert!(status_pk.contains("Kitchen Mac"));
+
+        let revoke_pk_body = format!("csrf_token={csrf}&credential_id=cred-test-1");
+        let revoke_pk_resp = raw_http(
+            addr,
+            &format!(
+                "POST /passkeys/revoke HTTP/1.1\r\nHost: netkaaval.home:443\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{revoke_pk_body}",
+                revoke_pk_body.len()
+            ),
+        )
+        .await;
+        assert!(revoke_pk_resp.starts_with("HTTP/1.1 200"));
+        assert!(revoke_pk_resp.contains("Passkey revoked."));
+        assert!(revoke_pk_resp.contains("No browser passkeys are registered yet."));
 
         // NK-902/907/908/909/910: Setup wizard, device verification, and honest Home coverage.
         for step in 1..=4 {

@@ -137,6 +137,58 @@
   </form>
 </section>
 
+<section class="panel" id="passkeys">
+  <h2 id="passkeys-heading">Device sign-in and passkeys</h2>
+  <p>
+    Current host: <code>{{ passkey_host }}</code>
+    {% if passkey_host_eligible %}
+    <span class="badge badge-allow">Eligible for browser passkeys</span>
+    {% else %}
+    <span class="badge badge-warn">Raw IP (not eligible for browser passkeys)</span>
+    {% endif %}
+  </p>
+  <p class="hint">
+    On macOS, <strong>NetKaaval.app</strong> supports native Touch ID and Mac password sign-in via Keychain and LocalAuthentication.
+    For browser passkeys (WebAuthn), browsers require <code>localhost</code> or a DNS hostname (such as <code>https://netkaaval.home</code>) with a trusted certificate.
+    Administrator password sign-in always remains enabled as a recovery fallback.
+  </p>
+  <p class="hint">
+    Live browser passkey registration and sign-in verification are staged pending the WebAuthn verifier decision in <code>specs/adr/0005-passkeys-webauthn.md</code>.
+  </p>
+  {% if passkeys.is_empty() %}
+  <p class="hint">No browser passkeys are registered yet.</p>
+  {% else %}
+  <div class="table-wrap">
+    <table aria-labelledby="passkeys-heading">
+      <thead>
+        <tr>
+          <th scope="col">Label</th>
+          <th scope="col">RP ID</th>
+          <th scope="col">Uses</th>
+          <th scope="col">Action</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for pk in passkeys %}
+        <tr>
+          <td>{{ pk.label }}</td>
+          <td><code>{{ pk.rp_id }}</code></td>
+          <td>{{ pk.sign_count }}</td>
+          <td>
+            <form method="post" action="/passkeys/revoke">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="credential_id" value="{{ pk.credential_id }}">
+              <button class="btn btn-danger btn-sm" type="submit">Revoke</button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
+
 <section class="panel" id="recovery-uninstall">
   <h2>Restore internet access and uninstall safely</h2>
   <p>Always restore your router or device DNS settings back to Automatic (or your previous DNS servers) <strong>before</strong> stopping or removing NetKaaval so browsing continues uninterrupted.</p>
