@@ -27,13 +27,16 @@
         {% if s.is_self %} <span class="badge badge-self">My device</span>{% endif %}
       </div>
       <div class="device-meta">
-        IP: {{ s.ip }} |
-        <a href="/activity?device={{ s.ip }}">Activity: {{ s.allowed_count }} allowed, {{ s.blocked_count }} blocked</a>
+        IP: {{ s.ip }}
+        {% if !s.mac.is_empty() %} | MAC: <code>{{ s.mac }}</code>{% endif %}
+        {% if !s.vendor.is_empty() %} ({{ s.vendor }}){% endif %}
+        {% if s.is_private_mac %} <span class="badge badge-warn">Private MAC</span>{% endif %}
+        | <a href="/activity?device={{ s.ip }}">Activity: {{ s.allowed_count }} allowed, {{ s.blocked_count }} blocked</a>
       </div>
       <form class="compact-form" method="post" action="/devices">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <input type="hidden" name="ip" value="{{ s.ip }}">
-        <input type="hidden" name="mac" value="">
+        <input type="hidden" name="mac" value="{{ s.mac }}">
         <label for="dns-name-{{ loop.index }}" class="hint">Device name</label>
         <input id="dns-name-{{ loop.index }}" name="display_name" type="text" value="{{ s.suggested_name }}" maxlength="80" required>
         <label for="dns-prof-{{ loop.index }}" class="hint">Assign profile</label>
@@ -48,7 +51,7 @@
       <form class="inline-form" method="post" action="/devices">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <input type="hidden" name="ip" value="{{ s.ip }}">
-        <input type="hidden" name="mac" value="">
+        <input type="hidden" name="mac" value="{{ s.mac }}">
         <input type="hidden" name="display_name" value="{{ s.suggested_name }}">
         <input type="hidden" name="profile_id" value="">
         <button class="btn btn-secondary btn-sm" type="submit">Leave unassigned</button>

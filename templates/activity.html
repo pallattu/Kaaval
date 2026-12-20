@@ -228,6 +228,7 @@
           <td>
             <a href="/activity?device={{ row.client_ip }}">{{ row.device_label }}</a>
             {% if row.is_self %} <span class="badge badge-self">My device</span>{% endif %}
+            {% if !row.client_mac.is_empty() %}<br><span class="meta-muted">MAC: <code>{{ row.client_mac }}</code></span>{% endif %}
           </td>
           <td><code>{{ row.domain }}</code></td>
           <td>{{ row.profile_label }}</td>

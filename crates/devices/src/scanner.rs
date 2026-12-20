@@ -527,9 +527,12 @@ fn enrich_mdns_names(devices: &mut [DiscoveredDevice]) {
     let handles: Vec<_> = ips
         .into_iter()
         .map(|ip| {
-            thread::spawn(move || match ip {
-                IpAddr::V4(v4) => mdns_ptr_lookup(v4),
-                IpAddr::V6(_) => None,
+            thread::spawn(move || {
+                let direct = match ip {
+                    IpAddr::V4(v4) => mdns_ptr_lookup(v4),
+                    IpAddr::V6(_) => None,
+                };
+                direct.or_else(|| os_hostname_lookup(ip))
             })
         })
         .collect();
@@ -541,6 +544,102 @@ fn enrich_mdns_names(devices: &mut [DiscoveredDevice]) {
                 .replace('-', " ");
             if !clean.is_empty() {
                 dev.suggested_name = clean;
+            }
+        }
+    }
+}
+
+/// Parse reverse-hostname output from `dscacheutil` (macOS) or `avahi-resolve`/`getent` (Linux).
+pub fn parse_os_hostname_output(raw: &str) -> Option<String> {
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        // macOS dscacheutil: "name: Johns-iPhone.local"
+        if let Some(rest) = trimmed.strip_prefix("name:") {
+            let cand = rest.trim().trim_end_matches('.');
+            if is_valid_lan_hostname(cand) {
+                return Some(cand.to_owned());
+            }
+            continue;
+        }
+        // Linux avahi-resolve / getent hosts: "192.168.68.42\tJohns-iPhone.local"
+        let mut parts = trimmed.split_whitespace();
+        if let Some(first) = parts.next() {
+            if first.parse::<IpAddr>().is_ok() {
+                if let Some(host) = parts.next() {
+                    let cand = host.trim().trim_end_matches('.');
+                    if is_valid_lan_hostname(cand) {
+                        return Some(cand.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn is_valid_lan_hostname(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 253
+        && name.parse::<IpAddr>().is_err()
+        && !name.eq_ignore_ascii_case("localhost")
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.' || c == '_')
+}
+
+fn os_hostname_lookup(ip: IpAddr) -> Option<String> {
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = ip;
+        None
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        use std::io::Read;
+        use std::process::Stdio;
+        let ip_str = ip.to_string();
+        #[cfg(target_os = "macos")]
+        let mut cmd = {
+            let mut c = Command::new("/usr/bin/dscacheutil");
+            c.args(["-q", "host", "-a", "ip_address", &ip_str]);
+            c
+        };
+        #[cfg(target_os = "linux")]
+        let mut cmd = {
+            let mut c = Command::new("avahi-resolve");
+            c.args(["-a", &ip_str]);
+            c
+        };
+        let mut child = cmd
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let deadline = std::time::Instant::now() + Duration::from_millis(300);
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    if !status.success() {
+                        return None;
+                    }
+                    let mut out = String::new();
+                    child.stdout.take()?.read_to_string(&mut out).ok()?;
+                    return parse_os_hostname_output(&out);
+                }
+                Ok(None) => {
+                    if std::time::Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return None;
+                    }
+                    thread::sleep(Duration::from_millis(15));
+                }
+                Err(_) => return None,
             }
         }
     }
@@ -757,6 +856,21 @@ default            192.168.68.1       UGScg                 en0
         assert_eq!(found[0].mac.unwrap().to_string(), "58:d8:12:04:04:e8");
         assert_eq!(found[1].vendor, Some("Google / Nest"));
         assert_eq!(found[2].vendor, Some("Raspberry Pi"));
+    }
+
+    #[test]
+    fn parses_os_hostname_output_and_rejects_ips_or_localhost() {
+        assert_eq!(
+            parse_os_hostname_output("name: Johns-iPhone.local.\nip_address: 192.168.68.42\n"),
+            Some("Johns-iPhone.local".to_owned())
+        );
+        assert_eq!(
+            parse_os_hostname_output("192.168.68.42\tLiving-Room-TV.local\n"),
+            Some("Living-Room-TV.local".to_owned())
+        );
+        assert_eq!(parse_os_hostname_output("name: 192.168.68.42\n"), None);
+        assert_eq!(parse_os_hostname_output("name: localhost\n"), None);
+        assert_eq!(parse_os_hostname_output(""), None);
     }
 
     #[test]

@@ -301,6 +301,9 @@ struct WifiRow {
 
 struct SeenDnsRow {
     ip: String,
+    mac: String,
+    vendor: String,
+    is_private_mac: bool,
     suggested_name: String,
     is_self: bool,
     allowed_count: usize,
@@ -1002,6 +1005,14 @@ fn render_devices_page(
         }
     }
 
+    let scan_by_ip: std::collections::BTreeMap<IpAddr, netkaaval_devices::DiscoveredDevice> = state
+        .last_scan
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .map(|r| r.devices.into_iter().map(|d| (d.ip, d)).collect())
+        .unwrap_or_default();
+
     let seen_dns_devices: Vec<SeenDnsRow> = state
         .dns_handle
         .as_ref()
@@ -1016,9 +1027,26 @@ fn render_devices_page(
                     };
                     let (allowed_count, blocked_count) =
                         counts_by_ip.get(&ip).copied().unwrap_or((0, 0));
+                    let discovered_match = scan_by_ip.get(&ip);
+                    let mac = discovered_match
+                        .and_then(|d| d.mac)
+                        .map(|m| m.to_string())
+                        .unwrap_or_default();
+                    let vendor = discovered_match
+                        .and_then(|d| d.vendor)
+                        .unwrap_or("")
+                        .to_owned();
+                    let is_private_mac = discovered_match.is_some_and(|d| d.is_private_mac);
+                    let suggested_name = discovered_match
+                        .map(|d| d.suggested_name.clone())
+                        .filter(|n| !n.trim().is_empty())
+                        .unwrap_or_else(|| format!("New device ({suffix})"));
                     SeenDnsRow {
                         ip: ip.to_string(),
-                        suggested_name: format!("New device ({suffix})"),
+                        mac,
+                        vendor,
+                        is_private_mac,
+                        suggested_name,
                         is_self: self_ip == Some(ip),
                         allowed_count,
                         blocked_count,
@@ -1511,6 +1539,7 @@ fn render_device_detail(
             time_label: format_unix_hhmmss(e.timestamp_unix, utc_offset_secs),
             age_label: format_relative_age(e.timestamp_unix, now_unix),
             client_ip: e.client_ip.to_string(),
+            client_mac: dev.mac.map(|m| m.to_string()).unwrap_or_default(),
             device_label: dev.display_name.clone(),
             is_self: host_lan_ip(state) == Some(e.client_ip),
             domain: e.domain,
@@ -2207,6 +2236,7 @@ struct ActivityRow {
     time_label: String,
     age_label: String,
     client_ip: String,
+    client_mac: String,
     device_label: String,
     is_self: bool,
     domain: String,
@@ -2383,10 +2413,29 @@ fn render_activity_page(
         })
         .unwrap_or_default();
 
-    let device_names: std::collections::BTreeMap<IpAddr, String> = devices
-        .iter()
-        .map(|d| (d.ip, d.display_name.clone()))
-        .collect();
+    let mut device_names: std::collections::BTreeMap<IpAddr, String> =
+        std::collections::BTreeMap::new();
+    let mut device_macs: std::collections::BTreeMap<IpAddr, String> =
+        std::collections::BTreeMap::new();
+    // Seed with discovered scan names/MACs first so saved devices always take precedence.
+    if let Ok(guard) = state.last_scan.lock() {
+        if let Some(ref report) = *guard {
+            for d in &report.devices {
+                if !d.suggested_name.trim().is_empty() {
+                    device_names.insert(d.ip, d.suggested_name.clone());
+                }
+                if let Some(mac) = d.mac {
+                    device_macs.insert(d.ip, mac.to_string());
+                }
+            }
+        }
+    }
+    for d in &devices {
+        device_names.insert(d.ip, d.display_name.clone());
+        if let Some(mac) = d.mac {
+            device_macs.insert(d.ip, mac.to_string());
+        }
+    }
 
     let mut option_map: std::collections::BTreeMap<IpAddr, String> =
         std::collections::BTreeMap::new();
@@ -2394,9 +2443,12 @@ fn render_activity_page(
         option_map.insert(d.ip, format!("{} ({})", d.display_name, d.ip));
     }
     for e in &raw_entries {
-        option_map
-            .entry(e.client_ip)
-            .or_insert_with(|| e.client_ip.to_string());
+        option_map.entry(e.client_ip).or_insert_with(|| {
+            device_names
+                .get(&e.client_ip)
+                .map(|n| format!("{n} ({})", e.client_ip))
+                .unwrap_or_else(|| e.client_ip.to_string())
+        });
     }
     let device_options: Vec<ActivityDeviceOption> = option_map
         .into_iter()
@@ -2470,10 +2522,12 @@ fn render_activity_page(
             } else {
                 profile_id.clone()
             };
+            let client_mac = device_macs.get(&e.client_ip).cloned().unwrap_or_default();
             ActivityRow {
                 time_label: format_unix_hhmmss(e.timestamp_unix, utc_offset_secs),
                 age_label: format_relative_age(e.timestamp_unix, now_unix),
                 client_ip: e.client_ip.to_string(),
+                client_mac,
                 device_label,
                 is_self: self_ip == Some(e.client_ip),
                 domain: e.domain,
