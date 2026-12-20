@@ -1,0 +1,107 @@
+{% extends "base.html" %}
+{% block content %}
+<nav class="breadcrumb" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="/">Home</a></li>
+    <li aria-current="page">Setup wizard</li>
+  </ol>
+</nav>
+<h1 id="main-content" tabindex="-1">Household setup wizard</h1>
+<p class="lead">Step {{ step }} of 4. Progress saves automatically; you can leave and resume anytime.</p>
+
+<nav class="subnav" aria-label="Wizard steps">
+  <a href="/wizard?step=1&amp;mode={{ mode }}"{% if step == 1 %} aria-current="page"{% endif %}>1. Choose mode</a>
+  <a href="/wizard?step=2&amp;mode={{ mode }}"{% if step == 2 %} aria-current="page"{% endif %}>2. Check network</a>
+  <a href="/wizard?step=3&amp;mode={{ mode }}"{% if step == 3 %} aria-current="page"{% endif %}>3. Protection</a>
+  <a href="/wizard?step=4&amp;mode={{ mode }}"{% if step == 4 %} aria-current="page"{% endif %}>4. Family &amp; verify</a>
+</nav>
+
+{% if step == 1 %}
+<section class="panel">
+  <h2>What would you like to protect?</h2>
+  <div class="device-grid">
+    <div class="device-card">
+      <div class="device-card-title">Protect this computer</div>
+      <p class="hint">Lowest risk trial. Point only this Mac or Linux host at NetKaaval DNS.</p>
+      <a class="btn btn-primary btn-sm" href="/wizard?step=2&amp;mode=host">Choose this mode</a>
+    </div>
+    <div class="device-card">
+      <div class="device-card-title">Try one device</div>
+      <p class="hint">Connect one phone, tablet, or laptop without changing your router.</p>
+      <a class="btn btn-primary btn-sm" href="/wizard?step=2&amp;mode=one-device">Choose this mode</a>
+    </div>
+    <div class="device-card">
+      <div class="device-card-title">Protect my whole home</div>
+      <p class="hint">Configure your router DHCP DNS (for example Deco in router or AP mode) so every device uses NetKaaval.</p>
+      <a class="btn btn-primary btn-sm" href="/wizard?step=2&amp;mode=whole-home">Choose this mode</a>
+    </div>
+  </div>
+  <div class="btn-row spacer-top">
+    <a class="btn btn-secondary" href="/">Cancel</a>
+  </div>
+</section>
+{% else if step == 2 %}
+<section class="panel">
+  <h2>Check your home network</h2>
+  <ul>
+    <li><strong>DNS listener:</strong> <code>{{ dns_listen_label }}</code></li>
+    <li><strong>Active network:</strong> {% if let Some(s) = scan_subnet %}{{ s }}{% else %}Not scanned yet{% endif %}{% if let Some(gw) = gateway_ip %} (router <code>{{ gw }}</code>){% endif %}</li>
+    <li><strong>Upstream resolver:</strong> <code>{{ upstream_label }}</code></li>
+  </ul>
+  <div class="notice notice-warn">
+    <strong>Power and sleep check:</strong> If this host is a laptop, closing the lid or sleeping interrupts DNS for any device pointed at it. Keep it plugged in and awake, or use an always-on Linux mini PC or Raspberry Pi for whole-home DNS.
+  </div>
+  <p class="hint">For whole-home setups, reserve a static DHCP address for this host on your router so its IP never changes.</p>
+  <div class="actions-row">
+    <form class="inline-form" method="post" action="/devices/scan">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button class="btn btn-secondary" type="submit">Retry network scan</button>
+    </form>
+    <a class="btn btn-secondary" href="/guide">Full router guide</a>
+  </div>
+  <div class="btn-row spacer-top">
+    <a class="btn btn-secondary" href="/wizard?step=1&amp;mode={{ mode }}">Back</a>
+    <a class="btn btn-primary" href="/wizard?step=3&amp;mode={{ mode }}">Continue</a>
+    <a class="btn btn-secondary" href="/">Cancel</a>
+  </div>
+</section>
+{% else if step == 3 %}
+<section class="panel">
+  <h2>Choose your protection level</h2>
+  {% if protection_incomplete %}
+  <div class="notice notice-warn" role="status">
+    <strong>Incomplete protection:</strong> No local security blocklist is active and your upstream is a custom resolver. Import a malware/phishing list on <a href="/lists">Blocklists</a> or switch your upstream in <code>netkaaval.conf</code> to a malware-filtering provider such as Quad9 (<code>9.9.9.9:53</code>) or Cloudflare Security (<code>1.1.1.2:53</code>).
+  </div>
+  {% else %}
+  <div class="notice notice-ok" role="status">
+    <strong>Household threat protection active:</strong> {{ active_security_lists }} local security list(s) active{% if let Some(lbl) = protective_upstream %} | Upstream: {{ lbl }}{% endif %}.
+  </div>
+  {% endif %}
+  <p>Registered threat feeds: <strong>{{ feed_count }}</strong>{% if stale_feed_count > 0 %} (<span class="badge badge-warn">{{ stale_feed_count }} stale</span>){% endif %}.</p>
+  <p class="hint">External protective DNS providers receive allowed domain lookups only when configured by you. NetKaaval never enables cloud telemetry or TLS interception.</p>
+  <div class="actions-row">
+    <a class="btn btn-secondary" href="/lists">Manage lists and threat feeds</a>
+    <a class="btn btn-secondary" href="/status#protective-dns">View upstream presets</a>
+  </div>
+  <div class="btn-row spacer-top">
+    <a class="btn btn-secondary" href="/wizard?step=2&amp;mode={{ mode }}">Back</a>
+    <a class="btn btn-primary" href="/wizard?step=4&amp;mode={{ mode }}">Continue</a>
+    <a class="btn btn-secondary" href="/">Cancel</a>
+  </div>
+</section>
+{% else %}
+<section class="panel">
+  <h2>Set up your family and verify filtering</h2>
+  <ol>
+    <li>Open <a href="/devices">Devices</a> to name phones, tablets, TVs, and laptops, and flag any uncertain/private MAC addresses before assigning a profile.</li>
+    <li>Open <a href="/profiles">Profiles</a> to create a group like <strong>Kids</strong>, toggle YouTube/TikTok/Roblox, and keep adult devices on their own profile.</li>
+    <li>Open <a href="/verify">Verify a device</a> to confirm live blocked and allowed lookups from an actual client before trusting a protected badge.</li>
+  </ol>
+  <div class="btn-row spacer-top">
+    <a class="btn btn-secondary" href="/wizard?step=3&amp;mode={{ mode }}">Back</a>
+    <a class="btn btn-primary" href="/verify">Verify a device now</a>
+    <a class="btn btn-secondary" href="/">Finish to Home</a>
+  </div>
+</section>
+{% endif %}
+{% endblock %}

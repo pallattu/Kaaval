@@ -221,6 +221,10 @@ struct HomeTemplate {
     profile_count: usize,
     rule_count: usize,
     new_dns_device_count: usize,
+    dns_observed_count: usize,
+    active_security_lists: usize,
+    threat_protection_active: bool,
+    stale_feed_count: usize,
     allowed_queries: u64,
     blocked_queries: u64,
     total_queries: u64,
@@ -449,13 +453,59 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
             (dc, ips, rc, pr, ov)
         })
         .unwrap_or_default();
-    let new_dns_device_count = state
+    let (dns_observed_count, new_dns_device_count) = state
         .dns_handle
         .as_ref()
         .map(|h| {
-            h.seen_clients()
+            let clients = h.seen_clients();
+            let observed = clients.len();
+            let new_cnt = clients
                 .into_iter()
                 .filter(|(ip, _)| !saved_ips.contains(ip))
+                .count();
+            (observed, new_cnt)
+        })
+        .unwrap_or((0, 0));
+    let active_security_lists = state
+        .lists
+        .lock()
+        .ok()
+        .map(|map| {
+            use netkaaval_policy::lists::ListCategory;
+            map.values()
+                .filter_map(|m| m.active())
+                .filter(|a| {
+                    matches!(
+                        a.metadata.category,
+                        ListCategory::Malware
+                            | ListCategory::Phishing
+                            | ListCategory::Botnet
+                            | ListCategory::MaliciousDomains
+                    )
+                })
+                .count()
+        })
+        .unwrap_or(0);
+    let has_protective_upstream = state
+        .dns_handle
+        .as_ref()
+        .and_then(|h| h.upstream_summary().protective_provider)
+        .is_some();
+    let threat_protection_active = active_security_lists > 0 || has_protective_upstream;
+    let now_u64 = now_unix.max(0) as u64;
+    let stale_feed_count = state
+        .store
+        .lock()
+        .ok()
+        .and_then(|s| {
+            s.get_setting(crate::security_store::THREAT_FEEDS_SETTING)
+                .ok()
+                .flatten()
+        })
+        .map(|r| {
+            crate::security_store::deserialize_feed_sources(&r)
+                .into_iter()
+                .filter(|f| f.enabled && f.is_stale(now_u64))
                 .count()
         })
         .unwrap_or(0);
@@ -497,6 +547,10 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
             profile_count: profiles.len(),
             rule_count,
             new_dns_device_count,
+            dns_observed_count,
+            active_security_lists,
+            threat_protection_active,
+            stale_feed_count,
             allowed_queries: metrics.allowed_queries,
             blocked_queries: metrics.blocked_queries,
             total_queries,
@@ -1783,6 +1837,270 @@ pub(crate) async fn delete_schedule_submit(
             render_schedules_page(&state, &session, None, Some(err), StatusCode::BAD_REQUEST)
         }
     }
+}
+
+#[derive(serde::Deserialize, Default)]
+pub(crate) struct WizardQuery {
+    #[serde(default)]
+    step: u8,
+    #[serde(default)]
+    mode: String,
+}
+
+#[derive(Template)]
+#[template(path = "wizard.html")]
+struct WizardTemplate {
+    title: &'static str,
+    authenticated: bool,
+    active_nav: &'static str,
+    csrf_token: String,
+    step: u8,
+    mode: String,
+    dns_listen_label: String,
+    scan_subnet: Option<String>,
+    gateway_ip: Option<String>,
+    upstream_label: String,
+    protective_upstream: Option<&'static str>,
+    active_security_lists: usize,
+    protection_incomplete: bool,
+    feed_count: usize,
+    stale_feed_count: usize,
+}
+
+pub(crate) async fn wizard_page(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Query(query): Query<WizardQuery>,
+) -> Response {
+    if !state.is_configured() {
+        return Redirect::to("/setup").into_response();
+    }
+    let Some(session) = current_session(&state, &headers) else {
+        return Redirect::to("/login").into_response();
+    };
+    let step = query.step.clamp(1, 4);
+    let mode = match query.mode.trim() {
+        "host" | "one-device" | "whole-home" => query.mode.trim().to_owned(),
+        _ => "whole-home".to_owned(),
+    };
+    let dns_listen_label = state
+        .dns_handle
+        .as_ref()
+        .map(|h| h.local_addr().to_string())
+        .unwrap_or_else(|| "Not attached".to_owned());
+    let (scan_subnet, gateway_ip) = state
+        .last_scan
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .map(|r| {
+            (
+                r.local_subnet.or(r.overview.subnet_cidr),
+                r.overview.gateway_ip.map(|ip| ip.to_string()),
+            )
+        })
+        .unwrap_or((None, None));
+    let (upstream_label, protective_upstream) = state
+        .dns_handle
+        .as_ref()
+        .map(|h| {
+            let s = h.upstream_summary();
+            let servers = s
+                .servers
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            (servers, s.protective_provider)
+        })
+        .unwrap_or_else(|| ("Not attached".to_owned(), None));
+    let active_security_lists = state
+        .lists
+        .lock()
+        .ok()
+        .map(|map| {
+            use netkaaval_policy::lists::ListCategory;
+            map.values()
+                .filter_map(|m| m.active())
+                .filter(|a| {
+                    matches!(
+                        a.metadata.category,
+                        ListCategory::Malware
+                            | ListCategory::Phishing
+                            | ListCategory::Botnet
+                            | ListCategory::MaliciousDomains
+                    )
+                })
+                .count()
+        })
+        .unwrap_or(0);
+    let now_u64 = state.wall_clock.unix_secs().max(0) as u64;
+    let (feed_count, stale_feed_count) = state
+        .store
+        .lock()
+        .ok()
+        .and_then(|s| {
+            s.get_setting(crate::security_store::THREAT_FEEDS_SETTING)
+                .ok()
+                .flatten()
+        })
+        .map(|r| {
+            let list = crate::security_store::deserialize_feed_sources(&r);
+            let stale = list
+                .iter()
+                .filter(|f| f.enabled && f.is_stale(now_u64))
+                .count();
+            (list.len(), stale)
+        })
+        .unwrap_or((0, 0));
+    let protection_incomplete = active_security_lists == 0 && protective_upstream.is_none();
+    render_html(
+        WizardTemplate {
+            title: "Setup wizard",
+            authenticated: true,
+            active_nav: "home",
+            csrf_token: session.csrf_token,
+            step,
+            mode,
+            dns_listen_label,
+            scan_subnet,
+            gateway_ip,
+            upstream_label,
+            protective_upstream,
+            active_security_lists,
+            protection_incomplete,
+            feed_count,
+            stale_feed_count,
+        },
+        StatusCode::OK,
+    )
+}
+
+#[derive(serde::Deserialize, Default)]
+pub(crate) struct VerifyQuery {
+    #[serde(default)]
+    device: String,
+}
+
+struct VerifyDeviceChoice {
+    ip: String,
+    label: String,
+}
+
+#[derive(Template)]
+#[template(path = "verify.html")]
+struct VerifyTemplate {
+    title: &'static str,
+    authenticated: bool,
+    active_nav: &'static str,
+    csrf_token: String,
+    selected_ip: String,
+    known_devices: Vec<VerifyDeviceChoice>,
+    dns_listen_label: String,
+    verified: bool,
+    allowed_count: usize,
+    blocked_count: usize,
+    last_seen_label: String,
+    reason: String,
+}
+
+pub(crate) async fn verify_page(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Query(query): Query<VerifyQuery>,
+) -> Response {
+    if !state.is_configured() {
+        return Redirect::to("/setup").into_response();
+    }
+    let Some(session) = current_session(&state, &headers) else {
+        return Redirect::to("/login").into_response();
+    };
+    let selected_ip = query.device.trim().to_owned();
+    let dns_listen_label = state
+        .dns_handle
+        .as_ref()
+        .map(|h| h.local_addr().to_string())
+        .unwrap_or_else(|| "Not attached".to_owned());
+    let known_devices: Vec<VerifyDeviceChoice> = state
+        .store
+        .lock()
+        .ok()
+        .map(|s| {
+            s.load_devices()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|d| VerifyDeviceChoice {
+                    ip: d.ip.to_string(),
+                    label: format!("{} ({})", d.display_name, d.ip),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let now_unix = state.wall_clock.unix_secs();
+    let (mut verified, mut allowed_count, mut blocked_count, mut last_seen_label, mut reason) = (
+        false,
+        0usize,
+        0usize,
+        "Never".to_owned(),
+        "No DNS lookups have been observed from this address yet. Check its DNS settings, VPN/Private Relay, or Wi-Fi network.".to_owned(),
+    );
+    if let Ok(ip) = selected_ip.parse::<IpAddr>() {
+        if let Some(ref handle) = state.dns_handle {
+            let last_seen = handle
+                .seen_clients()
+                .into_iter()
+                .find(|(addr, _)| *addr == ip)
+                .map(|(_, ts)| ts);
+            for e in handle.activity_log() {
+                if e.client_ip == ip {
+                    if e.action == Action::Block {
+                        blocked_count += 1;
+                    } else {
+                        allowed_count += 1;
+                    }
+                }
+            }
+            if last_seen.is_some() || allowed_count + blocked_count > 0 {
+                verified = true;
+                last_seen_label = last_seen
+                    .map(|ts| format_relative_age(ts, now_unix))
+                    .unwrap_or_else(|| "Recently".to_owned());
+            } else {
+                let is_gateway = state
+                    .last_scan
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.clone())
+                    .and_then(|r| r.overview.gateway_ip)
+                    .map(IpAddr::V4)
+                    == Some(ip);
+                if is_gateway {
+                    reason = "This IP is your router gateway. Shared router DNS proxies cannot prove individual device filtering.".to_owned();
+                }
+            }
+        } else {
+            reason = "DNS resolver is not attached in this session.".to_owned();
+        }
+    } else if !selected_ip.is_empty() {
+        reason = format!("'{selected_ip}' is not a valid IPv4 or IPv6 address.");
+    }
+    render_html(
+        VerifyTemplate {
+            title: "Verify filtering",
+            authenticated: true,
+            active_nav: "devices",
+            csrf_token: session.csrf_token,
+            selected_ip,
+            known_devices,
+            dns_listen_label,
+            verified,
+            allowed_count,
+            blocked_count,
+            last_seen_label,
+            reason,
+        },
+        StatusCode::OK,
+    )
 }
 
 pub(crate) async fn guide_page(State(state): State<Arc<WebState>>, headers: HeaderMap) -> Response {

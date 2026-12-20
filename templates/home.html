@@ -23,23 +23,35 @@
 {% endif %}
 
 <section class="panel">
-  <h2>Network overview</h2>
+  <h2>Service health and household coverage</h2>
   <p>
-    Status:
+    Resolver service:
     {% if global_pause_remaining.is_some() %}
-    <span class="badge badge-warn">Paused</span>
+    <span class="badge badge-warn">Family paused</span>
     {% else if healthy %}
     <span class="badge badge-allow">Running</span>
     {% else %}
     <span class="badge badge-warn">Needs attention</span>
     {% endif %}
+    | Threat protection:
+    {% if threat_protection_active %}
+    <span class="badge badge-allow">Active ({{ active_security_lists }} list(s))</span>
+    {% else %}
+    <span class="badge badge-warn">Incomplete</span>
+    {% endif %}
+    {% if stale_feed_count > 0 %}
+    | <span class="badge badge-warn">{{ stale_feed_count }} stale feed(s)</span>
+    {% endif %}
     | DNS address: <strong>{{ dns_listen_label }}</strong>
   </p>
+  <p class="hint">A running resolver does not guarantee every device uses it. Found {{ device_count }} saved device(s), {{ dns_observed_count }} currently sending DNS to NetKaaval. <a href="/verify">Verify a device</a> or <a href="/wizard">open the setup wizard</a>.</p>
   <div class="quick-actions">
     <form class="inline-form" method="post" action="/devices/scan">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <button class="btn btn-primary" type="submit">Scan my Wi-Fi network</button>
     </form>
+    <a class="btn btn-secondary" href="/wizard">Setup wizard</a>
+    <a class="btn btn-secondary" href="/verify">Verify a device</a>
     <a class="btn btn-secondary" href="/rules">Block or allow a website</a>
     <a class="btn btn-secondary" href="/profiles">Manage family profiles</a>
   </div>

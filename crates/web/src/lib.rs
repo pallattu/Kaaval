@@ -448,6 +448,8 @@ pub fn build_router(state: Arc<WebState>) -> Router {
             post(routes_v2::delete_schedule_submit),
         )
         .route("/guide", get(routes_v2::guide_page))
+        .route("/wizard", get(routes_v2::wizard_page))
+        .route("/verify", get(routes_v2::verify_page))
         .route("/status", get(status_page))
         .route("/diagnostics", post(diagnostics_update_submit))
         .route("/diagnostics/delete", post(diagnostics_delete_submit))
@@ -2368,5 +2370,39 @@ mod tests {
         assert!(status_ok.contains("Protective DNS and upstream coverage"));
         assert!(status_ok.contains("Quad9 (malware filtering)"));
         assert!(status_ok.contains("Cloudflare Security (malware filtering)"));
+
+        // NK-902/907/908/909/910: Setup wizard, device verification, and honest Home coverage.
+        for step in 1..=4 {
+            let wiz = raw_http(
+                addr,
+                &format!(
+                    "GET /wizard?step={step}&mode=whole-home HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+                ),
+            )
+            .await;
+            assert!(wiz.starts_with("HTTP/1.1 200"));
+            assert!(wiz.contains(&format!("Step {step} of 4")));
+        }
+
+        let verify_resp = raw_http(
+            addr,
+            &format!(
+                "GET /verify?device=192.0.2.99 HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(verify_resp.starts_with("HTTP/1.1 200"));
+        assert!(verify_resp.contains("Unable to verify"));
+
+        let home_resp = raw_http(
+            addr,
+            &format!(
+                "GET / HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(home_resp.starts_with("HTTP/1.1 200"));
+        assert!(home_resp.contains("Service health and household coverage"));
+        assert!(home_resp.contains("Threat protection:"));
     }
 }

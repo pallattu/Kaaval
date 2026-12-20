@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block content %}
+<nav class="breadcrumb" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="/">Home</a></li>
+    <li aria-current="page">Verify filtering</li>
+  </ol>
+</nav>
+<h1 id="main-content" tabindex="-1">Verify filtering on a device</h1>
+<p class="lead">A running service alone does not prove a phone or laptop is protected. Select a device below to confirm NetKaaval is actually receiving its DNS lookups.</p>
+
+<section class="panel">
+  <h2>Check a client</h2>
+  <form class="inline-row" method="get" action="/verify">
+    <div class="field">
+      <label for="verify_device">Device IP address</label>
+      <input id="verify_device" name="device" type="text" value="{{ selected_ip }}" placeholder="192.168.68.51" required>
+    </div>
+    <button class="btn btn-primary" type="submit">Check status</button>
+  </form>
+  {% if !known_devices.is_empty() %}
+  <div class="btn-row spacer-top">
+    <span class="hint">Quick pick:</span>
+    {% for d in known_devices %}
+    <a class="btn btn-secondary btn-sm" href="/verify?device={{ d.ip }}">{{ d.label }}</a>
+    {% endfor %}
+  </div>
+  {% endif %}
+</section>
+
+{% if !selected_ip.is_empty() %}
+<section class="panel">
+  <h2>Verification result for <code>{{ selected_ip }}</code></h2>
+  {% if verified %}
+  <div class="notice notice-ok" role="status">
+    <strong>DNS traffic verified.</strong> Observed {{ allowed_count }} allowed and {{ blocked_count }} blocked lookup(s) from <code>{{ selected_ip }}</code> (last seen {{ last_seen_label }}).
+  </div>
+  {% else %}
+  <div class="notice notice-warn" role="status">
+    <strong>Unable to verify.</strong> {{ reason }}
+  </div>
+  {% endif %}
+  <h3>Safe manual check from that device</h3>
+  <ol>
+    <li>Confirm the device DNS server is set to <code>{{ dns_listen_label }}</code> (turn off Private Relay / Secure DNS / VPN temporarily if testing).</li>
+    <li>Open a harmless allowed site (for example <code>example.com</code>) and refresh this page to confirm the allowed counter rises.</li>
+    <li>Add a harmless test rule on <a href="/rules">Rules</a> (such as <code>test-block.example</code>) and confirm the lookup is blocked before removing it.</li>
+  </ol>
+  <p class="hint">Shared router DNS proxies mask which individual device sent a query, so NetKaaval marks them uncertain instead of claiming verified per-device protection.</p>
+</section>
+{% endif %}
+{% endblock %}
