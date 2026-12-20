@@ -68,6 +68,31 @@
   </div>
 </div>
 
+<section class="panel" id="protective-dns">
+  <h2>Protective DNS and upstream coverage</h2>
+  {% if let Some(warn) = coverage_gap_warning %}
+  <div class="notice notice-warn" role="status">{{ warn }}</div>
+  {% endif %}
+  <p>
+    Provider receiving allowed queries: <code>{{ upstream_servers_label }}</code>
+    {% if let Some(label) = upstream_protective_label %}
+    <span class="badge badge-allow">{{ label }}</span>
+    {% else %}
+    <span class="badge badge-warn">Custom upstream</span>
+    {% endif %}
+  </p>
+  <p>Transport: <strong>{{ upstream_transport_label }}</strong> | Active local security lists: <strong>{{ active_security_lists }}</strong> (<a href="/lists">manage lists</a>)</p>
+  <p class="hint">Fallback behavior: {{ upstream_fallback_behavior }}</p>
+  <details class="confirm-inline">
+    <summary class="btn btn-secondary btn-sm">View protective upstream presets for netkaaval.conf</summary>
+    <div class="confirm-box">
+      <p><strong>Quad9 (malware filtering):</strong> <code>upstreams = 9.9.9.9:53, 149.112.112.112:53</code> (or DoT port 853 with <code>upstream_tls_server_name = dns.quad9.net</code>)</p>
+      <p><strong>Cloudflare Security (malware filtering):</strong> <code>upstreams = 1.1.1.2:53, 1.0.0.2:53</code> (or DoT port 853 with <code>upstream_tls_server_name = security.cloudflare-dns.com</code>)</p>
+      <p><strong>Cloudflare Family (malware + adult filtering):</strong> <code>upstreams = 1.1.1.3:53, 1.0.0.3:53</code> (or DoT port 853 with <code>upstream_tls_server_name = family.cloudflare-dns.com</code>)</p>
+    </div>
+  </details>
+</section>
+
 <section class="panel">
   <h2 id="privacy-heading">Privacy and diagnostics</h2>
   <p>In-memory DNS activity log (last 24 hours, requested domains only) is <strong>{% if activity_log_enabled %}enabled by default{% else %}paused{% endif %}</strong>. Manage or clear it on the <a href="/activity">Activity</a> page.</p>

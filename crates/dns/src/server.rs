@@ -351,10 +351,85 @@ pub struct DnsHandle {
     shutdown_tx: watch::Sender<bool>,
 }
 
+/// Read-only summary of active upstream DNS forwarding and fallback behavior (NK-806).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UpstreamSummary {
+    pub servers: Vec<SocketAddr>,
+    pub tls_server_name: Option<String>,
+    pub protective_provider: Option<&'static str>,
+    pub fallback_behavior: &'static str,
+}
+
+/// Identify well-known malware-filtering DNS upstream providers by IP or DoT hostname.
+pub fn classify_protective_upstream(
+    servers: &[SocketAddr],
+    tls_server_name: Option<&str>,
+) -> Option<&'static str> {
+    if let Some(host) = tls_server_name {
+        let h = host.trim().to_ascii_lowercase();
+        if h == "dns.quad9.net" || h == "dns11.quad9.net" {
+            return Some("Quad9 (malware filtering)");
+        }
+        if h == "security.cloudflare-dns.com" {
+            return Some("Cloudflare Security (malware filtering)");
+        }
+        if h == "family.cloudflare-dns.com" {
+            return Some("Cloudflare Family (malware + adult filtering)");
+        }
+        if h == "family.adguard-dns.com" {
+            return Some("AdGuard Family (malware + adult filtering)");
+        }
+        if h == "dns.adguard-dns.com" {
+            return Some("AdGuard DNS (ad + tracker filtering)");
+        }
+    }
+    for addr in servers {
+        match addr.ip().to_string().as_str() {
+            "9.9.9.9" | "149.112.112.112" | "2620:fe::fe" | "2620:fe::9" => {
+                return Some("Quad9 (malware filtering)");
+            }
+            "1.1.1.2" | "1.0.0.2" | "2606:4700:4700::1112" | "2606:4700:4700::1002" => {
+                return Some("Cloudflare Security (malware filtering)");
+            }
+            "1.1.1.3" | "1.0.0.3" | "2606:4700:4700::1113" | "2606:4700:4700::1003" => {
+                return Some("Cloudflare Family (malware + adult filtering)");
+            }
+            "94.140.14.15" | "94.140.15.16" => {
+                return Some("AdGuard Family (malware + adult filtering)");
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 impl DnsHandle {
     /// Actual bound loopback address and port.
     pub fn local_addr(&self) -> SocketAddr {
         self.local_addr
+    }
+
+    /// Describe which upstream servers receive allowed queries and how failure is handled.
+    pub fn upstream_summary(&self) -> UpstreamSummary {
+        let tls_server_name = self
+            .state
+            .upstream
+            .tls
+            .as_ref()
+            .map(|t| t.server_name.clone());
+        let protective_provider =
+            classify_protective_upstream(&self.state.upstream.servers, tls_server_name.as_deref());
+        let fallback_behavior = if tls_server_name.is_some() {
+            "Encrypted DNS-over-TLS only; retries configured servers and returns SERVFAIL on failure. Never downgrades to plaintext UDP/TCP or an unfiltered OS resolver."
+        } else {
+            "Tries configured upstream servers only and returns SERVFAIL on failure. Never switches silently to an unfiltered or OS resolver."
+        };
+        UpstreamSummary {
+            servers: self.state.upstream.servers.clone(),
+            tls_server_name,
+            protective_provider,
+            fallback_behavior,
+        }
     }
 
     /// Atomically swap in a validated policy snapshot without dropping traffic.
@@ -1473,6 +1548,32 @@ mod tests {
         assert_eq!(log[0].domain, "b.example");
         assert_eq!(log[1].domain, "c.example");
         assert_eq!(log[2].domain, "d.example");
+    }
+
+    #[test]
+    fn classifies_protective_upstreams_and_custom_resolvers() {
+        let q9: SocketAddr = "9.9.9.9:53".parse().unwrap();
+        let cf_sec: SocketAddr = "1.1.1.2:53".parse().unwrap();
+        let cf_fam: SocketAddr = "1.1.1.3:53".parse().unwrap();
+        let custom: SocketAddr = "127.0.0.1:5355".parse().unwrap();
+
+        assert_eq!(
+            classify_protective_upstream(&[q9], None),
+            Some("Quad9 (malware filtering)")
+        );
+        assert_eq!(
+            classify_protective_upstream(&[cf_sec], None),
+            Some("Cloudflare Security (malware filtering)")
+        );
+        assert_eq!(
+            classify_protective_upstream(&[cf_fam], None),
+            Some("Cloudflare Family (malware + adult filtering)")
+        );
+        assert_eq!(
+            classify_protective_upstream(&[custom], Some("dns.quad9.net")),
+            Some("Quad9 (malware filtering)")
+        );
+        assert_eq!(classify_protective_upstream(&[custom], None), None);
     }
 
     #[test]

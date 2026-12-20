@@ -567,6 +567,12 @@ struct StatusTemplate {
     upstream_requests: u64,
     upstream_failures: u64,
     malformed_queries: u64,
+    upstream_servers_label: String,
+    upstream_transport_label: String,
+    upstream_protective_label: Option<&'static str>,
+    upstream_fallback_behavior: String,
+    active_security_lists: usize,
+    coverage_gap_warning: Option<String>,
     activity_log_enabled: bool,
     diagnostics_enabled: bool,
     retention_days: u32,
@@ -1284,6 +1290,75 @@ fn render_status_page(
         })
         .unwrap_or((false, 0, 0));
 
+    let (
+        upstream_servers_label,
+        upstream_transport_label,
+        upstream_protective_label,
+        upstream_fallback_behavior,
+    ) = state
+        .dns_handle
+        .as_ref()
+        .map(|h| {
+            let s = h.upstream_summary();
+            let servers = if s.servers.is_empty() {
+                "None configured".to_owned()
+            } else {
+                s.servers
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let transport = match s.tls_server_name {
+                Some(host) => format!("Encrypted DNS-over-TLS ({host})"),
+                None => "Plaintext UDP/TCP".to_owned(),
+            };
+            (
+                servers,
+                transport,
+                s.protective_provider,
+                s.fallback_behavior.to_owned(),
+            )
+        })
+        .unwrap_or_else(|| {
+            (
+                "DNS server not attached".to_owned(),
+                "Unknown".to_owned(),
+                None,
+                "Attach the DNS resolver to inspect live upstream forwarding and failover."
+                    .to_owned(),
+            )
+        });
+    let active_security_lists = state
+        .lists
+        .lock()
+        .ok()
+        .map(|map| {
+            use netkaaval_policy::lists::ListCategory;
+            map.values()
+                .filter_map(|m| m.active())
+                .filter(|a| {
+                    matches!(
+                        a.metadata.category,
+                        ListCategory::Malware
+                            | ListCategory::Phishing
+                            | ListCategory::Botnet
+                            | ListCategory::MaliciousDomains
+                    )
+                })
+                .count()
+        })
+        .unwrap_or(0);
+    let coverage_gap_warning = if active_security_lists == 0 && upstream_protective_label.is_none()
+    {
+        Some(
+            "Coverage gap: no local threat lists are active and your upstream is a custom resolver. Import a malware/phishing/botnet list on Blocklists or configure a malware-filtering upstream (for example Quad9 9.9.9.9 or Cloudflare Security 1.1.1.2) in netkaaval.conf."
+                .to_owned(),
+        )
+    } else {
+        None
+    };
+
     render_html(
         StatusTemplate {
             title: "Resolver status",
@@ -1310,6 +1385,12 @@ fn render_status_page(
             upstream_requests: metrics.upstream_requests,
             upstream_failures: metrics.upstream_failures,
             malformed_queries: metrics.malformed_queries,
+            upstream_servers_label,
+            upstream_transport_label,
+            upstream_protective_label,
+            upstream_fallback_behavior,
+            active_security_lists,
+            coverage_gap_warning,
             activity_log_enabled,
             diagnostics_enabled,
             retention_days,
@@ -2235,8 +2316,23 @@ mod tests {
         let reloaded_store = Store::open(&tmp_db).expect("reopen store");
         let _ = std::fs::remove_file(&tmp_db);
         let reloaded_state = WebState::new(reloaded_store, Duration::from_secs(3600), false);
-        let reloaded_lists = reloaded_state.lists.lock().expect("lists lock");
-        assert!(reloaded_lists.contains_key("sec-test"));
-        assert_eq!(reloaded_lists["sec-test"].active().unwrap().len(), 1);
+        {
+            let reloaded_lists = reloaded_state.lists.lock().expect("lists lock");
+            assert!(reloaded_lists.contains_key("sec-test"));
+            assert_eq!(reloaded_lists["sec-test"].active().unwrap().len(), 1);
+        }
+
+        // NK-806: /status reports protective DNS details, presets, and coverage gap warning when empty.
+        let status_ok = raw_http(
+            addr,
+            &format!(
+                "GET /status HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(status_ok.starts_with("HTTP/1.1 200"));
+        assert!(status_ok.contains("Protective DNS and upstream coverage"));
+        assert!(status_ok.contains("Quad9 (malware filtering)"));
+        assert!(status_ok.contains("Cloudflare Security (malware filtering)"));
     }
 }

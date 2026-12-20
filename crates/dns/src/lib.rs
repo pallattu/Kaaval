@@ -14,8 +14,8 @@ pub use runtime_policy::{
     ClientCidr, DynamicProfileResolver, ScheduleState, SystemWallClock, WallClock,
 };
 pub use server::{
-    ActivityEntry, BlockResponseMode, ClientMapProfileResolver, DnsConfig, DnsError, DnsHandle,
-    DnsMetricsSnapshot, DnsServer, ProfileResolver, StaticProfileResolver, UpstreamConfig,
-    UpstreamTlsConfig, DEFAULT_ACTIVITY_RETENTION_SECS, DEFAULT_LOOPBACK_PORT,
-    MAX_ACTIVITY_LOG_ENTRIES,
+    classify_protective_upstream, ActivityEntry, BlockResponseMode, ClientMapProfileResolver,
+    DnsConfig, DnsError, DnsHandle, DnsMetricsSnapshot, DnsServer, ProfileResolver,
+    StaticProfileResolver, UpstreamConfig, UpstreamSummary, UpstreamTlsConfig,
+    DEFAULT_ACTIVITY_RETENTION_SECS, DEFAULT_LOOPBACK_PORT, MAX_ACTIVITY_LOG_ENTRIES,
 };
