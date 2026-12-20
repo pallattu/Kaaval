@@ -11,6 +11,7 @@ pub enum ServiceCategory {
     Video,
     Social,
     Gaming,
+    BypassProtection,
 }
 
 /// Curated domain set and documented side effects for a household service group.
@@ -65,6 +66,22 @@ pub const BUILTIN_SERVICE_GROUPS: &[ServiceGroup] = &[
             "*.rbx.com",
         ],
         side_effect_note: "Blocks both browser and native client logins, game discovery, and asset downloads. Individual experiences inside Roblox cannot be filtered via DNS.",
+        supports_individual_item_filtering: false,
+    },
+    ServiceGroup {
+        id: "bypass-protection",
+        display_name: "Encrypted DNS & Relay Bypass",
+        category: ServiceCategory::BypassProtection,
+        patterns: &[
+            "use-application-dns.net",
+            "mask.icloud.com",
+            "mask-h2.icloud.com",
+            "dns.google",
+            "dns.quad9.net",
+            "cloudflare-dns.com",
+            "*.dns.nextdns.io",
+        ],
+        side_effect_note: "Signals Firefox DoH and iCloud Private Relay to use local DNS filtering. Devices using a full VPN or cellular data can still bypass DNS filtering. Blocking public DoH hostnames may affect apps configured to use them directly.",
         supports_individual_item_filtering: false,
     },
 ];
@@ -131,6 +148,25 @@ mod tests {
         assert!(!group_matches_domain(
             rbx,
             &DomainName::parse("myroblox.com").unwrap()
+        ));
+
+        let bypass = find_service_group("bypass-protection").unwrap();
+        assert_eq!(bypass.category, ServiceCategory::BypassProtection);
+        assert!(group_matches_domain(
+            bypass,
+            &DomainName::parse("use-application-dns.net").unwrap()
+        ));
+        assert!(group_matches_domain(
+            bypass,
+            &DomainName::parse("mask.icloud.com").unwrap()
+        ));
+        assert!(group_matches_domain(
+            bypass,
+            &DomainName::parse("abc123.dns.nextdns.io").unwrap()
+        ));
+        assert!(!group_matches_domain(
+            bypass,
+            &DomainName::parse("icloud.com").unwrap()
         ));
 
         for group in BUILTIN_SERVICE_GROUPS {
