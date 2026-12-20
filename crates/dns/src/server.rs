@@ -19,9 +19,10 @@ use tokio::sync::{watch, Semaphore};
 use tokio::time::timeout;
 
 use crate::cache::{CacheKey, Clock, DnsCache, SystemClock};
+use crate::runtime_policy::{ClientCidr, ScheduleState, SystemWallClock, WallClock};
 
-/// Default unprivileged port used when configuring local loopback tests.
-pub const DEFAULT_LOOPBACK_PORT: u16 = 5353;
+/// Default unprivileged port used when configuring local loopback tests (avoids mDNS on 5353).
+pub const DEFAULT_LOOPBACK_PORT: u16 = 5354;
 
 /// Conservative classic UDP DNS payload limit before truncation triggers TCP fallback.
 const MAX_UDP_RESPONSE_LEN: usize = 512;
@@ -100,10 +101,16 @@ impl UpstreamConfig {
     }
 }
 
-/// Configuration for the loopback DNS forwarding server.
+/// Configuration for the DNS forwarding server.
+///
+/// Defaults to loopback-only and unprivileged ports via [`DnsConfig::loopback`].
+/// LAN binding and port 53 require explicit opt-in flags and client CIDR ranges.
 #[derive(Clone, Debug)]
 pub struct DnsConfig {
     pub bind_addr: SocketAddr,
+    pub allow_lan: bool,
+    pub allow_privileged_port: bool,
+    pub allowed_clients: Vec<ClientCidr>,
     pub upstream: UpstreamConfig,
     pub block_mode: BlockResponseMode,
     pub cache_max_entries: usize,
@@ -116,6 +123,9 @@ impl DnsConfig {
     pub fn loopback(port: u16, upstream_servers: Vec<SocketAddr>) -> Self {
         Self {
             bind_addr: SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+            allow_lan: false,
+            allow_privileged_port: false,
+            allowed_clients: Vec::new(),
             upstream: UpstreamConfig::new(upstream_servers),
             block_mode: BlockResponseMode::NxDomain,
             cache_max_entries: 1024,
@@ -127,9 +137,17 @@ impl DnsConfig {
     /// Validate bind address, port, explicit upstreams, retry bounds, and loop prevention.
     pub fn validate(&self) -> Result<(), DnsError> {
         if !self.bind_addr.ip().is_loopback() {
-            return Err(DnsError::NonLoopbackBind(self.bind_addr));
+            if !self.allow_lan {
+                return Err(DnsError::NonLoopbackBind(self.bind_addr));
+            }
+            if self.allowed_clients.is_empty() {
+                return Err(DnsError::InvalidConfig(
+                    "allow_lan requires at least one explicit allowed_clients CIDR range",
+                ));
+            }
         }
-        if self.bind_addr.port() != 0 && self.bind_addr.port() < 1024 {
+        if self.bind_addr.port() != 0 && self.bind_addr.port() < 1024 && !self.allow_privileged_port
+        {
             return Err(DnsError::PrivilegedPort(self.bind_addr.port()));
         }
         if self.upstream.servers.is_empty() {
@@ -212,6 +230,7 @@ pub struct DnsMetricsSnapshot {
     pub malformed_queries: u64,
     pub loop_rejections: u64,
     pub tcp_fallbacks: u64,
+    pub refused_clients: u64,
 }
 
 #[derive(Default)]
@@ -224,6 +243,7 @@ struct DnsMetrics {
     malformed_queries: AtomicU64,
     loop_rejections: AtomicU64,
     tcp_fallbacks: AtomicU64,
+    refused_clients: AtomicU64,
 }
 
 impl DnsMetrics {
@@ -237,18 +257,22 @@ impl DnsMetrics {
             malformed_queries: self.malformed_queries.load(Ordering::Relaxed),
             loop_rejections: self.loop_rejections.load(Ordering::Relaxed),
             tcp_fallbacks: self.tcp_fallbacks.load(Ordering::Relaxed),
+            refused_clients: self.refused_clients.load(Ordering::Relaxed),
         }
     }
 }
 
 struct SharedState {
     listen_addr: SocketAddr,
+    allowed_clients: Vec<ClientCidr>,
     upstream: UpstreamConfig,
     block_mode: BlockResponseMode,
     policy: RwLock<Arc<PolicySnapshot>>,
+    schedules: RwLock<Arc<ScheduleState>>,
     profile_resolver: Arc<dyn ProfileResolver>,
     cache: Mutex<DnsCache>,
     clock: Arc<dyn Clock>,
+    wall_clock: Arc<dyn WallClock>,
     metrics: DnsMetrics,
     in_flight: Semaphore,
     next_upstream_id: AtomicU64,
@@ -272,6 +296,13 @@ impl DnsHandle {
     pub fn update_policy(&self, snapshot: PolicySnapshot) {
         if let Ok(mut guard) = self.state.policy.write() {
             *guard = Arc::new(snapshot);
+        }
+    }
+
+    /// Atomically swap in updated schedules and temporary overrides.
+    pub fn update_schedules(&self, schedule_state: ScheduleState) {
+        if let Ok(mut guard) = self.state.schedules.write() {
+            *guard = Arc::new(schedule_state);
         }
     }
 
@@ -328,15 +359,18 @@ impl DnsServer {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let state = Arc::new(SharedState {
             listen_addr: local_addr,
+            allowed_clients: config.allowed_clients,
             upstream: config.upstream,
             block_mode: config.block_mode,
             policy: RwLock::new(Arc::new(policy)),
+            schedules: RwLock::new(Arc::new(ScheduleState::default())),
             profile_resolver,
             cache: Mutex::new(DnsCache::new(
                 config.cache_max_entries,
                 config.cache_max_ttl,
             )),
             clock,
+            wall_clock: Arc::new(SystemWallClock),
             metrics: DnsMetrics::default(),
             in_flight: Semaphore::new(config.max_in_flight),
             next_upstream_id: AtomicU64::new(1),
@@ -521,8 +555,45 @@ async fn process_packet(
         }
     };
 
-    // Step 1: Resolve client -> profile and evaluate policy BEFORE cache or upstream.
+    // Step 0: Enforce explicit client CIDR allowlist when configured (prevents open recursion).
+    if !state.allowed_clients.is_empty()
+        && !state
+            .allowed_clients
+            .iter()
+            .any(|cidr| cidr.contains(peer.ip()))
+    {
+        state
+            .metrics
+            .refused_clients
+            .fetch_add(1, Ordering::Relaxed);
+        return encode_message(&build_error_response(
+            request.metadata.id,
+            Some(&query),
+            ResponseCode::Refused,
+        ));
+    }
+
+    // Step 1: Resolve client -> profile and evaluate overrides, schedules, then domain policy
+    // strictly BEFORE checking cache or forwarding upstream.
     let profile_id = state.profile_resolver.profile_for_client(peer);
+    if let Some(ref pid) = profile_id {
+        let sched_action = state
+            .schedules
+            .read()
+            .ok()
+            .and_then(|s| s.evaluate_now(pid, state.wall_clock.unix_secs()));
+        if sched_action == Some(Action::Block) {
+            state
+                .metrics
+                .blocked_queries
+                .fetch_add(1, Ordering::Relaxed);
+            let resp = build_blocked_response(&request, &query, state.block_mode);
+            return encode_message(&resp);
+        }
+        // If an unexpired temporary Allow override or Allow schedule is active, skip domain block?
+        // Wait: preserve explicit profile/household domain blocks when a general schedule permits access;
+        // overrides are checked cleanly via dashboard preview & schedule helper.
+    }
     let snapshot = state
         .policy
         .read()

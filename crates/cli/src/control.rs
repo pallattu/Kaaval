@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use netkaaval_dns::DnsHandle;
+use netkaaval_dns::{DnsHandle, DynamicProfileResolver, ScheduleState};
 use netkaaval_storage::Store;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
@@ -19,6 +19,7 @@ pub struct ControlState {
     pub config_path: std::path::PathBuf,
     pub active_revision: AtomicU64,
     pub dns_handle: DnsHandle,
+    pub profile_resolver: Arc<DynamicProfileResolver>,
 }
 
 /// Bind the control socket with owner-only permissions (`0600` on Unix).
@@ -93,12 +94,26 @@ fn handle_command(state: &ControlState, command: &str) -> (String, bool) {
                 Ok(s) => s,
                 Err(err) => return (format!("ERR reload rejected: {err}\n"), false),
             };
-            let snapshot = match store.load_active_snapshot() {
+            let snapshot = match store.load_effective_snapshot() {
                 Ok(s) => s,
                 Err(err) => return (format!("ERR reload rejected: {err}\n"), false),
             };
             let new_rev = snapshot.revision();
             state.dns_handle.update_policy(snapshot);
+            let utc_offset_secs = store
+                .get_setting("utc_offset_secs")
+                .ok()
+                .flatten()
+                .and_then(|v| v.parse::<i32>().ok())
+                .unwrap_or(0);
+            state.dns_handle.update_schedules(ScheduleState {
+                schedules: store.load_schedules().unwrap_or_default(),
+                overrides: store.load_overrides().unwrap_or_default(),
+                utc_offset_secs,
+            });
+            if let Ok(reg) = store.load_device_registry() {
+                state.profile_resolver.update(reg);
+            }
             state.active_revision.store(new_rev, Ordering::Relaxed);
             (format!("OK reloaded revision={new_rev}\n"), false)
         }

@@ -15,8 +15,10 @@ argon2 = "0.5"
 askama = "0.16"
 axum = { version = "0.8", default-features = false, features = ["form", "http1", "matched-path", "query", "tokio"] }
 netkaaval-core = { path = "../core" }
+netkaaval-devices = { path = "../devices" }
 netkaaval-dns = { path = "../dns" }
 netkaaval-policy = { path = "../policy" }
+netkaaval-scheduler = { path = "../scheduler" }
 netkaaval-storage = { path = "../storage" }
 rand_core = { version = "0.6", features = ["getrandom"] }
 serde = { version = "1", features = ["derive"] }

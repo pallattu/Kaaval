@@ -1,5 +1,7 @@
 //! Persist versioned policy snapshots and local settings. Own schema migrations.
 
+mod v2;
+
 use std::fmt;
 use std::path::Path;
 
@@ -8,8 +10,10 @@ use netkaaval_policy::{PolicyError, PolicySnapshot, ProfilePolicy};
 use rusqlite::backup::Backup;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 
+pub use v2::{StoredDevice, StoredServiceGroup};
+
 /// Latest SQLite schema version supported by this crate.
-pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 
 const MIGRATION_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -202,14 +206,7 @@ impl Store {
         let validated = PolicySnapshot::new(next_rev, household_default, profiles.clone(), rules)?;
 
         tx.execute("DELETE FROM rules", [])?;
-        tx.execute("DELETE FROM profiles", [])?;
-
-        for profile in &profiles {
-            tx.execute(
-                "INSERT INTO profiles (id, default_action) VALUES (?1, ?2)",
-                params![profile.id.as_str(), action_to_str(profile.default_action)],
-            )?;
-        }
+        v2::sync_profiles_preserving_fks(&tx, &profiles)?;
 
         for rule in validated.rules() {
             let (scope_kind, profile_id) = match &rule.scope {
@@ -374,6 +371,12 @@ fn run_migrations(conn: &mut Connection) -> Result<(), StorageError> {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(MIGRATION_V1)?;
         tx.execute("INSERT INTO schema_migrations (version) VALUES (1)", [])?;
+        tx.commit()?;
+    }
+    if current < 2 {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(v2::MIGRATION_V2)?;
+        tx.execute("INSERT INTO schema_migrations (version) VALUES (2)", [])?;
         tx.commit()?;
     }
     Ok(())
@@ -684,5 +687,98 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn v2_persists_profiles_devices_groups_schedules_and_overrides() {
+        let mut store = Store::open_in_memory().unwrap();
+        assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+
+        let kids = ProfileId::new("kids").unwrap();
+        store
+            .upsert_profile(ProfilePolicy {
+                id: kids.clone(),
+                default_action: Action::Allow,
+            })
+            .unwrap();
+        store
+            .set_service_group(
+                &RuleScope::Profile(kids.clone()),
+                "youtube",
+                Some(Action::Block),
+            )
+            .unwrap();
+        let eff = store.load_effective_snapshot().unwrap();
+        assert_eq!(
+            eff.evaluate_str(Some(&kids), "www.youtube.com")
+                .unwrap()
+                .action,
+            Action::Block
+        );
+        // Base user rules list stays uncluttered.
+        assert!(store.load_active_snapshot().unwrap().rules().is_empty());
+
+        let dev = StoredDevice {
+            id: netkaaval_devices::DeviceId::new("kids-ipad").unwrap(),
+            display_name: "Kids iPad".to_owned(),
+            profile_id: Some(kids.clone()),
+            mac: netkaaval_devices::MacAddr::parse("00:11:22:33:44:55"),
+            ip: "192.0.2.25".parse().unwrap(),
+        };
+        store.upsert_device(&dev).unwrap();
+        let reg = store.load_device_registry().unwrap();
+        assert_eq!(
+            reg.resolve_client("192.0.2.25".parse().unwrap()).profile_id,
+            Some(kids.clone())
+        );
+
+        let sched = netkaaval_scheduler::ScheduleRule {
+            id: "bedtime".to_owned(),
+            profile_id: kids.clone(),
+            action: Action::Block,
+            window: netkaaval_scheduler::TimeWindow::new(
+                netkaaval_scheduler::DaySet::Weekdays,
+                22,
+                0,
+                7,
+                0,
+            )
+            .unwrap(),
+        };
+        store.upsert_schedule(&sched).unwrap();
+        assert_eq!(store.load_schedules().unwrap().len(), 1);
+
+        let ov = netkaaval_scheduler::TemporaryOverride {
+            id: "pause-kids".to_owned(),
+            profile_id: kids.clone(),
+            action: Action::Block,
+            expires_at_unix: 9999,
+            note: Some("Dinner".to_owned()),
+        };
+        store.upsert_override(&ov).unwrap();
+        assert_eq!(store.load_overrides().unwrap().len(), 1);
+
+        // Updating profile default must NOT cascade-delete its schedules/devices/overrides.
+        store
+            .upsert_profile(ProfilePolicy {
+                id: kids.clone(),
+                default_action: Action::Block,
+            })
+            .unwrap();
+        assert_eq!(store.load_schedules().unwrap().len(), 1);
+        assert_eq!(store.load_overrides().unwrap().len(), 1);
+        assert_eq!(store.load_devices().unwrap().len(), 1);
+
+        // Toggling YouTube off lifts the block.
+        store
+            .set_service_group(&RuleScope::Profile(kids.clone()), "youtube", None)
+            .unwrap();
+        let eff2 = store.load_effective_snapshot().unwrap();
+        assert_eq!(
+            eff2.evaluate_str(Some(&kids), "www.youtube.com")
+                .unwrap()
+                .action,
+            Action::Block // profile default is now Block
+        );
     }
 }

@@ -1,0 +1,1039 @@
+//! Dashboard routes for Home overview, network scan, devices, profiles, schedules, and setup guide.
+
+use std::net::IpAddr;
+use std::sync::Arc;
+
+use askama::Template;
+use axum::extract::{Form, Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Redirect, Response};
+use netkaaval_core::{Action, ProfileId, RuleScope};
+use netkaaval_devices::{lookup_vendor, DeviceId, MacAddr};
+use netkaaval_policy::groups::BUILTIN_SERVICE_GROUPS;
+use netkaaval_policy::ProfilePolicy;
+use netkaaval_scheduler::{DaySet, ScheduleRule, TemporaryOverride, TimeWindow};
+use netkaaval_storage::StoredDevice;
+
+use crate::{
+    current_session, parse_action, render_html, slugify_id, validate_mutation, CsrfForm, Session,
+    WebState,
+};
+
+pub const UTC_OFFSET_SETTING: &str = "utc_offset_secs";
+
+struct TzOption {
+    offset_secs: i32,
+    label: &'static str,
+}
+
+const TIMEZONE_OPTIONS: &[TzOption] = &[
+    TzOption {
+        offset_secs: -8 * 3600,
+        label: "UTC-08:00 (Pacific Standard)",
+    },
+    TzOption {
+        offset_secs: -7 * 3600,
+        label: "UTC-07:00 (Mountain Standard / PDT)",
+    },
+    TzOption {
+        offset_secs: -6 * 3600,
+        label: "UTC-06:00 (Central Standard / MDT)",
+    },
+    TzOption {
+        offset_secs: -5 * 3600,
+        label: "UTC-05:00 (Eastern Standard / CDT)",
+    },
+    TzOption {
+        offset_secs: -4 * 3600,
+        label: "UTC-04:00 (Atlantic / EDT)",
+    },
+    TzOption {
+        offset_secs: 0,
+        label: "UTC+00:00 (UTC / UK GMT)",
+    },
+    TzOption {
+        offset_secs: 3600,
+        label: "UTC+01:00 (Central Europe / BST)",
+    },
+    TzOption {
+        offset_secs: 5 * 3600 + 1800,
+        label: "UTC+05:30 (India Standard)",
+    },
+    TzOption {
+        offset_secs: 8 * 3600,
+        label: "UTC+08:00 (Singapore / AWST)",
+    },
+    TzOption {
+        offset_secs: 10 * 3600,
+        label: "UTC+10:00 (Australia East)",
+    },
+];
+
+struct HomeProfileCard {
+    id: String,
+    pause_status: Option<String>,
+}
+
+#[derive(Template)]
+#[template(path = "home.html")]
+struct HomeTemplate {
+    title: &'static str,
+    authenticated: bool,
+    active_nav: &'static str,
+    csrf_token: String,
+    healthy: bool,
+    dns_listen_label: String,
+    device_count: usize,
+    profile_count: usize,
+    rule_count: usize,
+    blocked_queries: u64,
+    profiles: Vec<HomeProfileCard>,
+}
+
+struct GroupToggleRow {
+    id: &'static str,
+    display_name: &'static str,
+    note: &'static str,
+    blocked: bool,
+}
+
+struct ProfileCard {
+    id: String,
+    is_allowlist_only: bool,
+    pause_status: Option<String>,
+    groups: Vec<GroupToggleRow>,
+}
+
+#[derive(Template)]
+#[template(path = "profiles.html")]
+struct ProfilesTemplate {
+    title: &'static str,
+    authenticated: bool,
+    active_nav: &'static str,
+    csrf_token: String,
+    profiles: Vec<ProfileCard>,
+    flash: Option<String>,
+    error: Option<String>,
+}
+
+struct DiscoveredRow {
+    ip: String,
+    mac: String,
+    vendor: String,
+    suggested_name: String,
+    is_private_mac: bool,
+    interface: String,
+    already_added: bool,
+}
+
+struct DeviceRow {
+    id: String,
+    display_name: String,
+    ip: String,
+    mac: String,
+    vendor: String,
+    profile_label: String,
+    private_mac_warning: bool,
+}
+
+#[derive(Template)]
+#[template(path = "devices.html")]
+struct DevicesTemplate {
+    title: &'static str,
+    authenticated: bool,
+    active_nav: &'static str,
+    csrf_token: String,
+    profile_ids: Vec<String>,
+    devices: Vec<DeviceRow>,
+    scan_subnet: Option<String>,
+    scan_note: Option<String>,
+    discovered: Vec<DiscoveredRow>,
+    flash: Option<String>,
+    error: Option<String>,
+}
+
+struct ScheduleRow {
+    id: String,
+    profile_id: String,
+    days: String,
+    window: String,
+    is_allow: bool,
+}
+
+#[derive(Template)]
+#[template(path = "schedules.html")]
+struct SchedulesTemplate {
+    title: &'static str,
+    authenticated: bool,
+    active_nav: &'static str,
+    csrf_token: String,
+    profile_ids: Vec<String>,
+    schedules: Vec<ScheduleRow>,
+    tz_options: &'static [TzOption],
+    current_utc_offset_secs: i32,
+    flash: Option<String>,
+    error: Option<String>,
+}
+
+#[derive(Template)]
+#[template(path = "guide.html")]
+struct GuideTemplate {
+    title: &'static str,
+    authenticated: bool,
+    active_nav: &'static str,
+    csrf_token: String,
+    dns_listen_label: String,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct CreateProfileForm {
+    csrf_token: String,
+    id: String,
+    default_action: String,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct ToggleGroupForm {
+    csrf_token: String,
+    group_id: String,
+    enabled: String,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct PauseForm {
+    csrf_token: String,
+    minutes: i64,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct CreateDeviceForm {
+    csrf_token: String,
+    #[serde(default)]
+    id: String,
+    display_name: String,
+    ip: String,
+    #[serde(default)]
+    mac: String,
+    #[serde(default)]
+    profile_id: String,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct CreateScheduleForm {
+    csrf_token: String,
+    id: String,
+    profile_id: String,
+    days: String,
+    start_time: String,
+    end_time: String,
+    action: String,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct TimezoneForm {
+    csrf_token: String,
+    utc_offset_secs: i32,
+}
+
+pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: HeaderMap) -> Response {
+    if !state.is_configured() {
+        return Redirect::to("/setup").into_response();
+    }
+    let Some(session) = current_session(&state, &headers) else {
+        return Redirect::to("/login").into_response();
+    };
+    let now_unix = state.wall_clock.unix_secs();
+    let metrics = state.metrics();
+    let dns_listen_label = state
+        .dns_handle
+        .as_ref()
+        .map(|h| h.local_addr().to_string())
+        .unwrap_or_else(|| "Not attached".to_owned());
+
+    let (device_count, rule_count, profiles_raw, overrides) = state
+        .store
+        .lock()
+        .map(|s| {
+            let dc = s.load_devices().map(|d| d.len()).unwrap_or(0);
+            let rc = s
+                .load_active_snapshot()
+                .map(|sn| sn.rules().len())
+                .unwrap_or(0);
+            let pr = s.load_profiles().unwrap_or_default();
+            let ov = s.load_overrides().unwrap_or_default();
+            (dc, rc, pr, ov)
+        })
+        .unwrap_or_default();
+
+    let profiles: Vec<HomeProfileCard> = profiles_raw
+        .into_iter()
+        .map(|p| {
+            let pause_status = overrides
+                .iter()
+                .find(|o| {
+                    o.profile_id == p.id && o.action == Action::Block && o.is_active(now_unix)
+                })
+                .map(|o| o.remaining_display(now_unix));
+            HomeProfileCard {
+                id: p.id.to_string(),
+                pause_status,
+            }
+        })
+        .collect();
+
+    render_html(
+        HomeTemplate {
+            title: "Home",
+            authenticated: true,
+            active_nav: "home",
+            csrf_token: session.csrf_token,
+            healthy: metrics.upstream_failures == 0,
+            dns_listen_label,
+            device_count,
+            profile_count: profiles.len(),
+            rule_count,
+            blocked_queries: metrics.blocked_queries,
+            profiles,
+        },
+        StatusCode::OK,
+    )
+}
+
+pub(crate) async fn profiles_page(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !state.is_configured() {
+        return Redirect::to("/setup").into_response();
+    }
+    let Some(session) = current_session(&state, &headers) else {
+        return Redirect::to("/login").into_response();
+    };
+    render_profiles_page(&state, &session, None, None, StatusCode::OK)
+}
+
+fn render_profiles_page(
+    state: &WebState,
+    session: &Session,
+    flash: Option<String>,
+    error: Option<String>,
+    status: StatusCode,
+) -> Response {
+    let now_unix = state.wall_clock.unix_secs();
+    let (profiles, groups, overrides) = state
+        .store
+        .lock()
+        .map(|s| {
+            (
+                s.load_profiles().unwrap_or_default(),
+                s.load_service_groups().unwrap_or_default(),
+                s.load_overrides().unwrap_or_default(),
+            )
+        })
+        .unwrap_or_default();
+
+    let cards = profiles
+        .into_iter()
+        .map(|p| {
+            let pause_status = overrides
+                .iter()
+                .find(|o| {
+                    o.profile_id == p.id && o.action == Action::Block && o.is_active(now_unix)
+                })
+                .map(|o| o.remaining_display(now_unix));
+            let svc_rows = BUILTIN_SERVICE_GROUPS
+                .iter()
+                .map(|g| {
+                    let blocked = groups.iter().any(|stored| {
+                        stored.scope == RuleScope::Profile(p.id.clone())
+                            && stored.group_id == g.id
+                            && stored.action == Action::Block
+                    });
+                    GroupToggleRow {
+                        id: g.id,
+                        display_name: g.display_name,
+                        note: g.side_effect_note,
+                        blocked,
+                    }
+                })
+                .collect();
+            ProfileCard {
+                id: p.id.to_string(),
+                is_allowlist_only: p.default_action == Action::Block,
+                pause_status,
+                groups: svc_rows,
+            }
+        })
+        .collect();
+
+    render_html(
+        ProfilesTemplate {
+            title: "Family profiles",
+            authenticated: true,
+            active_nav: "profiles",
+            csrf_token: session.csrf_token.clone(),
+            profiles: cards,
+            flash,
+            error,
+        },
+        status,
+    )
+}
+
+pub(crate) async fn create_profile_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<CreateProfileForm>,
+) -> Response {
+    let session = match validate_mutation(&state, &headers, &form.csrf_token) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let slug = slugify_id(&form.id, "profile");
+    let Some(id) = ProfileId::new(slug) else {
+        return render_profiles_page(
+            &state,
+            &session,
+            None,
+            Some("Please enter a profile name using letters or numbers.".to_owned()),
+            StatusCode::BAD_REQUEST,
+        );
+    };
+    let Some(default_action) = parse_action(&form.default_action) else {
+        return render_profiles_page(
+            &state,
+            &session,
+            None,
+            Some("Invalid default action.".to_owned()),
+            StatusCode::BAD_REQUEST,
+        );
+    };
+    let res = state
+        .store
+        .lock()
+        .map_err(|_| "Store lock poisoned.".to_owned())
+        .and_then(|mut s| {
+            s.upsert_profile(ProfilePolicy {
+                id: id.clone(),
+                default_action,
+            })
+            .map_err(|e| e.to_string())
+        });
+    match res {
+        Ok(_) => {
+            state.sync_live_state();
+            Redirect::to("/profiles").into_response()
+        }
+        Err(err) => {
+            render_profiles_page(&state, &session, None, Some(err), StatusCode::BAD_REQUEST)
+        }
+    }
+}
+
+pub(crate) async fn delete_profile_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Form(form): Form<CsrfForm>,
+) -> Response {
+    let session = match validate_mutation(&state, &headers, &form.csrf_token) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let Some(pid) = ProfileId::new(id) else {
+        return (StatusCode::BAD_REQUEST, "Invalid profile ID.").into_response();
+    };
+    let res = state
+        .store
+        .lock()
+        .map_err(|_| "Store lock poisoned.".to_owned())
+        .and_then(|mut s| s.delete_profile(&pid).map_err(|e| e.to_string()));
+    match res {
+        Ok(_) => {
+            state.sync_live_state();
+            Redirect::to("/profiles").into_response()
+        }
+        Err(err) => {
+            render_profiles_page(&state, &session, None, Some(err), StatusCode::BAD_REQUEST)
+        }
+    }
+}
+
+pub(crate) async fn toggle_profile_group_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Form(form): Form<ToggleGroupForm>,
+) -> Response {
+    let session = match validate_mutation(&state, &headers, &form.csrf_token) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let Some(pid) = ProfileId::new(id) else {
+        return (StatusCode::BAD_REQUEST, "Invalid profile ID.").into_response();
+    };
+    let action = if form.enabled == "true" {
+        Some(Action::Block)
+    } else {
+        None
+    };
+    let res = state
+        .store
+        .lock()
+        .map_err(|_| "Store lock poisoned.".to_owned())
+        .and_then(|mut s| {
+            s.set_service_group(&RuleScope::Profile(pid.clone()), &form.group_id, action)
+                .map_err(|e| e.to_string())
+        });
+    match res {
+        Ok(()) => {
+            state.sync_live_state();
+            Redirect::to("/profiles").into_response()
+        }
+        Err(err) => {
+            render_profiles_page(&state, &session, None, Some(err), StatusCode::BAD_REQUEST)
+        }
+    }
+}
+
+pub(crate) async fn pause_profile_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Form(form): Form<PauseForm>,
+) -> Response {
+    let session = match validate_mutation(&state, &headers, &form.csrf_token) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let Some(pid) = ProfileId::new(id) else {
+        return (StatusCode::BAD_REQUEST, "Invalid profile ID.").into_response();
+    };
+    let minutes = form.minutes.clamp(1, 24 * 60);
+    let expires_at = state.wall_clock.unix_secs().saturating_add(minutes * 60);
+    let ov = TemporaryOverride {
+        id: format!("pause-{}", pid.as_str()),
+        profile_id: pid.clone(),
+        action: Action::Block,
+        expires_at_unix: expires_at,
+        note: Some(format!("Manual pause ({minutes}m)")),
+    };
+    let res = state
+        .store
+        .lock()
+        .map_err(|_| "Store lock poisoned.".to_owned())
+        .and_then(|mut s| s.upsert_override(&ov).map_err(|e| e.to_string()));
+    match res {
+        Ok(()) => {
+            state.sync_live_state();
+            Redirect::to("/profiles").into_response()
+        }
+        Err(err) => {
+            render_profiles_page(&state, &session, None, Some(err), StatusCode::BAD_REQUEST)
+        }
+    }
+}
+
+pub(crate) async fn resume_profile_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Form(form): Form<CsrfForm>,
+) -> Response {
+    let session = match validate_mutation(&state, &headers, &form.csrf_token) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let Some(pid) = ProfileId::new(id) else {
+        return (StatusCode::BAD_REQUEST, "Invalid profile ID.").into_response();
+    };
+    let res = state
+        .store
+        .lock()
+        .map_err(|_| "Store lock poisoned.".to_owned())
+        .and_then(|mut s| {
+            s.delete_overrides_for_profile(&pid)
+                .map_err(|e| e.to_string())
+        });
+    match res {
+        Ok(()) => {
+            state.sync_live_state();
+            Redirect::to("/profiles").into_response()
+        }
+        Err(err) => {
+            render_profiles_page(&state, &session, None, Some(err), StatusCode::BAD_REQUEST)
+        }
+    }
+}
+
+pub(crate) async fn devices_page(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !state.is_configured() {
+        return Redirect::to("/setup").into_response();
+    }
+    let Some(session) = current_session(&state, &headers) else {
+        return Redirect::to("/login").into_response();
+    };
+    render_devices_page(&state, &session, None, None, StatusCode::OK)
+}
+
+pub(crate) async fn scan_devices_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<CsrfForm>,
+) -> Response {
+    if let Err(resp) = validate_mutation(&state, &headers, &form.csrf_token) {
+        return resp;
+    }
+    let scanner = state.scanner.clone();
+    if let Ok(report) = tokio::task::spawn_blocking(move || scanner.scan()).await {
+        if let Ok(mut guard) = state.last_scan.lock() {
+            *guard = Some(report);
+        }
+    }
+    Redirect::to("/devices").into_response()
+}
+
+fn render_devices_page(
+    state: &WebState,
+    session: &Session,
+    flash: Option<String>,
+    error: Option<String>,
+    status: StatusCode,
+) -> Response {
+    let (profiles, devices) = state
+        .store
+        .lock()
+        .map(|s| {
+            (
+                s.load_profiles()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|p| p.id.to_string())
+                    .collect::<Vec<_>>(),
+                s.load_devices().unwrap_or_default(),
+            )
+        })
+        .unwrap_or_default();
+
+    let saved_ips: std::collections::BTreeSet<IpAddr> = devices.iter().map(|d| d.ip).collect();
+    let rows = devices
+        .into_iter()
+        .map(|d| DeviceRow {
+            id: d.id.to_string(),
+            display_name: d.display_name,
+            ip: d.ip.to_string(),
+            vendor: d.mac.and_then(lookup_vendor).unwrap_or("").to_owned(),
+            private_mac_warning: d.mac.is_some_and(|m| m.is_locally_administered()),
+            mac: d.mac.map(|m| m.to_string()).unwrap_or_default(),
+            profile_label: d
+                .profile_id
+                .map(|p| p.to_string())
+                .unwrap_or_else(|| "Everyone at home".to_owned()),
+        })
+        .collect();
+
+    let (scan_subnet, scan_note, discovered) = state
+        .last_scan
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .map(|report| {
+            let items = report
+                .devices
+                .into_iter()
+                .map(|d| DiscoveredRow {
+                    already_added: saved_ips.contains(&d.ip),
+                    ip: d.ip.to_string(),
+                    mac: d.mac.map(|m| m.to_string()).unwrap_or_default(),
+                    vendor: d.vendor.unwrap_or("").to_owned(),
+                    suggested_name: d.suggested_name,
+                    is_private_mac: d.is_private_mac,
+                    interface: d.interface.unwrap_or_default(),
+                })
+                .collect();
+            (report.local_subnet, report.note, items)
+        })
+        .unwrap_or((None, None, Vec::new()));
+
+    render_html(
+        DevicesTemplate {
+            title: "Devices",
+            authenticated: true,
+            active_nav: "devices",
+            csrf_token: session.csrf_token.clone(),
+            profile_ids: profiles,
+            devices: rows,
+            scan_subnet,
+            scan_note,
+            discovered,
+            flash,
+            error,
+        },
+        status,
+    )
+}
+
+pub(crate) async fn create_device_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<CreateDeviceForm>,
+) -> Response {
+    let session = match validate_mutation(&state, &headers, &form.csrf_token) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let display_name = form.display_name.trim();
+    if display_name.is_empty() {
+        return render_devices_page(
+            &state,
+            &session,
+            None,
+            Some("Please enter a friendly name for the device.".to_owned()),
+            StatusCode::BAD_REQUEST,
+        );
+    }
+    let Ok(ip) = form.ip.trim().parse::<IpAddr>() else {
+        return render_devices_page(
+            &state,
+            &session,
+            None,
+            Some("Invalid IPv4 or IPv6 address.".to_owned()),
+            StatusCode::BAD_REQUEST,
+        );
+    };
+    let mac = if form.mac.trim().is_empty() {
+        None
+    } else {
+        match MacAddr::parse(&form.mac) {
+            Some(m) => Some(m),
+            None => {
+                return render_devices_page(
+                    &state,
+                    &session,
+                    None,
+                    Some("Invalid MAC address (use aa:bb:cc:dd:ee:ff).".to_owned()),
+                    StatusCode::BAD_REQUEST,
+                );
+            }
+        }
+    };
+    let id_source = if form.id.trim().is_empty() {
+        format!(
+            "{}-{}",
+            display_name,
+            ip.to_string().replace(['.', ':'], "-")
+        )
+    } else {
+        form.id.clone()
+    };
+    let Some(id) = DeviceId::new(slugify_id(&id_source, "device")) else {
+        return render_devices_page(
+            &state,
+            &session,
+            None,
+            Some("Could not create a valid device ID.".to_owned()),
+            StatusCode::BAD_REQUEST,
+        );
+    };
+    let profile_id = if form.profile_id.trim().is_empty() {
+        None
+    } else {
+        ProfileId::new(form.profile_id)
+    };
+    let dev = StoredDevice {
+        id,
+        display_name: display_name.to_owned(),
+        profile_id,
+        mac,
+        ip,
+    };
+    let res = state
+        .store
+        .lock()
+        .map_err(|_| "Store lock poisoned.".to_owned())
+        .and_then(|mut s| s.upsert_device(&dev).map_err(|e| e.to_string()));
+    match res {
+        Ok(()) => {
+            state.sync_live_state();
+            Redirect::to("/devices").into_response()
+        }
+        Err(err) => render_devices_page(&state, &session, None, Some(err), StatusCode::BAD_REQUEST),
+    }
+}
+
+pub(crate) async fn delete_device_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Form(form): Form<CsrfForm>,
+) -> Response {
+    let session = match validate_mutation(&state, &headers, &form.csrf_token) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let Some(dev_id) = DeviceId::new(id) else {
+        return (StatusCode::BAD_REQUEST, "Invalid device ID.").into_response();
+    };
+    let res = state
+        .store
+        .lock()
+        .map_err(|_| "Store lock poisoned.".to_owned())
+        .and_then(|mut s| s.delete_device(&dev_id).map_err(|e| e.to_string()));
+    match res {
+        Ok(_) => {
+            state.sync_live_state();
+            Redirect::to("/devices").into_response()
+        }
+        Err(err) => render_devices_page(&state, &session, None, Some(err), StatusCode::BAD_REQUEST),
+    }
+}
+
+pub(crate) async fn schedules_page(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !state.is_configured() {
+        return Redirect::to("/setup").into_response();
+    }
+    let Some(session) = current_session(&state, &headers) else {
+        return Redirect::to("/login").into_response();
+    };
+    render_schedules_page(&state, &session, None, None, StatusCode::OK)
+}
+
+fn render_schedules_page(
+    state: &WebState,
+    session: &Session,
+    flash: Option<String>,
+    error: Option<String>,
+    status: StatusCode,
+) -> Response {
+    let (profiles, schedules, current_utc_offset_secs) = state
+        .store
+        .lock()
+        .map(|s| {
+            let offset = s
+                .get_setting(UTC_OFFSET_SETTING)
+                .ok()
+                .flatten()
+                .and_then(|v| v.parse::<i32>().ok())
+                .unwrap_or(0);
+            (
+                s.load_profiles()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|p| p.id.to_string())
+                    .collect::<Vec<_>>(),
+                s.load_schedules().unwrap_or_default(),
+                offset,
+            )
+        })
+        .unwrap_or_default();
+
+    let rows = schedules
+        .into_iter()
+        .map(|s| {
+            let days = match s.window.days {
+                DaySet::Daily => "Daily",
+                DaySet::Weekdays => "Weekdays",
+                DaySet::Weekends => "Weekends",
+                DaySet::Custom(_) => "Custom",
+            }
+            .to_owned();
+            let window = format!(
+                "{:02}:{:02} to {:02}:{:02}",
+                s.window.start_minute / 60,
+                s.window.start_minute % 60,
+                s.window.end_minute / 60,
+                s.window.end_minute % 60
+            );
+            ScheduleRow {
+                id: s.id,
+                profile_id: s.profile_id.to_string(),
+                days,
+                window,
+                is_allow: s.action == Action::Allow,
+            }
+        })
+        .collect();
+
+    render_html(
+        SchedulesTemplate {
+            title: "Schedules",
+            authenticated: true,
+            active_nav: "schedules",
+            csrf_token: session.csrf_token.clone(),
+            profile_ids: profiles,
+            schedules: rows,
+            tz_options: TIMEZONE_OPTIONS,
+            current_utc_offset_secs,
+            flash,
+            error,
+        },
+        status,
+    )
+}
+
+pub(crate) async fn timezone_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<TimezoneForm>,
+) -> Response {
+    if let Err(resp) = validate_mutation(&state, &headers, &form.csrf_token) {
+        return resp;
+    }
+    let clamped = form.utc_offset_secs.clamp(-12 * 3600, 14 * 3600);
+    if let Ok(mut store) = state.store.lock() {
+        let _ = store.set_setting(UTC_OFFSET_SETTING, &clamped.to_string());
+    }
+    state.sync_live_state();
+    Redirect::to("/schedules").into_response()
+}
+
+pub(crate) async fn create_schedule_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<CreateScheduleForm>,
+) -> Response {
+    let session = match validate_mutation(&state, &headers, &form.csrf_token) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let id = slugify_id(&form.id, "schedule");
+    let Some(profile_id) = ProfileId::new(form.profile_id) else {
+        return render_schedules_page(
+            &state,
+            &session,
+            None,
+            Some("Select a valid profile first.".to_owned()),
+            StatusCode::BAD_REQUEST,
+        );
+    };
+    let days = match form.days.as_str() {
+        "daily" => DaySet::Daily,
+        "weekdays" => DaySet::Weekdays,
+        "weekends" => DaySet::Weekends,
+        _ => {
+            return render_schedules_page(
+                &state,
+                &session,
+                None,
+                Some("Invalid day selection.".to_owned()),
+                StatusCode::BAD_REQUEST,
+            );
+        }
+    };
+    let (Some((sh, sm)), Some((eh, em))) =
+        (parse_hhmm(&form.start_time), parse_hhmm(&form.end_time))
+    else {
+        return render_schedules_page(
+            &state,
+            &session,
+            None,
+            Some("Times must be formatted as HH:MM (24-hour).".to_owned()),
+            StatusCode::BAD_REQUEST,
+        );
+    };
+    let Some(window) = TimeWindow::new(days, sh, sm, eh, em) else {
+        return render_schedules_page(
+            &state,
+            &session,
+            None,
+            Some("Start and end times must be different valid times.".to_owned()),
+            StatusCode::BAD_REQUEST,
+        );
+    };
+    let Some(action) = parse_action(&form.action) else {
+        return render_schedules_page(
+            &state,
+            &session,
+            None,
+            Some("Invalid action.".to_owned()),
+            StatusCode::BAD_REQUEST,
+        );
+    };
+    let rule = ScheduleRule {
+        id,
+        profile_id,
+        action,
+        window,
+    };
+    let res = state
+        .store
+        .lock()
+        .map_err(|_| "Store lock poisoned.".to_owned())
+        .and_then(|mut s| s.upsert_schedule(&rule).map_err(|e| e.to_string()));
+    match res {
+        Ok(()) => {
+            state.sync_live_state();
+            Redirect::to("/schedules").into_response()
+        }
+        Err(err) => {
+            render_schedules_page(&state, &session, None, Some(err), StatusCode::BAD_REQUEST)
+        }
+    }
+}
+
+pub(crate) async fn delete_schedule_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Form(form): Form<CsrfForm>,
+) -> Response {
+    let session = match validate_mutation(&state, &headers, &form.csrf_token) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let res = state
+        .store
+        .lock()
+        .map_err(|_| "Store lock poisoned.".to_owned())
+        .and_then(|mut s| s.delete_schedule(&id).map_err(|e| e.to_string()));
+    match res {
+        Ok(_) => {
+            state.sync_live_state();
+            Redirect::to("/schedules").into_response()
+        }
+        Err(err) => {
+            render_schedules_page(&state, &session, None, Some(err), StatusCode::BAD_REQUEST)
+        }
+    }
+}
+
+pub(crate) async fn guide_page(State(state): State<Arc<WebState>>, headers: HeaderMap) -> Response {
+    if !state.is_configured() {
+        return Redirect::to("/setup").into_response();
+    }
+    let Some(session) = current_session(&state, &headers) else {
+        return Redirect::to("/login").into_response();
+    };
+    let dns_listen_label = state
+        .dns_handle
+        .as_ref()
+        .map(|h| h.local_addr().to_string())
+        .unwrap_or_else(|| "Not attached".to_owned());
+    render_html(
+        GuideTemplate {
+            title: "Guided setup",
+            authenticated: true,
+            active_nav: "guide",
+            csrf_token: session.csrf_token,
+            dns_listen_label,
+        },
+        StatusCode::OK,
+    )
+}
+
+fn parse_hhmm(raw: &str) -> Option<(u8, u8)> {
+    let (h, m) = raw.trim().split_once(':')?;
+    let hour = h.parse::<u8>().ok()?;
+    let min = m.parse::<u8>().ok()?;
+    if hour <= 23 && min <= 59 {
+        Some((hour, min))
+    } else {
+        None
+    }
+}

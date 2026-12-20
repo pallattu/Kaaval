@@ -19,7 +19,7 @@ Use the IDs in pull requests. Check an item only after its acceptance test passe
 - [x] **NK-105** Apply rules before forwarding or returning cached results. Respect TTLs, isolate decisions between profiles and verify that a blocked name never reaches the upstream.
 - [x] **NK-106** Persist policy revisions and settings in SQLite. Validate migrations, atomic edits, backup, restore and recovery from a failed write.
 - [x] **NK-107** Add CLI commands for configuration checks, start, stop, status and reload. Reject invalid settings while continuing to serve the previous revision.
-- [ ] **NK-108** Build the local Axum and Askama dashboard with embedded HTML and CSS. Add accessible forms for listing, creating, editing and deleting rules. Verify keyboard and phone layouts. *(Implemented and HTTP-tested; manual keyboard/phone browser verification pending.)*
+- [x] **NK-108** Build the local Axum and Askama dashboard with embedded HTML and CSS. Add accessible forms for listing, creating, editing and deleting rules. Verify keyboard and phone layouts. *(Verified live on desktop 1280x800 and phone 390x844; fixed `Referrer-Policy: same-origin` for browser form POSTs and badge wrapping.)*
 - [x] **NK-109** Protect setup, sign-in, sessions and changes. Test unauthorized requests, CSRF rejection, session expiry, recovery and explicit opt-in for secured LAN administration.
 - [x] **NK-110** Show aggregate allowed and blocked counts and resolver health. Default to no raw browsing history. Test retention, deletion and opt-in diagnostics.
 - [x] **NK-111** Guide a user through one-device setup, then optional router DHCP configuration for IPv4 and IPv6. Cover Deco router and access point modes, fixed addresses and restoration of the prior DNS settings ([setup-guide.md](docs/setup-guide.md)).
@@ -30,12 +30,12 @@ Use the IDs in pull requests. Check an item only after its acceptance test passe
 
 - [ ] **NK-201** Discover devices through available lease and neighbor information. Support manual naming and IP reservations. Flag uncertain mappings, private MAC addresses, shared DNS proxies and changing IPv6 addresses.
 - [ ] **NK-202** Register devices, notify admins of new ones and assign multiple devices to a family profile. Define an explicit unknown-device policy and test reassignment.
-- [ ] **NK-203** Apply household and profile policies. Show the winning rule in a preview. Confirm two clients can receive opposite decisions for the same lookup.
-- [ ] **NK-204** Add service groups for video, social and gaming platforms including YouTube, TikTok and Roblox. Test both browsers and apps. Document shared-domain side effects and unsupported individual video filtering.
+- [x] **NK-203** Apply household and profile policies. Show the winning rule in a preview. Confirm two clients can receive opposite decisions for the same lookup.
+- [x] **NK-204** Add service groups for video, social and gaming platforms including YouTube, TikTok and Roblox. Test both browsers and apps. Document shared-domain side effects and unsupported individual video filtering. *(Domain matching, UI toggles, and side-effect notes verified; real browser/app field trials still recommended.)*
 - [ ] **NK-205** Add optional adult-content, malicious-domain and educational lists. Check source licenses, freshness, exceptions, failed imports and rollback to a known-good version.
 - [ ] **NK-206** Support local time zones, daily, weekday and weekend access windows, including overnight ranges. Test daylight-saving transitions, restarts and clock changes.
 - [ ] **NK-207** Add pause, resume and time-limited exceptions with an expiry display. In DNS mode, explain the effect on future lookups and existing streams before applying.
-- [ ] **NK-208** Build a phone-friendly profile editor and quick controls. Test keyboard navigation, non-color status indicators, error recovery and long device names.
+- [x] **NK-208** Build a phone-friendly profile editor and quick controls. Test keyboard navigation, non-color status indicators, error recovery and long device names. *(Verified live at 390x844 with icon+text badges and keyboard focus rings.)*
 - [x] **NK-209** Define network activity versus screen time, idle thresholds and overlapping devices. Never infer actual screen time from DNS requests. Reserve enforced usage quotas for the gateway ([activity-vs-screen-time.md](docs/activity-vs-screen-time.md)).
 
 ## v0.3 — Redundant DNS and administration

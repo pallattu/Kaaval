@@ -1,10 +1,17 @@
 //! Map network observations to devices and profiles, including unknown clients.
 
+mod scanner;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::net::IpAddr;
 
 use netkaaval_core::ProfileId;
+
+pub use scanner::{
+    lookup_vendor, parse_linux_neigh, parse_macos_arp, parse_macos_netstat, scan_local_network,
+    suggest_device_name, DiscoveredDevice, LiveNetworkScanner, NetworkScanner, ScanReport,
+};
 
 /// Validated IEEE 802 MAC-48 hardware address.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]

@@ -738,7 +738,9 @@ version = "0.0.1"
 dependencies = [
  "hickory-proto",
  "netkaaval-core",
+ "netkaaval-devices",
  "netkaaval-policy",
+ "netkaaval-scheduler",
  "tokio",
 ]
 
@@ -768,7 +770,9 @@ name = "netkaaval-storage"
 version = "0.0.1"
 dependencies = [
  "netkaaval-core",
+ "netkaaval-devices",
  "netkaaval-policy",
+ "netkaaval-scheduler",
  "rusqlite",
 ]
 
@@ -780,8 +784,10 @@ dependencies = [
  "askama",
  "axum",
  "netkaaval-core",
+ "netkaaval-devices",
  "netkaaval-dns",
  "netkaaval-policy",
+ "netkaaval-scheduler",
  "netkaaval-storage",
  "rand_core 0.6.4",
  "serde",

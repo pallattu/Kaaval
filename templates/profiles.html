@@ -1,0 +1,133 @@
+{% extends "base.html" %}
+{% block content %}
+<h1 id="main-content" tabindex="-1">Family profiles</h1>
+<p>Group devices under separate rules, toggle entertainment platforms, or pause internet lookups temporarily.</p>
+
+{% if let Some(msg) = flash %}
+<div class="notice notice-ok" role="status">{{ msg }}</div>
+{% endif %}
+{% if let Some(msg) = error %}
+<div class="notice notice-error" role="alert">{{ msg }}</div>
+{% endif %}
+
+<section class="panel">
+  <h2 id="create-profile-heading">Create a profile</h2>
+  <form method="post" action="/profiles" aria-labelledby="create-profile-heading">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="field">
+      <label for="profile_id">Profile name</label>
+      <span id="profile-id-hint" class="hint">Example: Kids, Teens, or Guest.</span>
+      <input id="profile_id" name="id" type="text" maxlength="64" aria-describedby="profile-id-hint" required>
+    </div>
+    <fieldset>
+      <legend>Default action for unmatched domains</legend>
+      <div class="choice-row">
+        <div class="choice">
+          <input id="default_allow" name="default_action" type="radio" value="allow" checked>
+          <label for="default_allow">Allow unless blocked</label>
+        </div>
+        <div class="choice">
+          <input id="default_block" name="default_action" type="radio" value="block">
+          <label for="default_block">Block unless allowed (allowlist-only)</label>
+        </div>
+      </div>
+    </fieldset>
+    <button class="btn btn-primary" type="submit">Save profile</button>
+  </form>
+</section>
+
+<div class="notice notice-warn">
+  <strong>DNS mode note:</strong> Pausing stops new domain lookups. Cached answers and already-open streams may continue until they expire or reconnect.
+</div>
+
+{% if profiles.is_empty() %}
+<section class="panel">
+  <p>No family profiles yet. Create one above to assign devices, service toggles, schedules, and pause buttons.</p>
+</section>
+{% else %}
+{% for p in profiles %}
+<section class="panel">
+  <h2>{{ p.id }}</h2>
+  <p>
+    Default:
+    {% if p.is_allowlist_only %}
+    <span class="badge badge-warn">[!] Allowlist-only</span>
+    {% else %}
+    <span class="badge badge-allow">[+] Allow unmatched</span>
+    {% endif %}
+    {% if let Some(pause_text) = p.pause_status %}
+    | <span class="badge badge-block">[||] Paused ({{ pause_text }})</span>
+    {% endif %}
+  </p>
+
+  <div class="actions-row">
+    <form class="inline-form" method="post" action="/profiles/{{ p.id }}/pause">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="minutes" value="30">
+      <button class="btn btn-secondary btn-sm" type="submit">Pause 30m</button>
+    </form>
+    <form class="inline-form" method="post" action="/profiles/{{ p.id }}/pause">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="minutes" value="60">
+      <button class="btn btn-secondary btn-sm" type="submit">Pause 1h</button>
+    </form>
+    <form class="inline-form" method="post" action="/profiles/{{ p.id }}/pause">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="minutes" value="120">
+      <button class="btn btn-secondary btn-sm" type="submit">Pause 2h</button>
+    </form>
+    <form class="inline-form" method="post" action="/profiles/{{ p.id }}/resume">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button class="btn btn-primary btn-sm" type="submit">Resume</button>
+    </form>
+    <form class="inline-form" method="post" action="/profiles/{{ p.id }}/delete">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button class="btn btn-danger btn-sm" type="submit">Delete profile</button>
+    </form>
+  </div>
+
+  <h3>Service groups</h3>
+  <div tabindex="0" role="region" aria-label="Service groups for {{ p.id }}" class="table-wrapper">
+    <table>
+      <thead>
+        <tr>
+          <th scope="col">Service</th>
+          <th scope="col">Status</th>
+          <th scope="col">Notes</th>
+          <th scope="col">Action</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for g in p.groups %}
+        <tr>
+          <th scope="row">{{ g.display_name }}</th>
+          <td data-label="Status">
+            {% if g.blocked %}
+            <span class="badge badge-block">[x] Blocked</span>
+            {% else %}
+            <span class="badge badge-allow">[+] Allowed</span>
+            {% endif %}
+          </td>
+          <td data-label="Notes">{{ g.note }}</td>
+          <td data-label="Action">
+            <form class="inline-form" method="post" action="/profiles/{{ p.id }}/groups">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="group_id" value="{{ g.id }}">
+              {% if g.blocked %}
+              <input type="hidden" name="enabled" value="false">
+              <button class="btn btn-secondary btn-sm" type="submit">Allow {{ g.display_name }}</button>
+              {% else %}
+              <input type="hidden" name="enabled" value="true">
+              <button class="btn btn-danger btn-sm" type="submit">Block {{ g.display_name }}</button>
+              {% endif %}
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endfor %}
+{% endif %}
+{% endblock %}

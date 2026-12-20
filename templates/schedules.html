@@ -1,0 +1,137 @@
+{% extends "base.html" %}
+{% block content %}
+<h1 id="main-content" tabindex="-1">Schedules</h1>
+<p class="lead">Automatically block or allow internet lookups during bedtime, homework, or weekends.</p>
+
+{% if let Some(msg) = flash %}
+<div class="notice notice-ok" role="status">{{ msg }}</div>
+{% endif %}
+{% if let Some(msg) = error %}
+<div class="notice notice-error" role="alert">{{ msg }}</div>
+{% endif %}
+
+<section class="panel">
+  <h2 id="tz-heading">Your time zone</h2>
+  <form class="inline-row" method="post" action="/schedules/timezone" aria-labelledby="tz-heading">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="field">
+      <label for="utc_offset_secs">Local time zone offset</label>
+      <select id="utc_offset_secs" name="utc_offset_secs">
+        {% for opt in tz_options %}
+        <option value="{{ opt.offset_secs }}"{% if opt.offset_secs == current_utc_offset_secs %} selected{% endif %}>{{ opt.label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <button class="btn btn-secondary" type="submit">Save time zone</button>
+  </form>
+</section>
+
+<section class="panel">
+  <h2 id="add-schedule-heading">Add a schedule</h2>
+  {% if profile_ids.is_empty() %}
+  <p>Create a <a href="/profiles">family profile</a> first, then come back here to add bedtime or homework schedules.</p>
+  {% else %}
+  <form method="post" action="/schedules" aria-labelledby="add-schedule-heading">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+    <div class="field">
+      <label for="sched_name">Schedule name</label>
+      <span id="sched-name-hint" class="hint">Example: Bedtime or Homework</span>
+      <input id="sched_name" name="id" type="text" maxlength="64" aria-describedby="sched-name-hint" required>
+    </div>
+
+    <div class="field">
+      <label for="sched_profile">Profile</label>
+      <select id="sched_profile" name="profile_id" required>
+        {% for p in profile_ids %}
+        <option value="{{ p }}">{{ p }}</option>
+        {% endfor %}
+      </select>
+    </div>
+
+    <div class="field">
+      <label for="days">Days</label>
+      <select id="days" name="days">
+        <option value="daily">Daily</option>
+        <option value="weekdays">Weekdays (Mon to Fri)</option>
+        <option value="weekends">Weekends (Sat to Sun)</option>
+      </select>
+    </div>
+
+    <div class="actions-row">
+      <div class="field">
+        <label for="start_time">Start time (24h HH:MM)</label>
+        <input id="start_time" name="start_time" type="text" value="22:00" pattern="\d{2}:\d{2}" maxlength="5" required>
+      </div>
+      <div class="field">
+        <label for="end_time">End time (24h HH:MM)</label>
+        <input id="end_time" name="end_time" type="text" value="07:00" pattern="\d{2}:\d{2}" maxlength="5" required>
+      </div>
+    </div>
+
+    <fieldset>
+      <legend>During this window</legend>
+      <div class="choice-row">
+        <div class="choice">
+          <input id="sched_block" name="action" type="radio" value="block" checked>
+          <label for="sched_block">Pause new lookups</label>
+        </div>
+        <div class="choice">
+          <input id="sched_allow" name="action" type="radio" value="allow">
+          <label for="sched_allow">Allow</label>
+        </div>
+      </div>
+    </fieldset>
+
+    <button class="btn btn-primary" type="submit">Save schedule</button>
+  </form>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <div tabindex="0" role="region" aria-labelledby="schedules-caption" class="table-wrapper">
+    <table>
+      <caption id="schedules-caption">Active schedules ({{ schedules.len() }})</caption>
+      <thead>
+        <tr>
+          <th scope="col">Name</th>
+          <th scope="col">Profile</th>
+          <th scope="col">Days</th>
+          <th scope="col">Window</th>
+          <th scope="col">Action</th>
+          <th scope="col">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% if schedules.is_empty() %}
+        <tr>
+          <td colspan="6">No schedules yet.</td>
+        </tr>
+        {% else %}
+        {% for s in schedules %}
+        <tr>
+          <th scope="row">{{ s.id }}</th>
+          <td data-label="Profile">{{ s.profile_id }}</td>
+          <td data-label="Days">{{ s.days }}</td>
+          <td data-label="Window">{{ s.window }}</td>
+          <td data-label="Action">
+            {% if s.is_allow %}
+            <span class="badge badge-allow">[+] Allow</span>
+            {% else %}
+            <span class="badge badge-block">[x] Pause</span>
+            {% endif %}
+          </td>
+          <td data-label="Actions">
+            <form class="inline-form" method="post" action="/schedules/{{ s.id }}/delete">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button class="btn btn-danger btn-sm" type="submit">Remove <span class="visually-hidden">{{ s.id }}</span></button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+        {% endif %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

@@ -1,0 +1,92 @@
+{% extends "base.html" %}
+{% block content %}
+<h1 id="main-content" tabindex="-1">Welcome to NetKaaval</h1>
+<p class="lead">Your home network rules stay private on this computer. No account, no subscription.</p>
+
+<section class="panel">
+  <h2>Network overview</h2>
+  <p>
+    Status:
+    {% if healthy %}
+    <span class="badge badge-allow">[+] Running</span>
+    {% else %}
+    <span class="badge badge-warn">[!] Needs attention</span>
+    {% endif %}
+    | DNS address: <strong>{{ dns_listen_label }}</strong>
+  </p>
+  <div class="quick-actions">
+    <form class="inline-form" method="post" action="/devices/scan">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button class="btn btn-primary" type="submit">Scan my Wi-Fi network</button>
+    </form>
+    <a class="btn btn-secondary" href="/rules">Block or allow a website</a>
+    <a class="btn btn-secondary" href="/profiles">Manage family profiles</a>
+  </div>
+</section>
+
+<div class="stats-grid" aria-label="Home summary">
+  <div class="stat-card">
+    <span class="stat-label">Saved devices</span>
+    <span class="stat-value">{{ device_count }}</span>
+  </div>
+  <div class="stat-card">
+    <span class="stat-label">Family profiles</span>
+    <span class="stat-value">{{ profile_count }}</span>
+  </div>
+  <div class="stat-card">
+    <span class="stat-label">Custom rules</span>
+    <span class="stat-value">{{ rule_count }}</span>
+  </div>
+  <div class="stat-card">
+    <span class="stat-label">Blocked lookups</span>
+    <span class="stat-value">{{ blocked_queries }}</span>
+  </div>
+</div>
+
+{% if !profiles.is_empty() %}
+<section class="panel">
+  <h2>Quick pause controls</h2>
+  <div class="device-grid">
+    {% for p in profiles %}
+    <div class="device-card">
+      <h3 class="device-card-title">{{ p.id }}</h3>
+      <div class="device-meta">
+        {% if let Some(pause_text) = p.pause_status %}
+        <span class="badge badge-block">[||] Paused ({{ pause_text }})</span>
+        {% else %}
+        <span class="badge badge-allow">[+] Active</span>
+        {% endif %}
+      </div>
+      <div class="actions-row">
+        {% if p.pause_status.is_some() %}
+        <form class="inline-form" method="post" action="/profiles/{{ p.id }}/resume">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button class="btn btn-primary btn-sm" type="submit">Resume</button>
+        </form>
+        {% else %}
+        <form class="inline-form" method="post" action="/profiles/{{ p.id }}/pause">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="minutes" value="30">
+          <button class="btn btn-secondary btn-sm" type="submit">Pause 30m</button>
+        </form>
+        <form class="inline-form" method="post" action="/profiles/{{ p.id }}/pause">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="minutes" value="60">
+          <button class="btn btn-secondary btn-sm" type="submit">Pause 1h</button>
+        </form>
+        {% endif %}
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+</section>
+{% else %}
+<section class="panel">
+  <h2>Get started in 2 steps</h2>
+  <ol>
+    <li>Click <strong>Scan my Wi-Fi network</strong> above to discover phones, tablets, TVs, and laptops automatically.</li>
+    <li>Open <a href="/profiles">Profiles</a> to create a group like <strong>Kids</strong>, then block YouTube, TikTok, or Roblox with one click.</li>
+  </ol>
+</section>
+{% endif %}
+{% endblock %}

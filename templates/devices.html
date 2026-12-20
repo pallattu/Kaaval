@@ -1,0 +1,156 @@
+{% extends "base.html" %}
+{% block content %}
+<h1 id="main-content" tabindex="-1">Devices on your network</h1>
+<p class="lead">Scan your Wi-Fi to find connected devices automatically, give them friendly names, and assign each one to a profile.</p>
+
+{% if let Some(msg) = flash %}
+<div class="notice notice-ok" role="status">{{ msg }}</div>
+{% endif %}
+{% if let Some(msg) = error %}
+<div class="notice notice-error" role="alert">{{ msg }}</div>
+{% endif %}
+
+<section class="panel">
+  <h2>Find devices automatically</h2>
+  <p>Checks your local Wi-Fi network without sending anything to the internet.</p>
+  <form method="post" action="/devices/scan">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button class="btn btn-primary" type="submit">Scan my Wi-Fi network</button>
+  </form>
+
+  {% if let Some(subnet) = scan_subnet %}
+  <p class="device-meta spacer-top">Scanned local network: <strong>{{ subnet }}</strong></p>
+  {% endif %}
+  {% if let Some(note) = scan_note %}
+  <div class="notice notice-warn spacer-top">{{ note }}</div>
+  {% endif %}
+
+  {% if !discovered.is_empty() %}
+  <h3 class="spacer-top">Found on your network ({{ discovered.len() }})</h3>
+  <div class="device-grid">
+    {% for dev in discovered %}
+    <div class="device-card">
+      <div>
+        <h4 class="device-card-title">{{ dev.suggested_name }}</h4>
+        <div class="device-meta">
+          IP: {{ dev.ip }}{% if !dev.interface.is_empty() %} ({{ dev.interface }}){% endif %}
+          {% if !dev.vendor.is_empty() %} | {{ dev.vendor }}{% endif %}
+        </div>
+        {% if dev.is_private_mac %}
+        <div class="spacer-top">
+          <span class="badge badge-warn">[!] Private Wi-Fi address</span>
+          <div class="hint">Tip: Turn off "Private Wi-Fi Address" on this device for your home Wi-Fi so rules stick.</div>
+        </div>
+        {% endif %}
+      </div>
+
+      {% if dev.already_added %}
+      <div><span class="badge badge-allow">[+] Already saved</span></div>
+      {% else %}
+      <form class="compact-form" method="post" action="/devices">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="ip" value="{{ dev.ip }}">
+        <input type="hidden" name="mac" value="{{ dev.mac }}">
+        <label for="name-{{ loop.index }}" class="hint">Device name</label>
+        <input id="name-{{ loop.index }}" name="display_name" type="text" value="{{ dev.suggested_name }}" maxlength="80" required>
+        <label for="prof-{{ loop.index }}" class="hint">Assign profile</label>
+        <select id="prof-{{ loop.index }}" name="profile_id">
+          <option value="">Household default</option>
+          {% for p in profile_ids %}
+          <option value="{{ p }}">{{ p }}</option>
+          {% endfor %}
+        </select>
+        <button class="btn btn-primary btn-sm" type="submit">Add device</button>
+      </form>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <div tabindex="0" role="region" aria-labelledby="devices-caption" class="table-wrapper">
+    <table>
+      <caption id="devices-caption">Saved devices ({{ devices.len() }})</caption>
+      <thead>
+        <tr>
+          <th scope="col">Name</th>
+          <th scope="col">IP</th>
+          <th scope="col">Profile</th>
+          <th scope="col">Details</th>
+          <th scope="col">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% if devices.is_empty() %}
+        <tr>
+          <td colspan="5">No devices saved yet. Click <strong>Scan my Wi-Fi network</strong> above to add one in a single click.</td>
+        </tr>
+        {% else %}
+        {% for d in devices %}
+        <tr>
+          <th scope="row">{{ d.display_name }}</th>
+          <td data-label="IP">{{ d.ip }}</td>
+          <td data-label="Profile">{{ d.profile_label }}</td>
+          <td data-label="Details">
+            {% if d.private_mac_warning %}
+            <span class="badge badge-warn">[!] Private Wi-Fi address</span>
+            {% else if !d.vendor.is_empty() %}
+            {{ d.vendor }}
+            {% else if !d.mac.is_empty() %}
+            {{ d.mac }}
+            {% else %}
+            Saved manually
+            {% endif %}
+          </td>
+          <td data-label="Actions">
+            <form class="inline-form" method="post" action="/devices/{{ d.id }}/delete">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button class="btn btn-danger btn-sm" type="submit">Remove <span class="visually-hidden">{{ d.display_name }}</span></button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+        {% endif %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<details class="panel">
+  <summary>Add a device manually (advanced)</summary>
+  <form class="spacer-top" method="post" action="/devices">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+    <div class="field">
+      <label for="display_name">Friendly name</label>
+      <input id="display_name" name="display_name" type="text" maxlength="80" placeholder="Example: Living Room TV" required>
+    </div>
+
+    <div class="field">
+      <label for="ip">IP address (IPv4 or IPv6)</label>
+      <span id="ip-hint" class="hint">Example: 192.168.1.42</span>
+      <input id="ip" name="ip" type="text" maxlength="64" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="ip-hint" required>
+    </div>
+
+    <div class="field">
+      <label for="mac">MAC address (optional)</label>
+      <span id="mac-hint" class="hint">Example: 00:11:22:33:44:55</span>
+      <input id="mac" name="mac" type="text" maxlength="32" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="mac-hint">
+    </div>
+
+    <div class="field">
+      <label for="profile_id">Assigned profile</label>
+      <select id="profile_id" name="profile_id">
+        <option value="">Household default</option>
+        {% for p in profile_ids %}
+        <option value="{{ p }}">{{ p }}</option>
+        {% endfor %}
+      </select>
+    </div>
+
+    <button class="btn btn-primary" type="submit">Save device</button>
+  </form>
+</details>
+{% endblock %}

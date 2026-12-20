@@ -12,5 +12,7 @@ workspace = true
 
 [dependencies]
 netkaaval-core = { path = "../core" }
+netkaaval-devices = { path = "../devices" }
 netkaaval-policy = { path = "../policy" }
+netkaaval-scheduler = { path = "../scheduler" }
 rusqlite = { version = "0.44", features = ["backup", "bundled"] }

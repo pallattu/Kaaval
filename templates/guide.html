@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block content %}
+<h1 id="main-content" tabindex="-1">Guided home setup</h1>
+<p>Follow these steps to try NetKaaval safely on one device first, then optionally protect your whole home network.</p>
+
+<section class="panel">
+  <h2>1. Save your current DNS settings</h2>
+  <p>Before changing anything, write down your device or router's current IPv4 and IPv6 DNS server settings. You can restore internet access anytime by switching back to Automatic DNS.</p>
+</section>
+
+<section class="panel">
+  <h2>2. Try on one device first</h2>
+  <p>Current DNS listener address: <strong>{{ dns_listen_label }}</strong></p>
+  <ol>
+    <li><strong>macOS:</strong> System Settings -&gt; Network -&gt; Wi-Fi/Ethernet -&gt; Details -&gt; DNS -&gt; add this host's LAN IP.</li>
+    <li><strong>iPhone / iPad:</strong> Settings -&gt; Wi-Fi -&gt; info icon -&gt; Configure DNS -&gt; Manual.</li>
+    <li><strong>Android:</strong> Settings -&gt; Network &amp; internet -&gt; Wi-Fi -&gt; note that Private DNS (DoT) can bypass local DNS filtering.</li>
+    <li>Test blocking a domain under <a href="/rules">Rules</a> and confirm an unrelated site still loads.</li>
+  </ol>
+</section>
+
+<section class="panel">
+  <h2>3. Optional router DHCP setup</h2>
+  <ul>
+    <li><strong>TP-Link Deco (Router mode):</strong> Deco app -&gt; More -&gt; Advanced -&gt; IPv4 -&gt; set Primary DNS to NetKaaval's fixed IP. Leave Secondary DNS blank so devices do not bypass filtering. Check IPv6 DNS settings as well.</li>
+    <li><strong>TP-Link Deco (Access Point mode):</strong> Deco does not serve DHCP in AP mode. Set DHCP DNS on your upstream ISP router instead.</li>
+  </ul>
+</section>
+
+<section class="panel">
+  <h2>4. Offline recovery</h2>
+  <p>If NetKaaval is stopped or unreachable, switch the test device or router DHCP DNS back to Automatic (or your saved addresses) and toggle Wi-Fi off and on.</p>
+</section>
+{% endblock %}

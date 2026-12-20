@@ -2,6 +2,7 @@
 
 mod auth;
 mod diagnostics;
+mod routes_v2;
 
 use std::fmt;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -9,14 +10,19 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use askama::Template;
-use axum::extract::{Form, Path, State};
+use axum::extract::{Form, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Request, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::Router;
-use netkaaval_core::{Action, DomainPattern, Rule, RuleId, RuleScope};
-use netkaaval_dns::{Clock, DnsHandle, DnsMetricsSnapshot, SystemClock};
+use netkaaval_core::{Action, DomainPattern, ProfileId, Rule, RuleId, RuleScope};
+use netkaaval_devices::{LiveNetworkScanner, NetworkScanner, ScanReport};
+use netkaaval_dns::{
+    Clock, DnsHandle, DnsMetricsSnapshot, DynamicProfileResolver, ScheduleState, SystemClock,
+    SystemWallClock, WallClock,
+};
+use netkaaval_policy::DecisionReason;
 use netkaaval_storage::Store;
 
 pub use auth::{
@@ -104,7 +110,11 @@ pub struct WebState {
     pub sessions: Mutex<SessionStore>,
     pub diagnostics: Mutex<DiagnosticsStore>,
     pub clock: Arc<dyn Clock>,
+    pub wall_clock: Arc<dyn WallClock>,
     pub dns_handle: Option<DnsHandle>,
+    pub profile_resolver: Option<Arc<DynamicProfileResolver>>,
+    pub scanner: Arc<dyn NetworkScanner>,
+    pub last_scan: Mutex<Option<ScanReport>>,
     pub secure_cookies: bool,
 }
 
@@ -131,9 +141,25 @@ impl WebState {
             sessions: Mutex::new(SessionStore::new(session_ttl)),
             diagnostics: Mutex::new(DiagnosticsStore::default()),
             clock,
+            wall_clock: Arc::new(SystemWallClock),
             dns_handle,
+            profile_resolver: None,
+            scanner: Arc::new(LiveNetworkScanner),
+            last_scan: Mutex::new(None),
             secure_cookies,
         }
+    }
+
+    /// Override the network scanner (used in offline tests).
+    pub fn with_scanner(mut self, scanner: Arc<dyn NetworkScanner>) -> Self {
+        self.scanner = scanner;
+        self
+    }
+
+    /// Attach a live device-to-profile resolver so dashboard edits apply immediately.
+    pub fn with_profile_resolver(mut self, resolver: Arc<DynamicProfileResolver>) -> Self {
+        self.profile_resolver = Some(resolver);
+        self
     }
 
     /// Offline administrator password recovery helper (clears all active sessions).
@@ -158,9 +184,37 @@ impl WebState {
             .is_some()
     }
 
-    fn sync_dns_policy(&self, snapshot: netkaaval_policy::PolicySnapshot) {
+    fn sync_dns_policy(&self, _snapshot: netkaaval_policy::PolicySnapshot) {
+        self.sync_live_state();
+    }
+
+    /// Push effective policy snapshot (rules + service groups), schedules/overrides,
+    /// and live device registry atomically to the attached DNS server.
+    pub fn sync_live_state(&self) {
+        let Ok(store) = self.store.lock() else {
+            return;
+        };
         if let Some(ref handle) = self.dns_handle {
-            handle.update_policy(snapshot);
+            if let Ok(effective) = store.load_effective_snapshot() {
+                handle.update_policy(effective);
+            }
+            let utc_offset_secs = store
+                .get_setting(routes_v2::UTC_OFFSET_SETTING)
+                .ok()
+                .flatten()
+                .and_then(|v| v.parse::<i32>().ok())
+                .unwrap_or(0);
+            let sched_state = ScheduleState {
+                schedules: store.load_schedules().unwrap_or_default(),
+                overrides: store.load_overrides().unwrap_or_default(),
+                utc_offset_secs,
+            };
+            handle.update_schedules(sched_state);
+        }
+        if let Some(ref resolver) = self.profile_resolver {
+            if let Ok(reg) = store.load_device_registry() {
+                resolver.update(reg);
+            }
         }
     }
 
@@ -183,7 +237,7 @@ pub async fn serve_listener(
 /// Build the Axum router with strict security headers and CSRF/session enforcement.
 pub fn build_router(state: Arc<WebState>) -> Router {
     Router::new()
-        .route("/", get(root_redirect))
+        .route("/", get(routes_v2::home_page))
         .route("/assets/dashboard.css", get(serve_css))
         .route("/setup", get(setup_page).post(setup_submit))
         .route("/login", get(login_page).post(login_submit))
@@ -194,6 +248,45 @@ pub fn build_router(state: Arc<WebState>) -> Router {
             get(edit_rule_page).post(edit_rule_submit),
         )
         .route("/rules/{id}/delete", post(delete_rule_submit))
+        .route(
+            "/profiles",
+            get(routes_v2::profiles_page).post(routes_v2::create_profile_submit),
+        )
+        .route(
+            "/profiles/{id}/delete",
+            post(routes_v2::delete_profile_submit),
+        )
+        .route(
+            "/profiles/{id}/groups",
+            post(routes_v2::toggle_profile_group_submit),
+        )
+        .route(
+            "/profiles/{id}/pause",
+            post(routes_v2::pause_profile_submit),
+        )
+        .route(
+            "/profiles/{id}/resume",
+            post(routes_v2::resume_profile_submit),
+        )
+        .route(
+            "/devices",
+            get(routes_v2::devices_page).post(routes_v2::create_device_submit),
+        )
+        .route("/devices/scan", post(routes_v2::scan_devices_submit))
+        .route(
+            "/devices/{id}/delete",
+            post(routes_v2::delete_device_submit),
+        )
+        .route(
+            "/schedules",
+            get(routes_v2::schedules_page).post(routes_v2::create_schedule_submit),
+        )
+        .route("/schedules/timezone", post(routes_v2::timezone_submit))
+        .route(
+            "/schedules/{id}/delete",
+            post(routes_v2::delete_schedule_submit),
+        )
+        .route("/guide", get(routes_v2::guide_page))
         .route("/status", get(status_page))
         .route("/diagnostics", post(diagnostics_update_submit))
         .route("/diagnostics/delete", post(diagnostics_delete_submit))
@@ -214,9 +307,11 @@ async fn security_headers(req: Request<axum::body::Body>, next: Next) -> Respons
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
+    // Use `same-origin` rather than `no-referrer`: modern browsers send `Origin: null`
+    // on same-origin form POSTs under `no-referrer`, which would break Origin validation.
     headers.insert(
         header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
+        HeaderValue::from_static("same-origin"),
     );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     resp
@@ -227,17 +322,6 @@ async fn serve_css() -> impl IntoResponse {
         [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
         DASHBOARD_CSS,
     )
-}
-
-async fn root_redirect(State(state): State<Arc<WebState>>, headers: HeaderMap) -> Response {
-    if !state.is_configured() {
-        return Redirect::to("/setup").into_response();
-    }
-    if current_session(&state, &headers).is_some() {
-        Redirect::to("/rules").into_response()
-    } else {
-        Redirect::to("/login").into_response()
-    }
 }
 
 fn current_session(state: &WebState, headers: &HeaderMap) -> Option<Session> {
@@ -301,6 +385,13 @@ struct RuleRow {
     note: String,
 }
 
+struct PreviewResult {
+    domain: String,
+    profile_label: String,
+    is_allow: bool,
+    reason: String,
+}
+
 #[derive(Template)]
 #[template(path = "rules.html")]
 struct RulesTemplate {
@@ -309,7 +400,11 @@ struct RulesTemplate {
     active_nav: &'static str,
     csrf_token: String,
     revision: u64,
+    profile_ids: Vec<String>,
     rules: Vec<RuleRow>,
+    preview_domain: String,
+    preview_profile: String,
+    preview_result: Option<PreviewResult>,
     flash: Option<String>,
     error: Option<String>,
 }
@@ -364,10 +459,21 @@ struct CsrfForm {
     csrf_token: String,
 }
 
+#[derive(serde::Deserialize, Default)]
+struct RulesQuery {
+    #[serde(default)]
+    preview_domain: String,
+    #[serde(default)]
+    preview_profile: String,
+}
+
 #[derive(serde::Deserialize)]
 struct CreateRuleForm {
     csrf_token: String,
+    #[serde(default)]
     id: String,
+    #[serde(default)]
+    scope: String,
     pattern: String,
     action: String,
     #[serde(default)]
@@ -455,7 +561,7 @@ async fn setup_submit(
     let now = state.clock.now();
     let session = state.sessions.lock().unwrap().create(now);
     let cookie = session_cookie_header(&session.id, DEFAULT_SESSION_TTL, state.secure_cookies);
-    ([(header::SET_COOKIE, cookie)], Redirect::to("/rules")).into_response()
+    ([(header::SET_COOKIE, cookie)], Redirect::to("/")).into_response()
 }
 
 async fn login_page(State(state): State<Arc<WebState>>) -> Response {
@@ -510,7 +616,7 @@ async fn login_submit(
     let now = state.clock.now();
     let session = state.sessions.lock().unwrap().create(now);
     let cookie = session_cookie_header(&session.id, DEFAULT_SESSION_TTL, state.secure_cookies);
-    ([(header::SET_COOKIE, cookie)], Redirect::to("/rules")).into_response()
+    ([(header::SET_COOKIE, cookie)], Redirect::to("/")).into_response()
 }
 
 async fn logout_submit(
@@ -529,14 +635,18 @@ async fn logout_submit(
     ([(header::SET_COOKIE, clear)], Redirect::to("/login")).into_response()
 }
 
-async fn rules_page(State(state): State<Arc<WebState>>, headers: HeaderMap) -> Response {
+async fn rules_page(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Query(query): Query<RulesQuery>,
+) -> Response {
     if !state.is_configured() {
         return Redirect::to("/setup").into_response();
     }
     let Some(session) = current_session(&state, &headers) else {
         return Redirect::to("/login").into_response();
     };
-    render_rules_page(&state, &session, None, None, StatusCode::OK)
+    render_rules_page_with_preview(&state, &session, &query, None, None, StatusCode::OK)
 }
 
 fn render_rules_page(
@@ -546,12 +656,83 @@ fn render_rules_page(
     error: Option<String>,
     status: StatusCode,
 ) -> Response {
-    let snapshot = state
+    render_rules_page_with_preview(state, session, &RulesQuery::default(), flash, error, status)
+}
+
+fn render_rules_page_with_preview(
+    state: &WebState,
+    session: &Session,
+    query: &RulesQuery,
+    flash: Option<String>,
+    error: Option<String>,
+    status: StatusCode,
+) -> Response {
+    let (snapshot, effective, profile_ids) = state
         .store
         .lock()
         .ok()
-        .and_then(|s| s.load_active_snapshot().ok())
-        .unwrap_or_else(netkaaval_policy::PolicySnapshot::allow_all);
+        .map(|s| {
+            let base = s
+                .load_active_snapshot()
+                .unwrap_or_else(|_| netkaaval_policy::PolicySnapshot::allow_all());
+            let eff = s.load_effective_snapshot().unwrap_or_else(|_| base.clone());
+            let pids = s
+                .load_profiles()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|p| p.id.to_string())
+                .collect::<Vec<_>>();
+            (base, eff, pids)
+        })
+        .unwrap_or_else(|| {
+            (
+                netkaaval_policy::PolicySnapshot::allow_all(),
+                netkaaval_policy::PolicySnapshot::allow_all(),
+                Vec::new(),
+            )
+        });
+
+    let mut preview_error = error;
+    let preview_result = if !query.preview_domain.trim().is_empty() {
+        let pid = if query.preview_profile.trim().is_empty() {
+            None
+        } else {
+            ProfileId::new(&query.preview_profile)
+        };
+        let profile_label = pid
+            .as_ref()
+            .map(|p| format!("profile '{p}'"))
+            .unwrap_or_else(|| "household".to_owned());
+        match effective.evaluate_str(pid.as_ref(), &query.preview_domain) {
+            Ok(dec) => {
+                let reason = match dec.reason {
+                    DecisionReason::ProfileRule {
+                        rule_id, pattern, ..
+                    } => format!("Matched profile rule '{rule_id}' ({pattern})"),
+                    DecisionReason::HouseholdRule { rule_id, pattern } => {
+                        format!("Matched household rule '{rule_id}' ({pattern})")
+                    }
+                    DecisionReason::ProfileDefault { profile_id } => {
+                        format!("Profile '{profile_id}' default action")
+                    }
+                    DecisionReason::HouseholdDefault => "Household default action".to_owned(),
+                };
+                Some(PreviewResult {
+                    domain: query.preview_domain.trim().to_owned(),
+                    profile_label,
+                    is_allow: dec.action == Action::Allow,
+                    reason,
+                })
+            }
+            Err(err) => {
+                preview_error = Some(format!("Cannot preview domain: {err}"));
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     let rules = snapshot.rules().iter().map(rule_to_row).collect::<Vec<_>>();
     render_html(
         RulesTemplate {
@@ -560,9 +741,13 @@ fn render_rules_page(
             active_nav: "rules",
             csrf_token: session.csrf_token.clone(),
             revision: snapshot.revision(),
+            profile_ids,
             rules,
+            preview_domain: query.preview_domain.clone(),
+            preview_profile: query.preview_profile.clone(),
+            preview_result,
             flash,
-            error,
+            error: preview_error,
         },
         status,
     )
@@ -578,15 +763,6 @@ async fn create_rule_submit(
         Err(resp) => return resp,
     };
 
-    let Some(rule_id) = RuleId::new(form.id) else {
-        return render_rules_page(
-            &state,
-            &session,
-            None,
-            Some("Rule ID must be 1 to 64 printable characters.".to_owned()),
-            StatusCode::BAD_REQUEST,
-        );
-    };
     let pattern = match DomainPattern::parse(&form.pattern) {
         Ok(p) => p,
         Err(err) => {
@@ -611,10 +787,48 @@ async fn create_rule_submit(
             );
         }
     };
+    let scope = if let Some(pid_raw) = form.scope.strip_prefix("profile:") {
+        match ProfileId::new(pid_raw) {
+            Some(pid) => RuleScope::Profile(pid),
+            None => {
+                return render_rules_page(
+                    &state,
+                    &session,
+                    None,
+                    Some("Invalid profile scope.".to_owned()),
+                    StatusCode::BAD_REQUEST,
+                );
+            }
+        }
+    } else {
+        RuleScope::Household
+    };
+    let rule_id_raw = if form.id.trim().is_empty() {
+        let scope_part = match &scope {
+            RuleScope::Household => "home",
+            RuleScope::Profile(pid) => pid.as_str(),
+        };
+        let action_part = match action {
+            Action::Allow => "allow",
+            Action::Block => "block",
+        };
+        slugify_id(&format!("{scope_part}-{action_part}-{}", pattern), "rule")
+    } else {
+        form.id.trim().to_owned()
+    };
+    let Some(rule_id) = RuleId::new(rule_id_raw) else {
+        return render_rules_page(
+            &state,
+            &session,
+            None,
+            Some("Rule ID must be 1 to 64 printable characters.".to_owned()),
+            StatusCode::BAD_REQUEST,
+        );
+    };
     let note = trimmed_note(&form.note);
     let rule = Rule {
         id: rule_id.clone(),
-        scope: RuleScope::Household,
+        scope,
         pattern,
         action,
         note,
@@ -897,6 +1111,29 @@ fn parse_action(raw: &str) -> Option<Action> {
     }
 }
 
+pub(crate) fn slugify_id(raw: &str, fallback: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(64));
+    let mut prev_dash = false;
+    for ch in raw.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+        if out.len() >= 64 {
+            break;
+        }
+    }
+    let trimmed = out.trim_end_matches('-');
+    if trimmed.is_empty() {
+        fallback.to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
 fn trimmed_note(raw: &str) -> Option<String> {
     let t = raw.trim();
     if t.is_empty() {
@@ -1017,6 +1254,7 @@ mod tests {
             Some("http://evil.example"),
             Some("127.0.0.1:8080")
         ));
+        assert!(!origin_matches_host(Some("null"), Some("127.0.0.1:8080")));
 
         // Password recovery clears active sessions.
         let s2 = state.sessions.lock().unwrap().create(clock.now());
@@ -1061,8 +1299,27 @@ mod tests {
 
     #[tokio::test]
     async fn end_to_end_setup_auth_csrf_rule_crud_and_status() {
+        struct FakeScanner;
+        impl NetworkScanner for FakeScanner {
+            fn scan(&self) -> ScanReport {
+                ScanReport {
+                    local_subnet: Some("192.0.2.0/24".to_owned()),
+                    devices: vec![netkaaval_devices::DiscoveredDevice {
+                        ip: "192.0.2.42".parse().unwrap(),
+                        mac: netkaaval_devices::MacAddr::parse("f0:18:98:aa:bb:cc"),
+                        vendor: Some("Apple"),
+                        suggested_name: "Apple device".to_owned(),
+                        is_private_mac: false,
+                        interface: Some("en0".to_owned()),
+                    }],
+                    note: None,
+                }
+            }
+        }
         let store = Store::open_in_memory().unwrap();
-        let state = Arc::new(WebState::new(store, DEFAULT_SESSION_TTL, false));
+        let state = Arc::new(
+            WebState::new(store, DEFAULT_SESSION_TTL, false).with_scanner(Arc::new(FakeScanner)),
+        );
         let app = build_router(state);
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1102,7 +1359,7 @@ mod tests {
             ),
         )
         .await;
-        assert!(setup_resp.contains("location: /rules"));
+        assert!(setup_resp.contains("location: /"));
         let cookie = extract_cookie(&setup_resp);
 
         // Fetch /rules and extract CSRF token.
@@ -1178,5 +1435,148 @@ mod tests {
         .await;
         assert!(deleted.starts_with("HTTP/1.1 200"));
         assert!(deleted.contains("Deleted rule"));
+
+        // Create profile -> toggle YouTube block -> preview decision -> pause (PRG 303) ->
+        // scan Wi-Fi -> register device -> add schedule -> timezone -> home overview.
+        let p_body = format!("csrf_token={csrf}&id=Kids&default_action=allow");
+        let p_resp = raw_http(
+            addr,
+            &format!(
+                "POST /profiles HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{p_body}",
+                p_body.len()
+            ),
+        )
+        .await;
+        assert!(p_resp.starts_with("HTTP/1.1 303"));
+        assert!(p_resp.contains("location: /profiles"));
+
+        let g_body = format!("csrf_token={csrf}&group_id=youtube&enabled=true");
+        let g_resp = raw_http(
+            addr,
+            &format!(
+                "POST /profiles/kids/groups HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{g_body}",
+                g_body.len()
+            ),
+        )
+        .await;
+        assert!(g_resp.starts_with("HTTP/1.1 303"));
+
+        let preview = raw_http(
+            addr,
+            &format!(
+                "GET /rules?preview_domain=www.youtube.com&preview_profile=kids HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(preview.starts_with("HTTP/1.1 200"));
+        assert!(preview.contains("Blocked"));
+
+        let pause_body = format!("csrf_token={csrf}&minutes=30");
+        let paused = raw_http(
+            addr,
+            &format!(
+                "POST /profiles/kids/pause HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{pause_body}",
+                pause_body.len()
+            ),
+        )
+        .await;
+        assert!(paused.starts_with("HTTP/1.1 303"));
+
+        let prof_html = raw_http(
+            addr,
+            &format!(
+                "GET /profiles HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(prof_html.contains("Paused"));
+
+        let scan_body = format!("csrf_token={csrf}");
+        let scan_resp = raw_http(
+            addr,
+            &format!(
+                "POST /devices/scan HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{scan_body}",
+                scan_body.len()
+            ),
+        )
+        .await;
+        assert!(scan_resp.starts_with("HTTP/1.1 303"));
+
+        let dev_list = raw_http(
+            addr,
+            &format!(
+                "GET /devices HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(dev_list.contains("Apple device"));
+        assert!(dev_list.contains("192.0.2.42"));
+
+        // Save device WITHOUT passing an explicit id (auto-generated from friendly name).
+        let dev_body = format!(
+            "csrf_token={csrf}&display_name=Kids+iPad&ip=192.0.2.30&mac=a2:bb:cc:dd:ee:ff&profile_id=kids"
+        );
+        let dev_resp = raw_http(
+            addr,
+            &format!(
+                "POST /devices HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{dev_body}",
+                dev_body.len()
+            ),
+        )
+        .await;
+        assert!(dev_resp.starts_with("HTTP/1.1 303"));
+
+        let dev_after = raw_http(
+            addr,
+            &format!(
+                "GET /devices HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(dev_after.contains("Private Wi-Fi address"));
+
+        let tz_body = format!("csrf_token={csrf}&utc_offset_secs=-21600");
+        let tz_resp = raw_http(
+            addr,
+            &format!(
+                "POST /schedules/timezone HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{tz_body}",
+                tz_body.len()
+            ),
+        )
+        .await;
+        assert!(tz_resp.starts_with("HTTP/1.1 303"));
+
+        let sched_body = format!(
+            "csrf_token={csrf}&id=Bedtime&profile_id=kids&days=weekdays&start_time=22:00&end_time=07:00&action=block"
+        );
+        let sched_resp = raw_http(
+            addr,
+            &format!(
+                "POST /schedules HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sched_body}",
+                sched_body.len()
+            ),
+        )
+        .await;
+        assert!(sched_resp.starts_with("HTTP/1.1 303"));
+
+        let home = raw_http(
+            addr,
+            &format!(
+                "GET / HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(home.starts_with("HTTP/1.1 200"));
+        assert!(home.contains("Scan my Wi-Fi network"));
+
+        let guide = raw_http(
+            addr,
+            &format!(
+                "GET /guide HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(guide.starts_with("HTTP/1.1 200"));
+        assert!(guide.contains("Guided home setup"));
     }
 }

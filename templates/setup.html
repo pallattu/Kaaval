@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block content %}
-<h1 id="main-content" tabindex="-1">Initial setup</h1>
-<p>Create the local administrator password for NetKaaval. Settings remain on this machine.</p>
+<h1 id="main-content" tabindex="-1">Set your dashboard password</h1>
+<p class="lead">Everything stays on this computer. No account, email, or subscription is required — this password just keeps others from changing your rules.</p>
 
 {% if let Some(msg) = error %}
 <div class="notice notice-error" role="alert">{{ msg }}</div>
@@ -10,15 +10,15 @@
 <section class="panel">
   <form method="post" action="/setup" aria-labelledby="main-content">
     <div class="field">
-      <label for="password">Administrator password</label>
+      <label for="password">Choose a password</label>
       <span id="password-hint" class="hint">At least 12 characters.</span>
       <input id="password" name="password" type="password" autocomplete="new-password" minlength="12" aria-describedby="password-hint" required>
     </div>
     <div class="field">
-      <label for="confirm_password">Confirm password</label>
+      <label for="confirm_password">Type it again</label>
       <input id="confirm_password" name="confirm_password" type="password" autocomplete="new-password" minlength="12" required>
     </div>
-    <button class="btn btn-primary" type="submit">Finish setup</button>
+    <button class="btn btn-primary" type="submit">Save password &amp; continue</button>
   </form>
 </section>
 {% endblock %}

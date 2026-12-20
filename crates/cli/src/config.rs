@@ -6,12 +6,17 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use netkaaval_dns::{BlockResponseMode, DnsConfig, UpstreamConfig, DEFAULT_LOOPBACK_PORT};
+use netkaaval_dns::{
+    BlockResponseMode, ClientCidr, DnsConfig, UpstreamConfig, DEFAULT_LOOPBACK_PORT,
+};
 
 /// Validated runtime configuration loaded from a key=value config file.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AppConfig {
     pub listen: SocketAddr,
+    pub allow_lan: bool,
+    pub allow_privileged_port: bool,
+    pub allowed_clients: Vec<ClientCidr>,
     pub web_listen: Option<SocketAddr>,
     pub upstreams: Vec<SocketAddr>,
     pub upstream_timeout_ms: u64,
@@ -40,6 +45,9 @@ impl AppConfig {
     /// Parse and validate configuration text relative to `base_dir`.
     pub fn parse(raw: &str, base_dir: &Path) -> Result<Self, ConfigError> {
         let mut listen = SocketAddr::from((Ipv4Addr::LOCALHOST, DEFAULT_LOOPBACK_PORT));
+        let mut allow_lan = false;
+        let mut allow_privileged_port = false;
+        let mut allowed_clients: Vec<ClientCidr> = Vec::new();
         let mut web_listen: Option<SocketAddr> = None;
         let mut upstreams: Vec<SocketAddr> = Vec::new();
         let mut upstream_timeout_ms: u64 = 1500;
@@ -76,6 +84,31 @@ impl AppConfig {
                             "line {line_no}: invalid socket address '{value}'"
                         ))
                     })?;
+                }
+                "allow_lan" => {
+                    allow_lan = parse_bool(value).ok_or_else(|| {
+                        ConfigError::new(format!("line {line_no}: allow_lan must be true or false"))
+                    })?;
+                }
+                "allow_privileged_port" => {
+                    allow_privileged_port = parse_bool(value).ok_or_else(|| {
+                        ConfigError::new(format!(
+                            "line {line_no}: allow_privileged_port must be true or false"
+                        ))
+                    })?;
+                }
+                "allowed_clients" => {
+                    let mut list = Vec::new();
+                    for part in value.split(',') {
+                        let s = part.trim();
+                        if s.is_empty() {
+                            continue;
+                        }
+                        let cidr = ClientCidr::parse(s)
+                            .map_err(|e| ConfigError::new(format!("line {line_no}: {e}")))?;
+                        list.push(cidr);
+                    }
+                    allowed_clients = list;
                 }
                 "web_listen" => {
                     let addr = value.parse::<SocketAddr>().map_err(|_| {
@@ -173,6 +206,9 @@ impl AppConfig {
 
         let cfg = Self {
             listen,
+            allow_lan,
+            allow_privileged_port,
+            allowed_clients,
             web_listen,
             upstreams,
             upstream_timeout_ms,
@@ -193,6 +229,9 @@ impl AppConfig {
     pub fn to_dns_config(&self) -> DnsConfig {
         DnsConfig {
             bind_addr: self.listen,
+            allow_lan: self.allow_lan,
+            allow_privileged_port: self.allow_privileged_port,
+            allowed_clients: self.allowed_clients.clone(),
             upstream: UpstreamConfig {
                 servers: self.upstreams.clone(),
                 timeout: Duration::from_millis(self.upstream_timeout_ms),
@@ -209,6 +248,14 @@ impl AppConfig {
     /// Local Unix socket path used by `status`, `reload`, and `stop`.
     pub fn control_socket_path(&self) -> PathBuf {
         self.state_dir.join("control.sock")
+    }
+}
+
+fn parse_bool(raw: &str) -> Option<bool> {
+    match raw.to_ascii_lowercase().as_str() {
+        "true" | "yes" | "1" => Some(true),
+        "false" | "no" | "0" => Some(false),
+        _ => None,
     }
 }
 

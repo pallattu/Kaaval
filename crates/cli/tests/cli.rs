@@ -215,3 +215,25 @@ fn lifecycle_start_status_reload_rejects_bad_config_and_stops() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn init_creates_valid_default_config_and_refuses_overwrite() {
+    let dir = temp_dir("init");
+    let created = run(&["init", "--dir", dir.to_str().unwrap()]);
+    assert!(created.status.success());
+
+    let cfg_path = dir.join("netkaaval.conf");
+    assert!(cfg_path.exists());
+    let checked = run(&["check", "--config", cfg_path.to_str().unwrap()]);
+    assert!(
+        checked.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+
+    // Must not overwrite existing configuration.
+    let second = run(&["init", "--dir", dir.to_str().unwrap()]);
+    assert!(!second.status.success());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

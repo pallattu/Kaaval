@@ -13,5 +13,7 @@ workspace = true
 [dependencies]
 hickory-proto = { version = "0.26", default-features = false }
 netkaaval-core = { path = "../core" }
+netkaaval-devices = { path = "../devices" }
 netkaaval-policy = { path = "../policy" }
+netkaaval-scheduler = { path = "../scheduler" }
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }

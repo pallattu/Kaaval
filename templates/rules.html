@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block content %}
-<h1 id="main-content" tabindex="-1">Domain rules</h1>
-<p>Active policy revision: <strong>{{ revision }}</strong>. Changes apply atomically and never drop filtering during validation.</p>
+<h1 id="main-content" tabindex="-1">Website rules</h1>
+<p class="lead">Block or allow websites for your whole home or a specific profile. Active policy revision: <strong>{{ revision }}</strong>.</p>
 
 {% if let Some(msg) = flash %}
 <div class="notice notice-ok" role="status">{{ msg }}</div>
@@ -11,24 +11,28 @@
 {% endif %}
 
 <section class="panel">
-  <h2 id="add-rule-heading">Add a rule</h2>
+  <h2 id="add-rule-heading">Block or allow a website</h2>
   <form method="post" action="/rules" aria-labelledby="add-rule-heading">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
 
     <div class="field">
-      <label for="rule_id">Rule ID</label>
-      <span id="rule-id-hint" class="hint">Short unique name (for example, block-video).</span>
-      <input id="rule_id" name="id" type="text" maxlength="64" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="rule-id-hint" required>
-    </div>
-
-    <div class="field">
-      <label for="pattern">Domain or wildcard</label>
-      <span id="pattern-hint" class="hint">Example: video.example or *.video.example</span>
+      <label for="pattern">Website domain</label>
+      <span id="pattern-hint" class="hint">Example: tiktok.com or *.video.example</span>
       <input id="pattern" name="pattern" type="text" maxlength="255" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="pattern-hint" required>
     </div>
 
+    <div class="field">
+      <label for="scope">Who does this apply to?</label>
+      <select id="scope" name="scope">
+        <option value="household">Everyone at home</option>
+        {% for p in profile_ids %}
+        <option value="profile:{{ p }}">Profile: {{ p }}</option>
+        {% endfor %}
+      </select>
+    </div>
+
     <fieldset>
-      <legend>Action</legend>
+      <legend>What should happen?</legend>
       <div class="choice-row">
         <div class="choice">
           <input id="action_block" name="action" type="radio" value="block" checked>
@@ -51,28 +55,55 @@
 </section>
 
 <section class="panel">
+  <h2 id="preview-heading">Test a website</h2>
+  <search>
+    <form class="inline-row" method="get" action="/rules" aria-labelledby="preview-heading">
+      <div class="field">
+        <label for="preview_domain">Website to check</label>
+        <input id="preview_domain" name="preview_domain" type="text" value="{{ preview_domain }}" maxlength="255" autocorrect="off" autocapitalize="none" spellcheck="false" required>
+      </div>
+      <div class="field">
+        <label for="preview_profile">Profile</label>
+        <select id="preview_profile" name="preview_profile">
+          <option value="">Everyone at home</option>
+          {% for p in profile_ids %}
+          <option value="{{ p }}"{% if p.as_str() == preview_profile.as_str() %} selected{% endif %}>{{ p }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <button class="btn btn-secondary" type="submit">Check</button>
+    </form>
+  </search>
+  {% if let Some(result) = preview_result %}
+  <div class="notice spacer-top{% if result.is_allow %} notice-ok{% else %} notice-warn{% endif %}" role="status">
+    <strong>{{ result.domain }}</strong> ({{ result.profile_label }}):
+    {% if result.is_allow %}[+] Allowed{% else %}[x] Blocked{% endif %}
+    - {{ result.reason }}
+  </div>
+  {% endif %}
+</section>
+
+<section class="panel">
   <div tabindex="0" role="region" aria-labelledby="rules-caption" class="table-wrapper">
     <table>
-      <caption id="rules-caption">Configured household rules ({{ rules.len() }})</caption>
+      <caption id="rules-caption">Saved rules ({{ rules.len() }})</caption>
       <thead>
         <tr>
-          <th scope="col">Rule ID</th>
-          <th scope="col">Pattern</th>
+          <th scope="col">Website</th>
           <th scope="col">Action</th>
-          <th scope="col">Scope</th>
+          <th scope="col">Applies to</th>
           <th scope="col">Actions</th>
         </tr>
       </thead>
       <tbody>
         {% if rules.is_empty() %}
         <tr>
-          <td colspan="5">No rules configured yet. Unmatched domains follow the household default.</td>
+          <td colspan="4">No custom rules yet. Websites are allowed unless you block them.</td>
         </tr>
         {% else %}
         {% for rule in rules %}
         <tr>
-          <th scope="row">{{ rule.id }}</th>
-          <td data-label="Pattern">{{ rule.pattern }}</td>
+          <th scope="row">{{ rule.pattern }}</th>
           <td data-label="Action">
             {% if rule.is_allow %}
             <span class="badge badge-allow" aria-label="Allow">[+] Allow</span>
@@ -80,13 +111,13 @@
             <span class="badge badge-block" aria-label="Block">[x] Block</span>
             {% endif %}
           </td>
-          <td data-label="Scope">{{ rule.scope }}</td>
+          <td data-label="Applies to">{{ rule.scope }}</td>
           <td data-label="Actions">
             <div class="actions-row">
-              <a class="btn btn-secondary btn-sm" href="/rules/{{ rule.id }}/edit">Edit <span class="visually-hidden">{{ rule.id }}</span></a>
+              <a class="btn btn-secondary btn-sm" href="/rules/{{ rule.id }}/edit">Edit <span class="visually-hidden">{{ rule.pattern }}</span></a>
               <form class="inline-form" method="post" action="/rules/{{ rule.id }}/delete">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                <button class="btn btn-danger btn-sm" type="submit">Delete <span class="visually-hidden">{{ rule.id }}</span></button>
+                <button class="btn btn-danger btn-sm" type="submit">Remove <span class="visually-hidden">{{ rule.pattern }}</span></button>
               </form>
             </div>
           </td>
