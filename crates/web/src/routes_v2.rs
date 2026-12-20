@@ -293,6 +293,11 @@ struct SeenDnsRow {
     blocked_count: usize,
 }
 
+struct DeviceGroup {
+    label: String,
+    devices: Vec<DeviceRow>,
+}
+
 #[derive(Template)]
 #[template(path = "devices.html")]
 struct DevicesTemplate {
@@ -302,6 +307,7 @@ struct DevicesTemplate {
     csrf_token: String,
     profile_ids: Vec<String>,
     devices: Vec<DeviceRow>,
+    device_groups: Vec<DeviceGroup>,
     seen_dns_devices: Vec<SeenDnsRow>,
     active_interface: Option<String>,
     gateway_ip: Option<String>,
@@ -902,7 +908,7 @@ fn render_devices_page(
                 .collect()
         })
         .unwrap_or_default();
-    let rows = devices
+    let rows: Vec<DeviceRow> = devices
         .into_iter()
         .map(|d| {
             let (allowed_count, blocked_count) = counts_by_ip.get(&d.ip).copied().unwrap_or((0, 0));
@@ -987,6 +993,29 @@ fn render_devices_page(
         }
     }
 
+    let mut grouped_map: std::collections::BTreeMap<String, Vec<DeviceRow>> =
+        std::collections::BTreeMap::new();
+    for r in &rows {
+        grouped_map
+            .entry(r.profile_label.clone())
+            .or_default()
+            .push(DeviceRow {
+                id: r.id.clone(),
+                display_name: r.display_name.clone(),
+                ip: r.ip.clone(),
+                mac: r.mac.clone(),
+                vendor: r.vendor.clone(),
+                profile_label: r.profile_label.clone(),
+                private_mac_warning: r.private_mac_warning,
+                allowed_count: r.allowed_count,
+                blocked_count: r.blocked_count,
+            });
+    }
+    let device_groups: Vec<DeviceGroup> = grouped_map
+        .into_iter()
+        .map(|(label, devices)| DeviceGroup { label, devices })
+        .collect();
+
     render_html(
         DevicesTemplate {
             title: "Devices",
@@ -995,6 +1024,7 @@ fn render_devices_page(
             csrf_token: session.csrf_token.clone(),
             profile_ids: profiles,
             devices: rows,
+            device_groups,
             seen_dns_devices,
             active_interface,
             gateway_ip,
@@ -1122,6 +1152,253 @@ pub(crate) async fn delete_device_submit(
             Redirect::to("/devices").into_response()
         }
         Err(err) => render_devices_page(&state, &session, None, Some(err), StatusCode::BAD_REQUEST),
+    }
+}
+
+#[derive(Template)]
+#[template(path = "device_detail.html")]
+struct DeviceDetailTemplate {
+    title: &'static str,
+    authenticated: bool,
+    active_nav: &'static str,
+    csrf_token: String,
+    id: String,
+    display_name: String,
+    ip: String,
+    mac: String,
+    vendor: String,
+    profile_id: String,
+    profile_label: String,
+    profile_ids: Vec<String>,
+    private_mac_warning: bool,
+    allowed_count: usize,
+    blocked_count: usize,
+    total_count: usize,
+    blocked_pct: usize,
+    top_domains: Vec<DomainCount>,
+    recent: Vec<ActivityRow>,
+    flash: Option<String>,
+    error: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct UpdateDeviceForm {
+    csrf_token: String,
+    display_name: String,
+    #[serde(default)]
+    profile_id: String,
+}
+
+pub(crate) async fn device_detail_page(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if !state.is_configured() {
+        return Redirect::to("/setup").into_response();
+    }
+    let Some(session) = current_session(&state, &headers) else {
+        return Redirect::to("/login").into_response();
+    };
+    render_device_detail(&state, &session, &id, None, None, StatusCode::OK)
+}
+
+fn render_device_detail(
+    state: &WebState,
+    session: &Session,
+    id: &str,
+    flash: Option<String>,
+    error: Option<String>,
+    status: StatusCode,
+) -> Response {
+    let (devices, profile_ids, utc_offset_secs) = state
+        .store
+        .lock()
+        .map(|s| {
+            let devs = s.load_devices().unwrap_or_default();
+            let pids = s
+                .load_profiles()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|p| p.id.to_string())
+                .collect::<Vec<_>>();
+            let offset = s
+                .get_setting(UTC_OFFSET_SETTING)
+                .ok()
+                .flatten()
+                .and_then(|v| v.parse::<i32>().ok())
+                .unwrap_or(0);
+            (devs, pids, offset)
+        })
+        .unwrap_or_default();
+
+    let Some(dev) = devices.into_iter().find(|d| d.id.as_str() == id) else {
+        return (StatusCode::NOT_FOUND, "Device not found.").into_response();
+    };
+
+    let dev_ip = dev.ip;
+    let raw_entries: Vec<netkaaval_dns::ActivityEntry> = state
+        .dns_handle
+        .as_ref()
+        .map(|h| {
+            h.activity_log()
+                .into_iter()
+                .filter(|e| e.client_ip == dev_ip)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut allowed_count = 0usize;
+    let mut blocked_count = 0usize;
+    let mut domain_counts: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
+    for e in &raw_entries {
+        if e.action == Action::Block {
+            blocked_count += 1;
+        } else {
+            allowed_count += 1;
+        }
+        *domain_counts.entry(e.domain.clone()).or_insert(0) += 1;
+    }
+    let total_count = allowed_count + blocked_count;
+    let blocked_pct = blocked_count
+        .saturating_mul(100)
+        .checked_div(total_count)
+        .unwrap_or(0);
+    let mut top_domains: Vec<DomainCount> = domain_counts
+        .into_iter()
+        .map(|(domain, count)| DomainCount { domain, count })
+        .collect();
+    top_domains.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.domain.cmp(&b.domain)));
+    top_domains.truncate(8);
+
+    let profile_id = dev
+        .profile_id
+        .as_ref()
+        .map(ToString::to_string)
+        .unwrap_or_default();
+    let profile_label = if profile_id.is_empty() {
+        "Everyone at home".to_owned()
+    } else {
+        profile_id.clone()
+    };
+
+    let recent: Vec<ActivityRow> = raw_entries
+        .into_iter()
+        .take(40)
+        .map(|e| ActivityRow {
+            time_label: format_unix_hhmmss(e.timestamp_unix, utc_offset_secs),
+            client_ip: e.client_ip.to_string(),
+            device_label: dev.display_name.clone(),
+            domain: e.domain,
+            profile_id: profile_id.clone(),
+            profile_label: profile_label.clone(),
+            is_allow: e.action == Action::Allow,
+            reason: e.reason,
+        })
+        .collect();
+
+    render_html(
+        DeviceDetailTemplate {
+            title: "Device details",
+            authenticated: true,
+            active_nav: "devices",
+            csrf_token: session.csrf_token.clone(),
+            id: dev.id.to_string(),
+            display_name: dev.display_name,
+            ip: dev.ip.to_string(),
+            vendor: dev.mac.and_then(lookup_vendor).unwrap_or("").to_owned(),
+            private_mac_warning: dev.mac.is_some_and(|m| m.is_locally_administered()),
+            mac: dev.mac.map(|m| m.to_string()).unwrap_or_default(),
+            profile_id,
+            profile_label,
+            profile_ids,
+            allowed_count,
+            blocked_count,
+            total_count,
+            blocked_pct,
+            top_domains,
+            recent,
+            flash,
+            error,
+        },
+        status,
+    )
+}
+
+pub(crate) async fn update_device_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Form(form): Form<UpdateDeviceForm>,
+) -> Response {
+    let session = match validate_mutation(&state, &headers, &form.csrf_token) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let name = form.display_name.trim();
+    if name.is_empty() {
+        return render_device_detail(
+            &state,
+            &session,
+            &id,
+            None,
+            Some("Device name is required.".to_owned()),
+            StatusCode::BAD_REQUEST,
+        );
+    }
+    let profile_id = if form.profile_id.trim().is_empty() {
+        None
+    } else {
+        match ProfileId::new(form.profile_id.trim()) {
+            Some(pid) => Some(pid),
+            None => {
+                return render_device_detail(
+                    &state,
+                    &session,
+                    &id,
+                    None,
+                    Some("Invalid profile ID.".to_owned()),
+                    StatusCode::BAD_REQUEST,
+                );
+            }
+        }
+    };
+    let res = state
+        .store
+        .lock()
+        .map_err(|_| "Store lock poisoned.".to_owned())
+        .and_then(|mut s| {
+            let mut dev = s
+                .load_devices()
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .find(|d| d.id.as_str() == id)
+                .ok_or_else(|| "Device not found.".to_owned())?;
+            dev.display_name = name.to_owned();
+            dev.profile_id = profile_id;
+            s.upsert_device(&dev).map_err(|e| e.to_string())
+        });
+    match res {
+        Ok(()) => {
+            state.sync_live_state();
+            render_device_detail(
+                &state,
+                &session,
+                &id,
+                Some("Saved device settings.".to_owned()),
+                None,
+                StatusCode::OK,
+            )
+        }
+        Err(err) => render_device_detail(
+            &state,
+            &session,
+            &id,
+            None,
+            Some(err),
+            StatusCode::BAD_REQUEST,
+        ),
     }
 }
 

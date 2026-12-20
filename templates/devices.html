@@ -153,55 +153,65 @@
 </section>
 
 <section class="panel">
-  <div tabindex="0" role="region" aria-labelledby="devices-caption" class="table-wrapper">
+  <h2>Saved devices by profile ({{ devices.len() }})</h2>
+  {% if device_groups.is_empty() %}
+  <p>No devices saved yet. Click <strong>Scan my Wi-Fi network</strong> above to add one in a single click.</p>
+  {% else %}
+  {% for group in device_groups %}
+  <div class="group-heading">
+    <h3>{{ group.label }}</h3>
+    <span class="meta-muted">{{ group.devices.len() }} device(s)</span>
+  </div>
+  <div tabindex="0" role="region" aria-label="Devices in {{ group.label }}" class="table-wrapper">
     <table>
-      <caption id="devices-caption">Saved devices ({{ devices.len() }})</caption>
       <thead>
         <tr>
           <th scope="col">Name</th>
           <th scope="col">IP</th>
-          <th scope="col">Profile</th>
+          <th scope="col">Activity (24h)</th>
           <th scope="col">Details</th>
           <th scope="col">Actions</th>
         </tr>
       </thead>
       <tbody>
-        {% if devices.is_empty() %}
+        {% for d in group.devices %}
         <tr>
-          <td colspan="5">No devices saved yet. Click <strong>Scan my Wi-Fi network</strong> above to add one in a single click.</td>
-        </tr>
-        {% else %}
-        {% for d in devices %}
-        <tr>
-          <th scope="row"><a href="/activity?device={{ d.ip }}">{{ d.display_name }}</a></th>
-          <td data-label="IP">{{ d.ip }}</td>
-          <td data-label="Profile">{{ d.profile_label }}</td>
-          <td data-label="Details">
+          <th scope="row"><a href="/devices/{{ d.id }}">{{ d.display_name }}</a></th>
+          <td data-label="IP"><code>{{ d.ip }}</code></td>
+          <td data-label="Activity">
             {% if d.allowed_count + d.blocked_count > 0 %}
             <a href="/activity?device={{ d.ip }}">{{ d.allowed_count }} allowed, {{ d.blocked_count }} blocked</a>
             {% else %}
             <a href="/activity?device={{ d.ip }}">View activity</a>
             {% endif %}
+          </td>
+          <td data-label="Details">
             {% if d.private_mac_warning %}
-            <br><span class="badge badge-warn">[!] Private Wi-Fi address</span>
+            <span class="badge badge-warn">[!] Private Wi-Fi address</span>
             {% else if !d.vendor.is_empty() %}
-            <br>{{ d.vendor }}
+            {{ d.vendor }}
             {% else if !d.mac.is_empty() %}
-            <br>{{ d.mac }}
+            <code>{{ d.mac }}</code>
+            {% else %}
+            Saved manually
             {% endif %}
           </td>
           <td data-label="Actions">
-            <form class="inline-form" method="post" action="/devices/{{ d.id }}/delete">
-              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-              <button class="btn btn-danger btn-sm" type="submit">Remove <span class="visually-hidden">{{ d.display_name }}</span></button>
-            </form>
+            <div class="actions-row">
+              <a class="btn btn-secondary btn-sm" href="/devices/{{ d.id }}">Manage</a>
+              <form class="inline-form" method="post" action="/devices/{{ d.id }}/delete">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button class="btn btn-danger btn-sm" type="submit">Remove <span class="visually-hidden">{{ d.display_name }}</span></button>
+              </form>
+            </div>
           </td>
         </tr>
         {% endfor %}
-        {% endif %}
       </tbody>
     </table>
   </div>
+  {% endfor %}
+  {% endif %}
 </section>
 
 <details class="panel">

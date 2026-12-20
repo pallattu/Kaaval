@@ -1,0 +1,143 @@
+{% extends "base.html" %}
+{% block content %}
+<nav class="breadcrumb" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="/">Home</a></li>
+    <li><a href="/devices">Devices</a></li>
+    <li aria-current="page">{{ display_name }}</li>
+  </ol>
+</nav>
+<h1 id="main-content" tabindex="-1">{{ display_name }}</h1>
+<p class="lead">
+  IP: <code>{{ ip }}</code>
+  {% if !vendor.is_empty() %} | {{ vendor }}{% endif %}
+  {% if !mac.is_empty() %} | MAC: <code>{{ mac }}</code>{% endif %}
+  | Profile: <strong>{{ profile_label }}</strong>
+</p>
+
+{% if private_mac_warning %}
+<div class="notice notice-warn" role="status">
+  <strong>[!] Private Wi-Fi address detected.</strong> Turn off "Private Wi-Fi Address" on this device for your home Wi-Fi so its IP and profile stay consistent.
+</div>
+{% endif %}
+
+{% if let Some(msg) = flash %}
+<div class="notice notice-ok" role="status">{{ msg }}</div>
+{% endif %}
+{% if let Some(msg) = error %}
+<div class="notice notice-error" role="alert">{{ msg }}</div>
+{% endif %}
+
+<section class="panel">
+  <h2 id="edit-device-heading">Name and profile</h2>
+  <form class="inline-row" method="post" action="/devices/{{ id }}" aria-labelledby="edit-device-heading">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="field">
+      <label for="display_name">Friendly name</label>
+      <input id="display_name" name="display_name" type="text" value="{{ display_name }}" maxlength="80" required>
+    </div>
+    <div class="field">
+      <label for="profile_id">Assigned profile</label>
+      <select id="profile_id" name="profile_id">
+        <option value=""{% if profile_id.is_empty() %} selected{% endif %}>Everyone at home</option>
+        {% for p in profile_ids %}
+        <option value="{{ p }}"{% if p.as_str() == profile_id.as_str() %} selected{% endif %}>{{ p }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <button class="btn btn-primary" type="submit">Save changes</button>
+    <a class="btn btn-secondary" href="/activity?device={{ ip }}">Full activity log</a>
+  </form>
+</section>
+
+<section class="panel">
+  <h2>Last 24h traffic</h2>
+  <div class="ratio-wrap">
+    <div class="ratio-meta">
+      <span>Allowed: <strong>{{ allowed_count }}</strong></span>
+      <span>Blocked: <strong>{{ blocked_count }}</strong> ({{ blocked_pct }}%)</span>
+    </div>
+    {% if total_count > 0 %}
+    <progress class="ratio-meter" value="{{ allowed_count }}" max="{{ total_count }}">{{ allowed_count }} of {{ total_count }} allowed</progress>
+    {% else %}
+    <p class="hint">No DNS lookups recorded from this device yet.</p>
+    {% endif %}
+  </div>
+</section>
+
+{% if !top_domains.is_empty() %}
+<section class="panel">
+  <h2>Top domains for this device</h2>
+  <ul>
+    {% for d in top_domains %}
+    <li><code>{{ d.domain }}</code> ({{ d.count }} hits)</li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+<section class="panel">
+  <div tabindex="0" role="region" aria-labelledby="dev-activity-caption" class="table-wrapper">
+    <table>
+      <caption id="dev-activity-caption">Recent lookups ({{ recent.len() }})</caption>
+      <thead>
+        <tr>
+          <th scope="col">Time</th>
+          <th scope="col">Domain</th>
+          <th scope="col">Decision</th>
+          <th scope="col">Quick action</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% if recent.is_empty() %}
+        <tr>
+          <td colspan="4">No lookups recorded from <code>{{ ip }}</code> yet.</td>
+        </tr>
+        {% else %}
+        {% for row in recent %}
+        <tr>
+          <td>{{ row.time_label }}</td>
+          <td><code>{{ row.domain }}</code></td>
+          <td>
+            {% if row.is_allow %}
+            <span class="badge badge-allow">[+] {{ row.reason }}</span>
+            {% else %}
+            <span class="badge badge-block">[x] {{ row.reason }}</span>
+            {% endif %}
+          </td>
+          <td>
+            <form method="post" action="/activity/rule">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="domain" value="{{ row.domain }}">
+              <input type="hidden" name="profile_id" value="{{ profile_id }}">
+              <input type="hidden" name="include_subdomains" value="true">
+              {% if row.is_allow %}
+              <input type="hidden" name="action" value="block">
+              <button class="btn btn-danger btn-sm" type="submit">Block site</button>
+              {% else %}
+              <input type="hidden" name="action" value="allow">
+              <button class="btn btn-secondary btn-sm" type="submit">Allow site</button>
+              {% endif %}
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+        {% endif %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel">
+  <details class="confirm-inline">
+    <summary class="btn btn-danger btn-sm">Remove this device</summary>
+    <div class="confirm-box">
+      <span>Remove <strong>{{ display_name }}</strong> from saved devices?</span>
+      <form class="inline-form" method="post" action="/devices/{{ id }}/delete">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button class="btn btn-danger btn-sm" type="submit">Confirm remove</button>
+      </form>
+    </div>
+  </details>
+</section>
+{% endblock %}

@@ -92,5 +92,5 @@ Use the IDs in pull requests. Check an item only after its acceptance test passe
 - [x] **NK-709** One-click configuration backup download and validated restore inside `/status` so users never need CLI commands to back up or migrate profiles, devices, and rules.
 - [x] **NK-710** macOS menu-bar polish: show live allowed/blocked counts, quick Pause/Resume toggle, Launch-at-Login option, and optional local Wi-Fi SSID handoff to `/devices`.
 - [x] **NK-711** Web UI polish batch 1: accessible breadcrumbs, section sub-navigation tabs (`Rules | Blocklists`, `Status | Setup`), calmer top navigation, and pure-CSS Allowed/Blocked ratio bars on Home, `/activity`, and `/status`.
-- [ ] **NK-712** Web UI polish batch 2: dedicated device detail page (`/devices/{id}`) with inline profile reassignment, device top domains, recent lookups, and grouped **By Profile** view on `/devices`.
+- [x] **NK-712** Web UI polish batch 2: dedicated device detail page (`/devices/{id}`) with inline profile reassignment, device top domains, recent lookups, and grouped **By Profile** view on `/devices`.
 - [ ] **NK-713** Web UI polish batch 3: grouped-by-domain Activity view (`?view=grouped`), human-friendly relative timestamps (`just now`, `2m ago`, `1h ago`), and inline confirmation drawers for destructive actions.

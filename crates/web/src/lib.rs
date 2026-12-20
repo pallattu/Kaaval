@@ -331,6 +331,10 @@ pub fn build_router(state: Arc<WebState>) -> Router {
         )
         .route("/filtering/pause", post(routes_v2::global_pause_submit))
         .route(
+            "/devices/{id}",
+            get(routes_v2::device_detail_page).post(routes_v2::update_device_submit),
+        )
+        .route(
             "/devices/{id}/delete",
             post(routes_v2::delete_device_submit),
         )
@@ -1641,6 +1645,38 @@ mod tests {
         .await;
         assert!(dev_after.contains("Private Wi-Fi address"));
         assert!(dev_after.contains("/activity?device=192.0.2.30"));
+        let dev_href = dev_after
+            .split("href=\"")
+            .find(|s| s.starts_with("/devices/") && !s.starts_with("/devices/scan"))
+            .and_then(|s| s.split('"').next())
+            .expect("expected device detail link on /devices")
+            .to_owned();
+
+        let dev_detail = raw_http(
+            addr,
+            &format!(
+                "GET {dev_href} HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(
+            dev_detail.starts_with("HTTP/1.1 200"),
+            "unexpected dev_detail for {dev_href}: {}",
+            dev_detail.chars().take(200).collect::<String>()
+        );
+        assert!(dev_detail.contains("Name and profile"));
+
+        let upd_dev = format!("csrf_token={csrf}&display_name=Kids+Tablet&profile_id=kids");
+        let upd_resp = raw_http(
+            addr,
+            &format!(
+                "POST {dev_href} HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{upd_dev}",
+                upd_dev.len()
+            ),
+        )
+        .await;
+        assert!(upd_resp.starts_with("HTTP/1.1 200"));
+        assert!(upd_resp.contains("Kids Tablet"));
 
         let tz_body = format!("csrf_token={csrf}&utc_offset_secs=-21600");
         let tz_resp = raw_http(
