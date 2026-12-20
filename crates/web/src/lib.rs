@@ -3,6 +3,7 @@
 mod auth;
 mod diagnostics;
 pub mod https_feed;
+mod peer_api;
 mod routes_v2;
 mod security_store;
 mod tls;
@@ -452,6 +453,7 @@ pub fn build_router(state: Arc<WebState>) -> Router {
         .route("/diagnostics/delete", post(diagnostics_delete_submit))
         .route("/backup/download", get(routes_v2::backup_download_handler))
         .route("/backup/restore", post(routes_v2::backup_restore_submit))
+        .route("/api/peer/status", get(peer_api::peer_status_handler))
         .layer(middleware::from_fn(security_headers))
         .with_state(state)
 }
