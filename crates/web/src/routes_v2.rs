@@ -1624,6 +1624,258 @@ pub(crate) async fn activity_clear_submit(
     Redirect::to("/activity?flash=cleared").into_response()
 }
 
+struct ListRow {
+    id: String,
+    category_label: &'static str,
+    domain_count: usize,
+    version: u64,
+    license: String,
+    is_stale: bool,
+    can_rollback: bool,
+}
+
+#[derive(Template)]
+#[template(path = "lists.html")]
+struct ListsTemplate {
+    title: &'static str,
+    authenticated: bool,
+    active_nav: &'static str,
+    csrf_token: String,
+    lists: Vec<ListRow>,
+    flash: Option<String>,
+    error: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct ImportListForm {
+    csrf_token: String,
+    id: String,
+    category: String,
+    license: String,
+    raw_text: String,
+    #[serde(default)]
+    exceptions: String,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct ListIdForm {
+    csrf_token: String,
+    id: String,
+}
+
+pub(crate) fn collect_blocked_list_domains(
+    lists: &std::collections::BTreeMap<String, netkaaval_policy::lists::ManagedList>,
+) -> std::collections::BTreeSet<String> {
+    use netkaaval_policy::lists::ListCategory;
+    let mut out = std::collections::BTreeSet::new();
+    for managed in lists.values() {
+        if let Some(active) = managed.active() {
+            if matches!(
+                active.metadata.category,
+                ListCategory::AdultContent | ListCategory::MaliciousDomains
+            ) {
+                for d in active.domains() {
+                    if active.matches(d) {
+                        out.insert(d.as_str().to_owned());
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+pub(crate) async fn lists_page(State(state): State<Arc<WebState>>, headers: HeaderMap) -> Response {
+    if !state.is_configured() {
+        return Redirect::to("/setup").into_response();
+    }
+    let Some(session) = current_session(&state, &headers) else {
+        return Redirect::to("/login").into_response();
+    };
+    render_lists_page(&state, &session, None, None, StatusCode::OK)
+}
+
+fn render_lists_page(
+    state: &WebState,
+    session: &Session,
+    flash: Option<String>,
+    error: Option<String>,
+    status: StatusCode,
+) -> Response {
+    use netkaaval_policy::lists::ListCategory;
+    let now_unix = state.wall_clock.unix_secs().max(0) as u64;
+    let rows = state
+        .lists
+        .lock()
+        .map(|map| {
+            map.iter()
+                .filter_map(|(id, managed)| {
+                    let active = managed.active()?;
+                    let category_label = match active.metadata.category {
+                        ListCategory::AdultContent => "Adult content",
+                        ListCategory::MaliciousDomains => "Malicious domains",
+                        ListCategory::Educational => "Educational (reference)",
+                    };
+                    Some(ListRow {
+                        id: id.clone(),
+                        category_label,
+                        domain_count: active.len(),
+                        version: active.metadata.version,
+                        license: active.metadata.license.clone(),
+                        is_stale: active.is_stale(now_unix),
+                        can_rollback: managed.can_rollback(),
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    render_html(
+        ListsTemplate {
+            title: "Blocklists",
+            authenticated: true,
+            active_nav: "rules",
+            csrf_token: session.csrf_token.clone(),
+            lists: rows,
+            flash,
+            error,
+        },
+        status,
+    )
+}
+
+pub(crate) async fn import_list_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<ImportListForm>,
+) -> Response {
+    use netkaaval_policy::lists::{ListCategory, ListMetadata};
+    let session = match validate_mutation(&state, &headers, &form.csrf_token) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let id = slugify_id(&form.id, "list");
+    let category = match form.category.trim() {
+        "adult" => ListCategory::AdultContent,
+        "educational" => ListCategory::Educational,
+        _ => ListCategory::MaliciousDomains,
+    };
+    let mut exceptions = Vec::new();
+    for line in form.exceptions.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        match netkaaval_core::DomainName::parse(trimmed) {
+            Ok(d) => exceptions.push(d),
+            Err(err) => {
+                return render_lists_page(
+                    &state,
+                    &session,
+                    None,
+                    Some(format!("Invalid exception domain '{trimmed}': {err}")),
+                    StatusCode::BAD_REQUEST,
+                );
+            }
+        }
+    }
+    let now_unix = state.wall_clock.unix_secs().max(0) as u64;
+    let res = state
+        .lists
+        .lock()
+        .map_err(|_| "Lists lock poisoned.".to_owned())
+        .and_then(|mut map| {
+            let entry = map.entry(id.clone()).or_default();
+            let next_version = entry.active().map(|a| a.metadata.version + 1).unwrap_or(1);
+            let meta = ListMetadata {
+                id: id.clone(),
+                category,
+                source_name: "dashboard-import".to_owned(),
+                license: form.license.trim().to_owned(),
+                version: next_version,
+                updated_at_unix: now_unix,
+                max_age_secs: 7 * 86_400,
+            };
+            entry
+                .try_import(meta, &form.raw_text, exceptions)
+                .map_err(|e| e.to_string())?;
+            Ok(next_version)
+        });
+    match res {
+        Ok(ver) => {
+            state.sync_live_state();
+            render_lists_page(
+                &state,
+                &session,
+                Some(format!("Applied list '{id}' (v{ver}).")),
+                None,
+                StatusCode::OK,
+            )
+        }
+        Err(err) => render_lists_page(
+            &state,
+            &session,
+            None,
+            Some(format!("Import rejected (previous list kept): {err}")),
+            StatusCode::BAD_REQUEST,
+        ),
+    }
+}
+
+pub(crate) async fn rollback_list_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<ListIdForm>,
+) -> Response {
+    let session = match validate_mutation(&state, &headers, &form.csrf_token) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let ok = state
+        .lists
+        .lock()
+        .ok()
+        .and_then(|mut map| map.get_mut(form.id.trim()).map(|m| m.rollback()))
+        .unwrap_or(false);
+    if ok {
+        state.sync_live_state();
+        render_lists_page(
+            &state,
+            &session,
+            Some(format!(
+                "Rolled back '{}' to previous revision.",
+                form.id.trim()
+            )),
+            None,
+            StatusCode::OK,
+        )
+    } else {
+        render_lists_page(
+            &state,
+            &session,
+            None,
+            Some("No previous revision available to roll back to.".to_owned()),
+            StatusCode::BAD_REQUEST,
+        )
+    }
+}
+
+pub(crate) async fn delete_list_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<ListIdForm>,
+) -> Response {
+    let _session = match validate_mutation(&state, &headers, &form.csrf_token) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    if let Ok(mut map) = state.lists.lock() {
+        map.remove(form.id.trim());
+    }
+    state.sync_live_state();
+    Redirect::to("/lists").into_response()
+}
+
 pub(crate) async fn activity_quick_rule_submit(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,

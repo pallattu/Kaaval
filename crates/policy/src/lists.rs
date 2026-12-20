@@ -105,6 +105,14 @@ impl ValidatedList {
     pub fn is_empty(&self) -> bool {
         self.domains.is_empty()
     }
+
+    pub fn domains(&self) -> &BTreeSet<DomainName> {
+        &self.domains
+    }
+
+    pub fn exceptions(&self) -> &BTreeSet<DomainName> {
+        &self.exceptions
+    }
 }
 
 /// Errors produced when validating a list import.
@@ -170,6 +178,10 @@ impl ManagedList {
 
     pub fn active(&self) -> Option<&ValidatedList> {
         self.active.as_ref()
+    }
+
+    pub fn can_rollback(&self) -> bool {
+        self.previous.is_some()
     }
 }
 

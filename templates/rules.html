@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block content %}
 <h1 id="main-content" tabindex="-1">Website rules</h1>
-<p class="lead">Block or allow websites for your whole home or a specific profile. Active policy revision: <strong>{{ revision }}</strong>.</p>
+<p class="lead">Block or allow websites for your whole home or a specific profile. Active policy revision: <strong>{{ revision }}</strong>. Need bulk lists? <a href="/lists">Manage blocklists</a>.</p>
 
 {% if let Some(msg) = flash %}
 <div class="notice notice-ok" role="status">{{ msg }}</div>

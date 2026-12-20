@@ -1,0 +1,105 @@
+{% extends "base.html" %}
+{% block content %}
+<h1 id="main-content" tabindex="-1">Blocklists</h1>
+<p class="lead">Import hosts-file or plain domain lists for adult content, malware, or ads. Bad lines fail safely without replacing your last working version. Explicit allow rules always override lists.</p>
+
+{% if let Some(msg) = flash %}
+<div class="notice notice-ok" role="status">{{ msg }}</div>
+{% endif %}
+{% if let Some(msg) = error %}
+<div class="notice notice-error" role="alert">{{ msg }}</div>
+{% endif %}
+
+<section class="panel">
+  <h2 id="import-list-heading">Import or update a domain list</h2>
+  <form method="post" action="/lists" aria-labelledby="import-list-heading">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+    <div class="field">
+      <label for="list_id">List name</label>
+      <input id="list_id" name="id" type="text" maxlength="64" placeholder="Malware guard" required>
+    </div>
+
+    <div class="field">
+      <label for="category">Category</label>
+      <select id="category" name="category">
+        <option value="malicious">Malicious / phishing domains</option>
+        <option value="adult">Adult content</option>
+        <option value="educational">Educational reference (not blocked)</option>
+      </select>
+    </div>
+
+    <div class="field">
+      <label for="license">Source license</label>
+      <input id="license" name="license" type="text" maxlength="64" value="CC0-1.0" required>
+    </div>
+
+    <div class="field">
+      <label for="raw_text">Domains (one per line or hosts format like <code>0.0.0.0 bad.example</code>)</label>
+      <textarea id="raw_text" name="raw_text" rows="6" placeholder="0.0.0.0 ads.example&#10;tracker.example" required></textarea>
+    </div>
+
+    <div class="field">
+      <label for="exceptions">Local exceptions (optional, one domain per line)</label>
+      <textarea id="exceptions" name="exceptions" rows="3" placeholder="safe.example"></textarea>
+    </div>
+
+    <button class="btn btn-primary" type="submit">Validate and apply list</button>
+  </form>
+</section>
+
+<section class="panel">
+  <h2>Active lists ({{ lists.len() }})</h2>
+  {% if lists.is_empty() %}
+  <p>No imported lists yet. Paste a plain domain list or hosts snippet above to get started.</p>
+  {% else %}
+  <div tabindex="0" role="region" aria-label="Imported blocklists" class="table-wrapper">
+    <table>
+      <thead>
+        <tr>
+          <th scope="col">List</th>
+          <th scope="col">Category</th>
+          <th scope="col">Domains</th>
+          <th scope="col">Version</th>
+          <th scope="col">Status</th>
+          <th scope="col">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in lists %}
+        <tr>
+          <th scope="row">{{ item.id }}</th>
+          <td>{{ item.category_label }}</td>
+          <td>{{ item.domain_count }}</td>
+          <td>v{{ item.version }} ({{ item.license }})</td>
+          <td>
+            {% if item.is_stale %}
+            <span class="badge badge-warn">[!] Stale</span>
+            {% else %}
+            <span class="badge badge-allow">[+] Fresh</span>
+            {% endif %}
+          </td>
+          <td>
+            <div class="actions-row">
+              {% if item.can_rollback %}
+              <form class="inline-form" method="post" action="/lists/rollback">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="id" value="{{ item.id }}">
+                <button class="btn btn-secondary btn-sm" type="submit">Rollback</button>
+              </form>
+              {% endif %}
+              <form class="inline-form" method="post" action="/lists/delete">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="id" value="{{ item.id }}">
+                <button class="btn btn-danger btn-sm" type="submit">Remove</button>
+              </form>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

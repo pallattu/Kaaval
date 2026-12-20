@@ -322,6 +322,7 @@ struct SharedState {
     schedules: RwLock<Arc<ScheduleState>>,
     safe_search_profiles: RwLock<BTreeSet<ProfileId>>,
     local_rewrites: RwLock<BTreeMap<String, IpAddr>>,
+    blocklist_domains: RwLock<BTreeSet<String>>,
     profile_resolver: Arc<dyn ProfileResolver>,
     cache: Mutex<DnsCache>,
     clock: Arc<dyn Clock>,
@@ -374,6 +375,13 @@ impl DnsHandle {
     pub fn update_local_rewrites(&self, rewrites: BTreeMap<String, IpAddr>) {
         if let Ok(mut guard) = self.state.local_rewrites.write() {
             *guard = rewrites;
+        }
+    }
+
+    /// Replace the active set of domains blocked by imported blocklists.
+    pub fn update_blocklist_domains(&self, domains: BTreeSet<String>) {
+        if let Ok(mut guard) = self.state.blocklist_domains.write() {
+            *guard = domains;
         }
     }
 
@@ -511,6 +519,7 @@ impl DnsServer {
             schedules: RwLock::new(Arc::new(ScheduleState::default())),
             safe_search_profiles: RwLock::new(BTreeSet::new()),
             local_rewrites: RwLock::new(BTreeMap::new()),
+            blocklist_domains: RwLock::new(BTreeSet::new()),
             profile_resolver,
             cache: Mutex::new(DnsCache::new(
                 config.cache_max_entries,
@@ -818,6 +827,32 @@ async fn process_packet(
                 domain.as_str(),
                 Action::Block,
                 "Blocked by rule",
+            );
+            let resp = build_blocked_response(&request, &query, state.block_mode);
+            return encode_message(&resp);
+        }
+        // Check imported blocklists only when no explicit rule overrides it.
+        if matches!(
+            decision.reason,
+            netkaaval_policy::DecisionReason::ProfileDefault { .. }
+                | netkaaval_policy::DecisionReason::HouseholdDefault
+        ) && state
+            .blocklist_domains
+            .read()
+            .map(|set| set.contains(domain.as_str()))
+            .unwrap_or(false)
+        {
+            state
+                .metrics
+                .blocked_queries
+                .fetch_add(1, Ordering::Relaxed);
+            maybe_record_activity(
+                state,
+                client_ip,
+                profile_id.as_ref(),
+                domain.as_str(),
+                Action::Block,
+                "Blocked by list",
             );
             let resp = build_blocked_response(&request, &query, state.block_mode);
             return encode_message(&resp);

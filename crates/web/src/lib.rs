@@ -111,6 +111,7 @@ pub struct WebState {
     pub store: Mutex<Store>,
     pub sessions: Mutex<SessionStore>,
     pub diagnostics: Mutex<DiagnosticsStore>,
+    pub lists: Mutex<std::collections::BTreeMap<String, netkaaval_policy::lists::ManagedList>>,
     pub clock: Arc<dyn Clock>,
     pub wall_clock: Arc<dyn WallClock>,
     pub dns_handle: Option<DnsHandle>,
@@ -142,6 +143,7 @@ impl WebState {
             store: Mutex::new(store),
             sessions: Mutex::new(SessionStore::new(session_ttl)),
             diagnostics: Mutex::new(DiagnosticsStore::default()),
+            lists: Mutex::new(std::collections::BTreeMap::new()),
             clock,
             wall_clock: Arc::new(SystemWallClock),
             dns_handle,
@@ -238,6 +240,13 @@ impl WebState {
                 .flatten()
                 .unwrap_or_default();
             handle.update_local_rewrites(routes_v2::parse_local_rewrites(&rw_raw));
+            let blocked_domains = self
+                .lists
+                .lock()
+                .ok()
+                .map(|map| routes_v2::collect_blocked_list_domains(&map))
+                .unwrap_or_default();
+            handle.update_blocklist_domains(blocked_domains);
         }
         if let Some(ref resolver) = self.profile_resolver {
             if let Ok(reg) = store.load_device_registry() {
@@ -273,6 +282,12 @@ pub fn build_router(state: Arc<WebState>) -> Router {
         .route("/rules", get(rules_page).post(create_rule_submit))
         .route("/rewrites", post(routes_v2::add_rewrite_submit))
         .route("/rewrites/delete", post(routes_v2::delete_rewrite_submit))
+        .route(
+            "/lists",
+            get(routes_v2::lists_page).post(routes_v2::import_list_submit),
+        )
+        .route("/lists/rollback", post(routes_v2::rollback_list_submit))
+        .route("/lists/delete", post(routes_v2::delete_list_submit))
         .route(
             "/rules/{id}/edit",
             get(edit_rule_page).post(edit_rule_submit),
