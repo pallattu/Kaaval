@@ -846,4 +846,59 @@ malformed line\n";
             .unwrap()
             .contains("Shared router DNS proxy"));
     }
+
+    #[test]
+    fn reconnect_deduplicates_and_different_mac_never_inherits_trusted_identity() {
+        let adults = ProfileId::new("adults").unwrap();
+        let trusted_mac = MacAddr::parse("00:11:22:33:44:55").unwrap();
+        let unknown_mac = MacAddr::parse("00:aa:bb:cc:dd:ee").unwrap();
+        let ip1 = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10));
+        let ip2 = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 11));
+
+        let mut reg = DeviceRegistry::new(UnknownDevicePolicy::UseHouseholdDefault);
+        reg.register_device(Device {
+            id: DeviceId::new("laptop").unwrap(),
+            display_name: "Trusted Laptop".to_owned(),
+            profile_id: Some(adults.clone()),
+            mac: Some(trusted_mac),
+            reserved_ips: [ip1].into(),
+            observed_ips: BTreeSet::new(),
+            is_shared_proxy: false,
+            is_new: false,
+        });
+
+        // Reconnect of same trusted MAC on a new IP is deduplicated.
+        let is_new = reg.ingest_observation(DeviceObservation {
+            source: ObservationSource::DhcpLease,
+            ip: ip2,
+            mac: Some(trusted_mac),
+            hostname: Some("laptop".to_owned()),
+            observed_at_unix: 1_000,
+        });
+        assert!(!is_new);
+
+        // Different MAC appearing on the trusted device's old IP creates a NEW unassigned device
+        // and never silently inherits the trusted profile.
+        let imposter_new = reg.ingest_observation(DeviceObservation {
+            source: ObservationSource::DhcpLease,
+            ip: ip1,
+            mac: Some(unknown_mac),
+            hostname: Some("unknown".to_owned()),
+            observed_at_unix: 1_100,
+        });
+        assert!(imposter_new);
+        let res = reg.resolve_client(ip1);
+        assert!(res.confidence.is_uncertain());
+        assert!(res
+            .confidence
+            .flags()
+            .contains(&UncertaintyFlag::MultipleDevicesOnIp));
+        let new_dev = reg
+            .devices
+            .values()
+            .find(|d| d.mac == Some(unknown_mac))
+            .expect("separate record for unknown MAC");
+        assert!(new_dev.is_new);
+        assert_eq!(new_dev.profile_id, None);
+    }
 }

@@ -24,6 +24,7 @@ pub const ACTIVITY_LOG_SETTING: &str = "activity_log_enabled";
 pub const GLOBAL_PAUSE_SETTING: &str = "filtering_paused_until_unix";
 pub const SAFE_SEARCH_SETTING: &str = "safe_search_profiles";
 pub const LOCAL_REWRITES_SETTING: &str = "local_dns_rewrites";
+pub const UNKNOWN_DEVICE_POLICY_SETTING: &str = "unknown_device_policy";
 
 pub(crate) struct RewriteRow {
     pub domain: String,
@@ -324,6 +325,7 @@ struct DevicesTemplate {
     scan_note: Option<String>,
     scan_age_label: Option<String>,
     scan_in_progress: bool,
+    unknown_policy_block: bool,
     wifi_networks: Vec<WifiRow>,
     wifi_note: Option<String>,
     discovered: Vec<DiscoveredRow>,
@@ -862,6 +864,32 @@ pub(crate) async fn devices_page(
     render_devices_page(&state, &session, None, None, StatusCode::OK)
 }
 
+#[derive(serde::Deserialize)]
+pub(crate) struct UnknownPolicyForm {
+    csrf_token: String,
+    policy: String,
+}
+
+pub(crate) async fn unknown_policy_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<UnknownPolicyForm>,
+) -> Response {
+    if let Err(resp) = validate_mutation(&state, &headers, &form.csrf_token) {
+        return resp;
+    }
+    let val = if form.policy.trim() == "block_all" {
+        "block_all"
+    } else {
+        "household_default"
+    };
+    if let Ok(mut s) = state.store.lock() {
+        let _ = s.set_setting(UNKNOWN_DEVICE_POLICY_SETTING, val);
+    }
+    state.sync_live_state();
+    Redirect::to("/devices").into_response()
+}
+
 pub(crate) async fn scan_devices_submit(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
@@ -1101,6 +1129,12 @@ fn render_devices_page(
     let scan_in_progress = state
         .scan_in_progress
         .load(std::sync::atomic::Ordering::Relaxed);
+    let unknown_policy_block = state
+        .store
+        .lock()
+        .ok()
+        .and_then(|s| s.get_setting(UNKNOWN_DEVICE_POLICY_SETTING).ok().flatten())
+        .is_some_and(|v| v.trim() == "block_all");
 
     render_html(
         DevicesTemplate {
@@ -1118,6 +1152,7 @@ fn render_devices_page(
             scan_note,
             scan_age_label,
             scan_in_progress,
+            unknown_policy_block,
             wifi_networks,
             wifi_note,
             discovered,

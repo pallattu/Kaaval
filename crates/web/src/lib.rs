@@ -304,7 +304,19 @@ impl WebState {
             handle.update_blocklist_domains(blocked_domains);
         }
         if let Some(ref resolver) = self.profile_resolver {
-            if let Ok(reg) = store.load_device_registry() {
+            if let Ok(mut reg) = store.load_device_registry() {
+                let block_all = store
+                    .get_setting(routes_v2::UNKNOWN_DEVICE_POLICY_SETTING)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|v| v.trim() == "block_all");
+                if block_all {
+                    reg.set_unknown_policy(netkaaval_devices::UnknownDevicePolicy::BlockAll);
+                } else {
+                    reg.set_unknown_policy(
+                        netkaaval_devices::UnknownDevicePolicy::UseHouseholdDefault,
+                    );
+                }
                 resolver.update(reg);
             }
         }
@@ -388,6 +400,10 @@ pub fn build_router(state: Arc<WebState>) -> Router {
             get(routes_v2::devices_page).post(routes_v2::create_device_submit),
         )
         .route("/devices/scan", post(routes_v2::scan_devices_submit))
+        .route(
+            "/devices/unknown-policy",
+            post(routes_v2::unknown_policy_submit),
+        )
         .route("/activity", get(routes_v2::activity_page))
         .route("/alerts", get(routes_v2::alerts_page))
         .route("/alerts/ack", post(routes_v2::ack_alert_submit))

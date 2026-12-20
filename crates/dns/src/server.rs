@@ -82,6 +82,11 @@ pub enum BlockResponseMode {
 /// Maps a client socket address to an optional household profile ID.
 pub trait ProfileResolver: Send + Sync + 'static {
     fn profile_for_client(&self, client: SocketAddr) -> Option<ProfileId>;
+
+    /// True when the unknown-device policy explicitly blocks this unregistered client.
+    fn is_client_blocked(&self, _client: SocketAddr) -> bool {
+        false
+    }
 }
 
 /// Always returns the same profile (or `None` for household-only evaluation).
@@ -941,6 +946,24 @@ async fn process_packet(
         );
         let resp = build_blocked_response(&request, &query, state.block_mode);
         return encode_message(&resp);
+    }
+
+    // Step 1b: Enforce explicit unknown-device BlockAll policy (NK-202, NK-841).
+    if state.profile_resolver.is_client_blocked(peer) {
+        state
+            .metrics
+            .blocked_queries
+            .fetch_add(1, Ordering::Relaxed);
+        maybe_record_activity(
+            state,
+            client_ip,
+            None,
+            domain.as_str(),
+            Action::Block,
+            "Blocked (unknown-device policy)",
+        );
+        let resp = build_blocked_response(&request, &query, state.block_mode);
+        return finalize_response(resp, is_tcp);
     }
 
     // Check local DNS rewrites (household hostnames stay local even offline), then family pause,

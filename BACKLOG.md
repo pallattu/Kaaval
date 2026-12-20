@@ -102,12 +102,12 @@ Show which clients use NetKaaval, how they are identified and which controls act
 
 ### Discovery and enrollment
 
-- [ ] **NK-841** **P1 · Unknown device detection.** Extend NK-201 and NK-202 with a first-seen alert and choices to recognize, assign or leave a device unassigned. Apply household security while waiting. Deduplicate reconnects and never silently transfer a trusted identity after an address change. *(First-seen DNS inbox with recognize/assign/leave-unassigned actions and household security active is live on `/devices`; automatic lease-based identity-transfer prevention tests remain pending.)*
+- [x] **NK-841** **P1 · Unknown device detection.** Extend NK-201 and NK-202 with a first-seen alert and choices to recognize, assign or leave a device unassigned. Apply household security while waiting. Deduplicate reconnects and never silently transfer a trusted identity after an address change.
 - [x] **NK-842** **P0 · Coverage per device.** Distinguish discovered, DNS observed, gateway managed and unknown. Show last seen, profile and identity confidence. Test a phone, laptop, console, smart TV and camera using synthetic clients, including a shared router proxy. Label uncertain attribution clearly.
 - [ ] **NK-843** **P1 · IoT protection.** Let an administrator review required destinations for a smart device before applying a narrow allowlist. Verify normal operation and firmware updates, denied unrelated traffic and one-click rollback. Explain which limits require a gateway and which require segmentation in NK-810. *(Observed-destination review and gateway/VLAN guidance added to `/devices/{id}`; live smart-device lab trial pending.)*
 
 - [ ] **NK-201** Discover devices through available lease and neighbor information. Support manual naming and IP reservations. Flag uncertain mappings, private MAC addresses, shared DNS proxies and changing IPv6 addresses.
-- [ ] **NK-202** Register devices, notify admins of new ones and assign multiple devices to a family profile. Define an explicit unknown-device policy and test reassignment. *(Passive IP-only DNS new-device inbox added on Home and Devices pages; full unknown-device UI enforcement still pending.)*
+- [x] **NK-202** Register devices, notify admins of new ones and assign multiple devices to a family profile. Define an explicit unknown-device policy and test reassignment.
 - [x] **NK-712** Web UI polish batch 2: dedicated device detail page (`/devices/{id}`) with inline profile reassignment, device top domains, recent lookups, and grouped **By Profile** view on `/devices`.
 - [x] **NK-706** Local DNS rewrites (custom household hostnames such as `netkaaval.home` or `nas.home` mapped to IPv4/IPv6 addresses) managed in the dashboard and served before upstream forwarding.
 

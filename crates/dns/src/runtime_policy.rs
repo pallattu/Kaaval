@@ -146,6 +146,10 @@ impl ProfileResolver for DynamicProfileResolver {
             .ok()
             .and_then(|reg| reg.resolve_client(client.ip()).profile_id)
     }
+
+    fn is_client_blocked(&self, client: SocketAddr) -> bool {
+        self.resolve_block_all(client)
+    }
 }
 
 /// Live schedules and temporary overrides evaluated before domain rules.

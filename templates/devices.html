@@ -61,6 +61,22 @@
 {% endif %}
 
 <section class="panel">
+  <h2 id="unknown-policy-heading">Unknown-device policy</h2>
+  <p class="hint">Choose what happens when an unregistered device sends a DNS lookup. Household security blocking always applies either way. Changing a trusted device's IP never transfers its profile to a different MAC address.</p>
+  <form class="inline-row" method="post" action="/devices/unknown-policy" aria-labelledby="unknown-policy-heading">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="field">
+      <label for="unknown_policy">For unregistered devices</label>
+      <select id="unknown_policy" name="policy">
+        <option value="household_default"{% if !unknown_policy_block %} selected{% endif %}>Use household default rules</option>
+        <option value="block_all"{% if unknown_policy_block %} selected{% endif %}>Block all lookups until approved</option>
+      </select>
+    </div>
+    <button class="btn btn-primary btn-sm" type="submit">Save policy</button>
+  </form>
+</section>
+
+<section class="panel">
   <h2>Connected network</h2>
   {% if let Some(subnet) = scan_subnet %}
   <p>
