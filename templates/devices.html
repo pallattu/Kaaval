@@ -22,8 +22,11 @@
   <p>These devices sent a DNS lookup to NetKaaval recently. See requested domains on the <a href="/activity">Activity</a> page.</p>
   <div class="device-grid">
     {% for s in seen_dns_devices %}
-    <div class="device-card">
-      <div class="device-card-title"><a href="/activity?device={{ s.ip }}">{{ s.suggested_name }}</a></div>
+    <div class="device-card{% if s.is_self %} is-self{% endif %}">
+      <div class="device-card-title">
+        <a href="/activity?device={{ s.ip }}">{{ s.suggested_name }}</a>
+        {% if s.is_self %} <span class="badge badge-self">My device</span>{% endif %}
+      </div>
       <div class="device-meta">
         IP: {{ s.ip }} |
         <a href="/activity?device={{ s.ip }}">Activity: {{ s.allowed_count }} allowed, {{ s.blocked_count }} blocked</a>
@@ -107,9 +110,12 @@
   <h3 class="spacer-top">Found on your network ({{ discovered.len() }})</h3>
   <div class="device-grid">
     {% for dev in discovered %}
-    <div class="device-card">
+    <div class="device-card{% if dev.is_self %} is-self{% endif %}">
       <div>
-        <h4 class="device-card-title"><a href="/activity?device={{ dev.ip }}">{{ dev.suggested_name }}</a></h4>
+        <h4 class="device-card-title">
+          <a href="/activity?device={{ dev.ip }}">{{ dev.suggested_name }}</a>
+          {% if dev.is_self %} <span class="badge badge-self">My device</span>{% endif %}
+        </h4>
         <div class="device-meta">
           IP: {{ dev.ip }}{% if !dev.interface.is_empty() %} ({{ dev.interface }}){% endif %}
           {% if !dev.vendor.is_empty() %} | {{ dev.vendor }}{% endif %}
@@ -175,8 +181,11 @@
       </thead>
       <tbody>
         {% for d in group.devices %}
-        <tr>
-          <th scope="row"><a href="/devices/{{ d.id }}">{{ d.display_name }}</a></th>
+        <tr{% if d.is_self %} class="is-self"{% endif %}>
+          <th scope="row">
+            <a href="/devices/{{ d.id }}">{{ d.display_name }}</a>
+            {% if d.is_self %} <span class="badge badge-self">My device</span>{% endif %}
+          </th>
           <td data-label="IP"><code>{{ d.ip }}</code></td>
           <td data-label="Activity">
             {% if d.allowed_count + d.blocked_count > 0 %}

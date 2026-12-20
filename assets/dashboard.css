@@ -736,6 +736,25 @@ details.panel summary {
   background: var(--warn-dot);
 }
 
+.badge-self {
+  background: var(--accent-brand-soft);
+  color: var(--allow-text);
+}
+
+.badge-self::before {
+  background: var(--accent-brand);
+}
+
+.device-card.is-self {
+  border-color: var(--accent-brand);
+  box-shadow: 0 0 0 1px var(--accent-brand-soft), var(--shadow-sm);
+}
+
+tr.is-self td,
+tr.is-self th {
+  background: var(--accent-brand-soft);
+}
+
 /* Clean modern data tables */
 .table-wrapper {
   overflow: auto;

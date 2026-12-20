@@ -263,6 +263,7 @@ struct DiscoveredRow {
     is_private_mac: bool,
     interface: String,
     already_added: bool,
+    is_self: bool,
     allowed_count: usize,
     blocked_count: usize,
 }
@@ -275,6 +276,7 @@ struct DeviceRow {
     vendor: String,
     profile_label: String,
     private_mac_warning: bool,
+    is_self: bool,
     allowed_count: usize,
     blocked_count: usize,
 }
@@ -289,6 +291,7 @@ struct WifiRow {
 struct SeenDnsRow {
     ip: String,
     suggested_name: String,
+    is_self: bool,
     allowed_count: usize,
     blocked_count: usize,
 }
@@ -848,6 +851,11 @@ pub(crate) async fn scan_devices_submit(
     Redirect::to("/devices").into_response()
 }
 
+fn host_lan_ip(state: &WebState) -> Option<IpAddr> {
+    let ip = state.dns_handle.as_ref()?.local_addr().ip();
+    (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
+}
+
 fn render_devices_page(
     state: &WebState,
     session: &Session,
@@ -871,6 +879,7 @@ fn render_devices_page(
         .unwrap_or_default();
 
     let saved_ips: std::collections::BTreeSet<IpAddr> = devices.iter().map(|d| d.ip).collect();
+    let self_ip = host_lan_ip(state);
     let mut counts_by_ip: std::collections::BTreeMap<IpAddr, (usize, usize)> =
         std::collections::BTreeMap::new();
     if let Some(ref handle) = state.dns_handle {
@@ -901,6 +910,7 @@ fn render_devices_page(
                     SeenDnsRow {
                         ip: ip.to_string(),
                         suggested_name: format!("New device ({suffix})"),
+                        is_self: self_ip == Some(ip),
                         allowed_count,
                         blocked_count,
                     }
@@ -918,6 +928,7 @@ fn render_devices_page(
                 ip: d.ip.to_string(),
                 vendor: d.mac.and_then(lookup_vendor).unwrap_or("").to_owned(),
                 private_mac_warning: d.mac.is_some_and(|m| m.is_locally_administered()),
+                is_self: self_ip == Some(d.ip),
                 mac: d.mac.map(|m| m.to_string()).unwrap_or_default(),
                 profile_label: d
                     .profile_id
@@ -951,6 +962,7 @@ fn render_devices_page(
                         counts_by_ip.get(&d.ip).copied().unwrap_or((0, 0));
                     DiscoveredRow {
                         already_added: saved_ips.contains(&d.ip),
+                        is_self: self_ip == Some(d.ip),
                         ip: d.ip.to_string(),
                         mac: d.mac.map(|m| m.to_string()).unwrap_or_default(),
                         vendor: d.vendor.unwrap_or("").to_owned(),
@@ -1007,6 +1019,7 @@ fn render_devices_page(
                 vendor: r.vendor.clone(),
                 profile_label: r.profile_label.clone(),
                 private_mac_warning: r.private_mac_warning,
+                is_self: r.is_self,
                 allowed_count: r.allowed_count,
                 blocked_count: r.blocked_count,
             });
@@ -1171,6 +1184,7 @@ struct DeviceDetailTemplate {
     profile_label: String,
     profile_ids: Vec<String>,
     private_mac_warning: bool,
+    is_self: bool,
     allowed_count: usize,
     blocked_count: usize,
     total_count: usize,
@@ -1292,6 +1306,7 @@ fn render_device_detail(
             age_label: format_relative_age(e.timestamp_unix, now_unix),
             client_ip: e.client_ip.to_string(),
             device_label: dev.display_name.clone(),
+            is_self: host_lan_ip(state) == Some(e.client_ip),
             domain: e.domain,
             profile_id: profile_id.clone(),
             profile_label: profile_label.clone(),
@@ -1311,6 +1326,7 @@ fn render_device_detail(
             ip: dev.ip.to_string(),
             vendor: dev.mac.and_then(lookup_vendor).unwrap_or("").to_owned(),
             private_mac_warning: dev.mac.is_some_and(|m| m.is_locally_administered()),
+            is_self: host_lan_ip(state) == Some(dev.ip),
             mac: dev.mac.map(|m| m.to_string()).unwrap_or_default(),
             profile_id,
             profile_label,
@@ -1661,6 +1677,7 @@ struct ActivityRow {
     age_label: String,
     client_ip: String,
     device_label: String,
+    is_self: bool,
     domain: String,
     profile_id: String,
     profile_label: String,
@@ -1904,6 +1921,7 @@ fn render_activity_page(
 
     let grouped_entries = group_activity_by_domain(&filtered, now_unix, utc_offset_secs);
 
+    let self_ip = host_lan_ip(state);
     let entries: Vec<ActivityRow> = filtered
         .into_iter()
         .map(|e| {
@@ -1926,6 +1944,7 @@ fn render_activity_page(
                 age_label: format_relative_age(e.timestamp_unix, now_unix),
                 client_ip: e.client_ip.to_string(),
                 device_label,
+                is_self: self_ip == Some(e.client_ip),
                 domain: e.domain,
                 profile_id,
                 profile_label,

@@ -7,7 +7,7 @@
     <li aria-current="page">{{ display_name }}</li>
   </ol>
 </nav>
-<h1 id="main-content" tabindex="-1">{{ display_name }}</h1>
+<h1 id="main-content" tabindex="-1">{{ display_name }}{% if is_self %} <span class="badge badge-self">My device</span>{% endif %}</h1>
 <p class="lead">
   IP: <code>{{ ip }}</code>
   {% if !vendor.is_empty() %} | {{ vendor }}{% endif %}
