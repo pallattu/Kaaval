@@ -240,6 +240,7 @@ struct ProfileCard {
     is_allowlist_only: bool,
     safe_search_enabled: bool,
     pause_status: Option<String>,
+    exception_status: Option<String>,
     groups: Vec<GroupToggleRow>,
 }
 
@@ -381,6 +382,8 @@ pub(crate) struct ToggleGroupForm {
 pub(crate) struct PauseForm {
     csrf_token: String,
     minutes: i64,
+    #[serde(default)]
+    action: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -552,6 +555,12 @@ fn render_profiles_page(
                     o.profile_id == p.id && o.action == Action::Block && o.is_active(now_unix)
                 })
                 .map(|o| o.remaining_display(now_unix));
+            let exception_status = overrides
+                .iter()
+                .find(|o| {
+                    o.profile_id == p.id && o.action == Action::Allow && o.is_active(now_unix)
+                })
+                .map(|o| o.remaining_display(now_unix));
             let svc_rows = BUILTIN_SERVICE_GROUPS
                 .iter()
                 .map(|g| {
@@ -573,6 +582,7 @@ fn render_profiles_page(
                 is_allowlist_only: p.default_action == Action::Block,
                 safe_search_enabled: safe_search_set.contains(&p.id),
                 pause_status,
+                exception_status,
                 groups: svc_rows,
             }
         })
@@ -773,12 +783,23 @@ pub(crate) async fn pause_profile_submit(
     };
     let minutes = form.minutes.clamp(1, 24 * 60);
     let expires_at = state.wall_clock.unix_secs().saturating_add(minutes * 60);
-    let ov = TemporaryOverride {
-        id: format!("pause-{}", pid.as_str()),
-        profile_id: pid.clone(),
-        action: Action::Block,
-        expires_at_unix: expires_at,
-        note: Some(format!("Manual pause ({minutes}m)")),
+    let is_allow = form.action.trim().eq_ignore_ascii_case("allow");
+    let ov = if is_allow {
+        TemporaryOverride {
+            id: format!("allow-{}", pid.as_str()),
+            profile_id: pid.clone(),
+            action: Action::Allow,
+            expires_at_unix: expires_at,
+            note: Some(format!("Timed allow exception ({minutes}m)")),
+        }
+    } else {
+        TemporaryOverride {
+            id: format!("pause-{}", pid.as_str()),
+            profile_id: pid.clone(),
+            action: Action::Block,
+            expires_at_unix: expires_at,
+            note: Some(format!("Block new lookups ({minutes}m)")),
+        }
     };
     let res = state
         .store
@@ -3046,6 +3067,7 @@ pub(crate) async fn delete_list_submit(
 struct AlertRow {
     id: u64,
     client_ip: String,
+    device_id: Option<String>,
     device_label: String,
     domain: String,
     category_label: &'static str,
@@ -3057,7 +3079,8 @@ struct AlertRow {
     first_seen_label: String,
     last_seen_label: String,
     last_age_label: String,
-    acknowledged: bool,
+    status_key: &'static str,
+    status_label: &'static str,
 }
 
 #[derive(Template)]
@@ -3078,6 +3101,8 @@ struct AlertsTemplate {
 pub(crate) struct AlertAckForm {
     csrf_token: String,
     id: u64,
+    #[serde(default)]
+    status: String,
 }
 
 pub(crate) async fn alerts_page(
@@ -3109,9 +3134,9 @@ pub(crate) async fn alerts_page(
             (devs, offset)
         })
         .unwrap_or_default();
-    let device_names: std::collections::BTreeMap<IpAddr, String> = devices
+    let device_info: std::collections::BTreeMap<IpAddr, (String, String)> = devices
         .iter()
-        .map(|d| (d.ip, d.display_name.clone()))
+        .map(|d| (d.ip, (d.id.to_string(), d.display_name.clone())))
         .collect();
     let now_unix = state.wall_clock.unix_secs();
     let raw_alerts = state
@@ -3123,13 +3148,20 @@ pub(crate) async fn alerts_page(
     let alerts = raw_alerts
         .into_iter()
         .map(|a| {
-            let device_label = device_names
-                .get(&a.client_ip)
-                .map(|n| format!("{n} ({})", a.client_ip))
-                .unwrap_or_else(|| a.client_ip.to_string());
+            let (device_id, device_label) = match device_info.get(&a.client_ip) {
+                Some((id, name)) => (Some(id.clone()), format!("{name} ({})", a.client_ip)),
+                None => (None, a.client_ip.to_string()),
+            };
+            let status_key = match a.status {
+                netkaaval_dns::AlertStatus::New => "new",
+                netkaaval_dns::AlertStatus::Acknowledged => "acknowledged",
+                netkaaval_dns::AlertStatus::Investigating => "investigating",
+                netkaaval_dns::AlertStatus::Closed => "closed",
+            };
             AlertRow {
                 id: a.id,
                 client_ip: a.client_ip.to_string(),
+                device_id,
                 device_label,
                 domain: a.domain,
                 category_label: a.category.as_str(),
@@ -3141,7 +3173,8 @@ pub(crate) async fn alerts_page(
                 first_seen_label: format_unix_hhmmss(a.first_seen_unix, utc_offset_secs),
                 last_seen_label: format_unix_hhmmss(a.last_seen_unix, utc_offset_secs),
                 last_age_label: format_relative_age(a.last_seen_unix, now_unix),
-                acknowledged: a.acknowledged,
+                status_key,
+                status_label: a.status.as_str(),
             }
         })
         .collect();
@@ -3170,7 +3203,13 @@ pub(crate) async fn ack_alert_submit(
         return resp;
     }
     if let Some(ref handle) = state.dns_handle {
-        handle.acknowledge_alert(form.id);
+        let next = if form.status.trim().is_empty() {
+            netkaaval_dns::AlertStatus::Acknowledged
+        } else {
+            netkaaval_dns::AlertStatus::parse(&form.status)
+                .unwrap_or(netkaaval_dns::AlertStatus::Acknowledged)
+        };
+        handle.set_alert_status(form.id, next);
     }
     Redirect::to("/alerts").into_response()
 }

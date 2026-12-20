@@ -545,6 +545,15 @@ impl DnsHandle {
             .unwrap_or(false)
     }
 
+    /// Update incident workflow state for a grouped security alert (NK-867).
+    pub fn set_alert_status(&self, id: u64, status: crate::alerts::AlertStatus) -> bool {
+        self.state
+            .security_alerts
+            .lock()
+            .map(|mut store| store.set_status(id, status))
+            .unwrap_or(false)
+    }
+
     /// Delete all in-memory security alerts immediately.
     pub fn clear_security_alerts(&self) {
         if let Ok(mut store) = self.state.security_alerts.lock() {

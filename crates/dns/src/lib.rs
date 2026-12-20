@@ -6,8 +6,8 @@ mod runtime_policy;
 mod server;
 
 pub use alerts::{
-    recommended_next_step, SecurityAlert, SecurityAlertStore, DEFAULT_ALERT_WINDOW_SECS,
-    MAX_SECURITY_ALERTS,
+    recommended_next_step, AlertStatus, SecurityAlert, SecurityAlertStore,
+    DEFAULT_ALERT_WINDOW_SECS, MAX_SECURITY_ALERTS,
 };
 pub use cache::{CacheKey, Clock, DnsCache, SystemClock};
 pub use runtime_policy::{

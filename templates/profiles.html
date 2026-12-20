@@ -43,7 +43,7 @@
 </section>
 
 <div class="notice notice-warn">
-  <strong>DNS mode note:</strong> Pausing stops new domain lookups. Cached answers and already-open streams may continue until they expire or reconnect.
+  <strong>DNS mode note:</strong> This host is running in DNS mode without a Linux gateway, so full "Pause internet" cutoff is unavailable. Actions below <strong>block new lookups</strong> only; cached DNS answers and already-open streams may continue until they expire or reconnect. Household security blocks remain active during any allow exception.
 </div>
 
 {% if profiles.is_empty() %}
@@ -62,7 +62,10 @@
     <span class="badge badge-allow">Allow unmatched</span>
     {% endif %}
     {% if let Some(pause_text) = p.pause_status %}
-    | <span class="badge badge-block">Paused ({{ pause_text }})</span>
+    | <span class="badge badge-block">Blocking new lookups ({{ pause_text }})</span>
+    {% endif %}
+    {% if let Some(exc_text) = p.exception_status %}
+    | <span class="badge badge-allow">Timed allow exception ({{ exc_text }})</span>
     {% endif %}
     | Safe Search:
     {% if p.safe_search_enabled %}
@@ -84,22 +87,25 @@
     </form>
     <form class="inline-form" method="post" action="/profiles/{{ p.id }}/pause">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="action" value="block">
       <input type="hidden" name="minutes" value="30">
-      <button class="btn btn-secondary btn-sm" type="submit">Pause 30m</button>
+      <button class="btn btn-secondary btn-sm" type="submit">Block new lookups 30m</button>
     </form>
     <form class="inline-form" method="post" action="/profiles/{{ p.id }}/pause">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="action" value="block">
       <input type="hidden" name="minutes" value="60">
-      <button class="btn btn-secondary btn-sm" type="submit">Pause 1h</button>
+      <button class="btn btn-secondary btn-sm" type="submit">Block new lookups 1h</button>
     </form>
     <form class="inline-form" method="post" action="/profiles/{{ p.id }}/pause">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <input type="hidden" name="minutes" value="120">
-      <button class="btn btn-secondary btn-sm" type="submit">Pause 2h</button>
+      <input type="hidden" name="action" value="allow">
+      <input type="hidden" name="minutes" value="30">
+      <button class="btn btn-secondary btn-sm" type="submit">Allow exception 30m</button>
     </form>
     <form class="inline-form" method="post" action="/profiles/{{ p.id }}/resume">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <button class="btn btn-primary btn-sm" type="submit">Resume</button>
+      <button class="btn btn-primary btn-sm" type="submit">Resume schedule</button>
     </form>
     <details class="confirm-inline">
       <summary class="btn btn-danger btn-sm">Delete profile</summary>

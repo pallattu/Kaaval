@@ -46,6 +46,14 @@
         </select>
         <button class="btn btn-primary btn-sm" type="submit">Add device</button>
       </form>
+      <form class="inline-form" method="post" action="/devices">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="ip" value="{{ s.ip }}">
+        <input type="hidden" name="mac" value="">
+        <input type="hidden" name="display_name" value="{{ s.suggested_name }}">
+        <input type="hidden" name="profile_id" value="">
+        <button class="btn btn-secondary btn-sm" type="submit">Leave unassigned</button>
+      </form>
     </div>
     {% endfor %}
   </div>
@@ -158,6 +166,14 @@
           {% endfor %}
         </select>
         <button class="btn btn-primary btn-sm" type="submit">Add device</button>
+      </form>
+      <form class="inline-form" method="post" action="/devices">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="ip" value="{{ dev.ip }}">
+        <input type="hidden" name="mac" value="{{ dev.mac }}">
+        <input type="hidden" name="display_name" value="{{ dev.suggested_name }}">
+        <input type="hidden" name="profile_id" value="">
+        <button class="btn btn-secondary btn-sm" type="submit">Leave unassigned</button>
       </form>
       {% endif %}
     </div>

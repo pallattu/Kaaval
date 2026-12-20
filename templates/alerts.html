@@ -54,16 +54,23 @@
     <div class="device-card">
       <div class="actions-row">
         <span class="badge badge-block">{{ a.category_label }}</span>
-        {% if a.acknowledged %}
-        <span class="badge badge-allow">Acknowledged</span>
+        {% if a.status_key == "closed" %}
+        <span class="badge badge-allow">{{ a.status_label }}</span>
+        {% else if a.status_key == "acknowledged" || a.status_key == "investigating" %}
+        <span class="badge badge-warn">{{ a.status_label }}</span>
         {% else %}
         <span class="badge badge-warn">Needs review</span>
         {% endif %}
       </div>
       <div class="device-card-title"><code>{{ a.domain }}</code></div>
       <div class="device-meta">
-        Device: <a href="/activity?device={{ a.client_ip }}">{{ a.device_label }}</a> |
-        Attempts: <strong>{{ a.count }}</strong>
+        Device:
+        {% if let Some(did) = a.device_id %}
+        <a href="/devices/{{ did }}">{{ a.device_label }}</a>
+        {% else %}
+        <a href="/activity?device={{ a.client_ip }}">{{ a.device_label }}</a>
+        {% endif %}
+        | Attempts: <strong>{{ a.count }}</strong>
       </div>
       <div class="device-meta">
         Source: <code>{{ a.source }}</code> (rev {{ a.revision }}) |
@@ -74,11 +81,35 @@
       </div>
       <p class="hint">{{ a.recommended_step }}</p>
       <div class="actions-row">
-        {% if !a.acknowledged %}
+        {% if a.status_key == "new" %}
         <form class="inline-form" method="post" action="/alerts/ack">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <input type="hidden" name="id" value="{{ a.id }}">
+          <input type="hidden" name="status" value="acknowledged">
           <button class="btn btn-secondary btn-sm" type="submit">Acknowledge</button>
+        </form>
+        {% endif %}
+        {% if a.status_key != "investigating" && a.status_key != "closed" %}
+        <form class="inline-form" method="post" action="/alerts/ack">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="id" value="{{ a.id }}">
+          <input type="hidden" name="status" value="investigating">
+          <button class="btn btn-secondary btn-sm" type="submit">Investigate</button>
+        </form>
+        {% endif %}
+        {% if a.status_key != "closed" %}
+        <form class="inline-form" method="post" action="/alerts/ack">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="id" value="{{ a.id }}">
+          <input type="hidden" name="status" value="closed">
+          <button class="btn btn-primary btn-sm" type="submit">Close incident</button>
+        </form>
+        {% else %}
+        <form class="inline-form" method="post" action="/alerts/ack">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="id" value="{{ a.id }}">
+          <input type="hidden" name="status" value="new">
+          <button class="btn btn-secondary btn-sm" type="submit">Reopen</button>
         </form>
         {% endif %}
         <a class="btn btn-secondary btn-sm" href="/lists?exception_domain={{ a.domain }}#security-exceptions">Review false positive</a>

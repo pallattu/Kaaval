@@ -74,11 +74,11 @@ Manage what a family profile can access and when. The administrator must be able
 
 - [x] **NK-821** **P0 · Replace ambiguous pause controls.** Update the web dashboard, CLI and macOS menu bar. Label the action “Pause family restrictions”, show scope and expiry, and keep security checks active. Preserve the separate activity-log control. Migrate existing pause state safely and run the [first acceptance test](#first-acceptance-test) after a restart.
 - [x] **NK-822** **P0 · Explain policy decisions.** Preview a device, domain and time. Show whether security, a family rule, a schedule or a temporary exception decided the result. Verify that the preview and live DNS agree during a pause and that a one-click family allow cannot override a threat block.
-- [ ] **NK-823** **P1 · Distinguish internet cutoff from DNS filtering.** Offer “Pause internet” only when the gateway can enforce it. Otherwise show “Block new lookups” and explain cached answers and active streams. Confirm expiry, manual resume and no effect on other profiles. Depends on NK-207 and NK-403.
+- [ ] **NK-823** **P1 · Distinguish internet cutoff from DNS filtering.** Offer “Pause internet” only when the gateway can enforce it. Otherwise show “Block new lookups” and explain cached answers and active streams. Confirm expiry, manual resume and no effect on other profiles. Depends on NK-207 and NK-403. *(DNS-mode labels, cached/stream explanations, and timed exceptions are live on `/profiles` and `/schedules`; gateway-enforced internet cutoff depends on NK-403.)*
 
 - [x] **NK-203** Apply household and profile policies. Show the winning rule in a preview. Confirm two clients can receive opposite decisions for the same lookup.
-- [ ] **NK-206** Support local time zones, daily, weekday and weekend access windows, including overnight ranges. Test daylight-saving transitions, restarts and clock changes.
-- [ ] **NK-207** Add pause, resume and time-limited exceptions with an expiry display. In DNS mode, explain the effect on future lookups and existing streams before applying.
+- [x] **NK-206** Support local time zones, daily, weekday and weekend access windows, including overnight ranges. Test daylight-saving transitions, restarts and clock changes.
+- [x] **NK-207** Add pause, resume and time-limited exceptions with an expiry display. In DNS mode, explain the effect on future lookups and existing streams before applying.
 - [x] **NK-208** Build a phone-friendly profile editor and quick controls. Test keyboard navigation, non-color status indicators, error recovery and long device names. *(Verified live at 390x844 with icon+text badges and keyboard focus rings.)*
 - [x] **NK-703** Temporary global filtering pause (5 min, 15 min, 1 hour, or resume now) with an expiry countdown banner on Home and `/activity`, tested with an explicit clock.
 
@@ -102,9 +102,9 @@ Show which clients use NetKaaval, how they are identified and which controls act
 
 ### Discovery and enrollment
 
-- [ ] **NK-841** **P1 · Unknown device detection.** Extend NK-201 and NK-202 with a first-seen alert and choices to recognize, assign or leave a device unassigned. Apply household security while waiting. Deduplicate reconnects and never silently transfer a trusted identity after an address change.
+- [ ] **NK-841** **P1 · Unknown device detection.** Extend NK-201 and NK-202 with a first-seen alert and choices to recognize, assign or leave a device unassigned. Apply household security while waiting. Deduplicate reconnects and never silently transfer a trusted identity after an address change. *(First-seen DNS inbox with recognize/assign/leave-unassigned actions and household security active is live on `/devices`; automatic lease-based identity-transfer prevention tests remain pending.)*
 - [x] **NK-842** **P0 · Coverage per device.** Distinguish discovered, DNS observed, gateway managed and unknown. Show last seen, profile and identity confidence. Test a phone, laptop, console, smart TV and camera using synthetic clients, including a shared router proxy. Label uncertain attribution clearly.
-- [ ] **NK-843** **P1 · IoT protection.** Let an administrator review required destinations for a smart device before applying a narrow allowlist. Verify normal operation and firmware updates, denied unrelated traffic and one-click rollback. Explain which limits require a gateway and which require segmentation in NK-810.
+- [ ] **NK-843** **P1 · IoT protection.** Let an administrator review required destinations for a smart device before applying a narrow allowlist. Verify normal operation and firmware updates, denied unrelated traffic and one-click rollback. Explain which limits require a gateway and which require segmentation in NK-810. *(Observed-destination review and gateway/VLAN guidance added to `/devices/{id}`; live smart-device lab trial pending.)*
 
 - [ ] **NK-201** Discover devices through available lease and neighbor information. Support manual naming and IP reservations. Flag uncertain mappings, private MAC addresses, shared DNS proxies and changing IPv6 addresses.
 - [ ] **NK-202** Register devices, notify admins of new ones and assign multiple devices to a family profile. Define an explicit unknown-device policy and test reassignment. *(Passive IP-only DNS new-device inbox added on Home and Devices pages; full unknown-device UI enforcement still pending.)*
@@ -131,7 +131,7 @@ Help an administrator understand what happened and choose a reversible response.
 ### Containment and recovery
 
 - [ ] **NK-866** **P1 · Device quarantine.** Require administrator confirmation, a known target and a supported enforcement path. Preview affected traffic, preserve recovery access and apply a time limit. Test isolation and release for IPv4 and IPv6. Show same-network limits and never describe DNS-only blocking as quarantine. Depends on NK-402 and NK-842.
-- [ ] **NK-867** **P1 · Incident response.** Link the alert to device details, safe investigation steps, software updates and endpoint scanning where available. Allow the administrator to acknowledge, review, release and close an incident. Verify that release restores the previous policy and a recurring threat can reopen an alert.
+- [x] **NK-867** **P1 · Incident response.** Link the alert to device details, safe investigation steps, software updates and endpoint scanning where available. Allow the administrator to acknowledge, review, release and close an incident. Verify that release restores the previous policy and a recurring threat can reopen an alert.
 
 ### Existing activity views and research
 

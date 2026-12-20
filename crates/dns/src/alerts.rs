@@ -14,6 +14,36 @@ pub const DEFAULT_ALERT_WINDOW_SECS: i64 = 600;
 /// Maximum distinct security alerts retained in memory.
 pub const MAX_SECURITY_ALERTS: usize = 256;
 
+/// Incident workflow state for a grouped security alert (NK-867).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AlertStatus {
+    New,
+    Acknowledged,
+    Investigating,
+    Closed,
+}
+
+impl AlertStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::New => "Needs review",
+            Self::Acknowledged => "Acknowledged",
+            Self::Investigating => "Investigating",
+            Self::Closed => "Closed",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "new" | "reopen" => Some(Self::New),
+            "ack" | "acknowledged" => Some(Self::Acknowledged),
+            "investigating" | "review" => Some(Self::Investigating),
+            "closed" | "close" | "release" => Some(Self::Closed),
+            _ => None,
+        }
+    }
+}
+
 /// A grouped household security alert for repeated blocked threat attempts.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SecurityAlert {
@@ -30,6 +60,7 @@ pub struct SecurityAlert {
     pub first_seen_unix: i64,
     pub last_seen_unix: i64,
     pub acknowledged: bool,
+    pub status: AlertStatus,
 }
 
 /// Tailored, honest next-step guidance for each threat category.
@@ -129,14 +160,21 @@ impl SecurityAlertStore {
             first_seen_unix: now_unix,
             last_seen_unix: now_unix,
             acknowledged: false,
+            status: AlertStatus::New,
         });
         id
     }
 
     /// Acknowledge an alert by ID so subsequent attempts outside cooldown start cleanly.
     pub fn acknowledge(&mut self, id: u64) -> bool {
+        self.set_status(id, AlertStatus::Acknowledged)
+    }
+
+    /// Update incident workflow state (NK-867: acknowledge, investigate, close, or reopen).
+    pub fn set_status(&mut self, id: u64, status: AlertStatus) -> bool {
         if let Some(alert) = self.alerts.iter_mut().find(|a| a.id == id) {
-            alert.acknowledged = true;
+            alert.status = status;
+            alert.acknowledged = status != AlertStatus::New;
             return true;
         }
         false
@@ -204,5 +242,17 @@ mod tests {
         assert_eq!(store.unacknowledged_count(), 1);
         store.record(2_210, tv_ip, None, &sec, "Blocked (NXDOMAIN)");
         assert_eq!(store.list().len(), 3);
+
+        // NK-867: Incident workflow transitions (investigate -> close -> reopen on recurrence).
+        let id = store.list()[0].id;
+        assert!(store.set_status(id, AlertStatus::Investigating));
+        assert_eq!(
+            store.list().iter().find(|a| a.id == id).unwrap().status,
+            AlertStatus::Investigating
+        );
+        assert!(store.set_status(id, AlertStatus::Closed));
+        store.record(2_220, tv_ip, None, &sec, "Blocked (NXDOMAIN)");
+        assert_eq!(store.list().len(), 4);
+        assert_eq!(store.list()[0].status, AlertStatus::New);
     }
 }

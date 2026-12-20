@@ -91,7 +91,8 @@
 
 {% if !top_domains.is_empty() %}
 <section class="panel">
-  <h2>Top domains for this device</h2>
+  <h2>Top domains and smart-device allowlist review</h2>
+  <p class="hint">For IoT devices (cameras, TVs, smart plugs), review these observed destinations before moving the device to an allowlist-only profile on <a href="/profiles">Profiles</a> so firmware updates and normal features keep working. Switch the profile back to <strong>Everyone at home</strong> above to roll back in one click. Direct same-network traffic isolation requires a Linux gateway with VLAN segmentation (NK-810).</p>
   <ul>
     {% for d in top_domains %}
     <li><code>{{ d.domain }}</code> ({{ d.count }} hits)</li>

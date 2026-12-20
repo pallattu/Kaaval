@@ -1852,7 +1852,7 @@ mod tests {
             ),
         )
         .await;
-        assert!(prof_html.contains("Paused"));
+        assert!(prof_html.contains("Blocking new lookups"));
 
         let scan_body = format!("csrf_token={csrf}");
         let scan_resp = raw_http(
