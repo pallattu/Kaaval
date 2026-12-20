@@ -87,6 +87,19 @@
   </div>
 </div>
 
+{% if total_queries > 0 %}
+<section class="panel">
+  <h2>Traffic balance</h2>
+  <div class="ratio-wrap">
+    <div class="ratio-meta">
+      <span>Allowed: <strong>{{ allowed_queries }}</strong></span>
+      <span>Blocked: <strong>{{ blocked_queries }}</strong> ({{ blocked_pct }}%)</span>
+    </div>
+    <progress class="ratio-meter" value="{{ allowed_queries }}" max="{{ total_queries }}">{{ allowed_queries }} of {{ total_queries }} allowed</progress>
+  </div>
+</section>
+{% endif %}
+
 {% if !profiles.is_empty() %}
 <section class="panel">
   <h2>Quick pause controls</h2>

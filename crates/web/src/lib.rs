@@ -491,6 +491,8 @@ struct StatusTemplate {
     revision: u64,
     allowed_queries: u64,
     blocked_queries: u64,
+    total_queries: u64,
+    blocked_pct: u64,
     cache_hits: u64,
     upstream_requests: u64,
     upstream_failures: u64,
@@ -1119,6 +1121,18 @@ fn render_status_page(
             revision,
             allowed_queries: metrics.allowed_queries,
             blocked_queries: metrics.blocked_queries,
+            total_queries: metrics
+                .allowed_queries
+                .saturating_add(metrics.blocked_queries),
+            blocked_pct: metrics
+                .blocked_queries
+                .saturating_mul(100)
+                .checked_div(
+                    metrics
+                        .allowed_queries
+                        .saturating_add(metrics.blocked_queries),
+                )
+                .unwrap_or(0),
             cache_hits: metrics.cache_hits,
             upstream_requests: metrics.upstream_requests,
             upstream_failures: metrics.upstream_failures,

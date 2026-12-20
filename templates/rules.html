@@ -1,5 +1,15 @@
 {% extends "base.html" %}
 {% block content %}
+<nav class="breadcrumb" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="/">Home</a></li>
+    <li aria-current="page">Rules</li>
+  </ol>
+</nav>
+<nav class="subnav" aria-label="Rules sections">
+  <a href="/rules" aria-current="page">Rules &amp; local hostnames</a>
+  <a href="/lists">Blocklists</a>
+</nav>
 <h1 id="main-content" tabindex="-1">Website rules</h1>
 <p class="lead">Block or allow websites for your whole home or a specific profile. Active policy revision: <strong>{{ revision }}</strong>. Need bulk lists? <a href="/lists">Manage blocklists</a>.</p>
 

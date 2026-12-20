@@ -1,5 +1,16 @@
 {% extends "base.html" %}
 {% block content %}
+<nav class="breadcrumb" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="/">Home</a></li>
+    {% if selected_device_label.is_empty() %}
+    <li aria-current="page">Activity</li>
+    {% else %}
+    <li><a href="/activity">Activity</a></li>
+    <li aria-current="page">{{ selected_device_label }}</li>
+    {% endif %}
+  </ol>
+</nav>
 <h1 id="main-content" tabindex="-1">Recent activity</h1>
 <p class="lead">Requested domain names from the last 24 hours, kept in memory only. Shows domains (like <code>youtube.com</code>), not full URLs, search terms, or screen time. Nothing is written to disk or backups.</p>
 

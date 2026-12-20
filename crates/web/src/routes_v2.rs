@@ -220,7 +220,10 @@ struct HomeTemplate {
     profile_count: usize,
     rule_count: usize,
     new_dns_device_count: usize,
+    allowed_queries: u64,
     blocked_queries: u64,
+    total_queries: u64,
+    blocked_pct: u64,
     global_pause_remaining: Option<String>,
     profiles: Vec<HomeProfileCard>,
 }
@@ -452,6 +455,14 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
         })
         .collect();
 
+    let total_queries = metrics
+        .allowed_queries
+        .saturating_add(metrics.blocked_queries);
+    let blocked_pct = metrics
+        .blocked_queries
+        .saturating_mul(100)
+        .checked_div(total_queries)
+        .unwrap_or(0);
     let global_pause_remaining = load_global_pause_remaining(&state, now_unix);
     render_html(
         HomeTemplate {
@@ -465,7 +476,10 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
             profile_count: profiles.len(),
             rule_count,
             new_dns_device_count,
+            allowed_queries: metrics.allowed_queries,
             blocked_queries: metrics.blocked_queries,
+            total_queries,
+            blocked_pct,
             global_pause_remaining,
             profiles,
         },
@@ -1397,6 +1411,7 @@ struct ActivityTemplate {
     total_count: usize,
     device_options: Vec<ActivityDeviceOption>,
     selected_device: String,
+    selected_device_label: String,
     selected_decision: String,
     search_query: String,
     has_filters: bool,
@@ -1540,6 +1555,14 @@ fn render_activity_page(
 
     let selected_device = query.device.trim().to_owned();
     let selected_ip = selected_device.parse::<IpAddr>().ok();
+    let selected_device_label = selected_ip
+        .map(|ip| {
+            device_names
+                .get(&ip)
+                .map(|n| format!("{n} ({ip})"))
+                .unwrap_or_else(|| ip.to_string())
+        })
+        .unwrap_or_default();
     let selected_decision = match query.decision.trim() {
         "blocked" => "blocked".to_owned(),
         "allowed" => "allowed".to_owned(),
@@ -1604,6 +1627,7 @@ fn render_activity_page(
             total_count,
             device_options,
             selected_device,
+            selected_device_label,
             selected_decision,
             search_query,
             has_filters,

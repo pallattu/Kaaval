@@ -1,5 +1,16 @@
 {% extends "base.html" %}
 {% block content %}
+<nav class="breadcrumb" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="/">Home</a></li>
+    <li><a href="/status">Status</a></li>
+    <li aria-current="page">Setup guide</li>
+  </ol>
+</nav>
+<nav class="subnav" aria-label="System sections">
+  <a href="/status">Status &amp; backups</a>
+  <a href="/guide" aria-current="page">Setup guide</a>
+</nav>
 <h1 id="main-content" tabindex="-1">Guided home setup</h1>
 <p>Follow these steps to try NetKaaval safely on one device first, then optionally protect your whole home network.</p>
 

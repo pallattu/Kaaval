@@ -1,5 +1,15 @@
 {% extends "base.html" %}
 {% block content %}
+<nav class="breadcrumb" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="/">Home</a></li>
+    <li aria-current="page">Status</li>
+  </ol>
+</nav>
+<nav class="subnav" aria-label="System sections">
+  <a href="/status" aria-current="page">Status &amp; backups</a>
+  <a href="/guide">Setup guide</a>
+</nav>
 <h1 id="main-content" tabindex="-1">Resolver status</h1>
 
 {% if let Some(msg) = flash %}
@@ -20,6 +30,15 @@
     {% endif %}
     | Policy revision: <strong>{{ revision }}</strong>
   </p>
+  {% if total_queries > 0 %}
+  <div class="ratio-wrap">
+    <div class="ratio-meta">
+      <span>Allowed: <strong>{{ allowed_queries }}</strong></span>
+      <span>Blocked: <strong>{{ blocked_queries }}</strong> ({{ blocked_pct }}%)</span>
+    </div>
+    <progress class="ratio-meter" value="{{ allowed_queries }}" max="{{ total_queries }}">{{ allowed_queries }} of {{ total_queries }} allowed</progress>
+  </div>
+  {% endif %}
 </section>
 
 <div class="stats-grid" aria-label="Aggregate DNS counters">
