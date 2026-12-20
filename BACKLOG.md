@@ -9,6 +9,7 @@ NetKaaval protects a household through its network. A Mac or Linux computer can 
 | [Device management](#device-management) | Identify clients, review new arrivals and limit smart-device access. | NK-201, NK-202 and NK-841 |
 | [Threat detection and response](#threat-detection-and-response) | Investigate alerts, contain a device and safely restore access. | NK-861 and NK-862 |
 | [Household setup and recovery](#household-setup-and-recovery) | Install NetKaaval, verify filtering on a device and restore internet access. | NK-901 through NK-915 |
+| [Desktop and mobile apps](#desktop-and-mobile-apps) | Manage NetKaaval from a desktop app and optionally pair another computer or phone. | NK-916 through NK-927 |
 | [Shared platform](#shared-platform) | Run, synchronize, recover and distribute NetKaaval. | NK-112 and NK-301 |
 
 ## First acceptance test
@@ -31,7 +32,7 @@ Repeat with a family allow rule for `threat.example`. The security decision must
 - **P0** establishes baseline household protection. **P1** adds investigation and enforcement. **P2** covers advanced features that need further validation. These priorities describe order, not promised release dates.
 - **DNS** covers new lookups sent to NetKaaval. **Gateway** requires traffic to pass through a supported Linux gateway. **Router** requires compatible equipment. A connected device may use a different path. DNS alone cannot scan files, stop every active connection or certify a device as malware-free.
 - Use the task ID in pull requests. Check an item only after its acceptance test passes. Use synthetic data, local test resolvers and isolated gateway labs. Never use live malware or change a contributor's network during automated tests.
-- The [roadmap](ROADMAP.md) defines release gates. Existing IDs retain their milestones across sections. NK-1xx covers DNS, NK-2xx family features, NK-3xx redundancy, NK-4xx gateways, NK-5xx release readiness, NK-6xx investigations and NK-7xx dashboard improvements. NK-8xx adds household protection work. NK-9xx covers household setup and recovery.
+- The [roadmap](ROADMAP.md) defines release gates. Existing IDs retain their milestones across sections. NK-1xx covers DNS, NK-2xx family features, NK-3xx redundancy, NK-4xx gateways, NK-5xx release readiness, NK-6xx investigations and NK-7xx dashboard improvements. NK-8xx adds household protection work. NK-9xx covers household setup, recovery and apps.
 
 ## Network security
 
@@ -175,6 +176,37 @@ These tasks support all four capabilities. DNS redundancy keeps lookups availabl
 - [ ] **NK-913** **P1 · Pair a backup computer.** Guide short-code pairing and configuration of both filtering addresses (NK-301 through NK-308). Verify the same rules on a Mac and a Linux peer. Put each host to sleep in turn, confirm blocked and allowed lookups still work, and show recovery after synchronization.
 - [ ] **NK-914** **P1 · Automatic software updates.** Offer scheduled, signed updates with a visible version, last success and retry action. Preserve settings and roll back failed upgrades. Update paired hosts one at a time and verify filtering between upgrades (NK-308 and NK-503).
 - [x] **NK-915** **P1 · Manage threat updates from setup.** Connect the opt-in feed refresh in NK-805 to the wizard and Home. Show last success, stale protection and a manual retry separately from app updates. Simulate a failed download and verify that the previous valid list remains active.
+
+### Desktop and mobile apps
+
+**First desktop release.** A parent can install NetKaaval on a Mac or Ubuntu computer, complete setup, change a family rule and verify it on a tablet. They can close the app and confirm that filtering continues while the host stays awake. Repeat on each platform without opening a browser, typing a URL, installing a trusted root, registering a domain, creating a cloud account or using a phone. Only the administrator needs the app.
+
+#### Phase 1 — macOS and Ubuntu desktop apps
+
+- [ ] **NK-916** **P0 · Reuse the dashboard.** Compare native windows using WKWebView on macOS and WebKitGTK on Ubuntu with a shared Tauri shell (NK-601). Prototype the existing Axum and Askama wizard and rules editor. Record the choice, dependency review and accessibility results. Keep one server-rendered UI without a required JavaScript build.
+- [ ] **NK-917** **P0 · Manage NetKaaval locally.** Use authenticated loopback access for the embedded dashboard and restrict local service commands to authorized users through the control socket. Keep privileged operations outside the UI. Block untrusted navigation inside the app. Verify that another computer cannot reach administration by default. Preserve optional LAN HTTPS for browser users.
+- [ ] **NK-918** **P0 · Expand the Mac app.** Extend the [SwiftUI menu bar app](apps/macos/README.md) so Open Dashboard brings up its own window. Retain quick status, pause and resume for family restrictions, and launch at login. Verify that reopening the window shows the current service and policy state.
+- [ ] **NK-919** **P0 · Add an Ubuntu app.** Launch from the desktop application menu and open the same setup, devices, profiles, schedules, threat protection and coverage screens as on macOS. Test keyboard and screen reader navigation on both desktops.
+- [ ] **NK-920** **P0 · Keep filtering independent of the window.** Let launchd or systemd own the Rust service. Test closing, quitting, crashing and reopening the app, logging out and rebooting. Confirm one service instance, persistent rules and continued DNS filtering after the UI exits. Warn before stopping the only resolver or relying on a laptop that may sleep.
+
+#### Phase 2 — Installation and network setup
+
+- [ ] **NK-921** **P0 · Deliver graphical installers.** Complete NK-901 with a signed, notarized macOS installer distributed in a `.dmg` and a signed Ubuntu `.deb` distribution. Test fresh install, upgrade, rollback and removal through the desktop UI (NK-503, NK-911 and NK-914). Preserve existing settings and avoid starting a duplicate service.
+- [ ] **NK-922** **P0 · Connect the wizard to the desktop apps.** Run NK-902 through NK-911 inside each window. Preview network changes, request OS permission and automate supported steps. Offer guided router or single-device setup when needed. Verify a blocked and an allowed lookup on the tablet. Test permission denial, cancellation and restoration without Terminal.
+
+#### Phase 3 — Desktop pairing and DNS redundancy
+
+- [ ] **NK-923** **P1 · Administer another computer at home.** Let a Mac manage an always-on Ubuntu host after explicit approval and a short-lived pairing code. Authenticate both devices, encrypt the connection and allow revocation. Reject expired or reused codes and unrecognized hosts. Show which host is being edited. Pairing an administrator must not automatically enroll it as a resolver.
+- [ ] **NK-924** **P1 · Verify backup protection.** Offer separate enrollment as a second DNS resolver (NK-301 through NK-308 and NK-913). Show readiness, last policy sync and degraded coverage. With both addresses configured, take each host offline in turn and verify allowed and blocked lookups from a household device. Confirm recovery after reconnection and show offline recovery steps if both fail.
+
+#### Phase 4 — Windows desktop app
+
+- [ ] **NK-925** **P2 · Bring local management to Windows.** Package the shared dashboard with a Windows background service and signed installer. Repeat the desktop release test, including startup after reboot, protected local access, upgrade and restoration of prior network settings on uninstall.
+
+#### Phase 5 — Optional mobile administration
+
+- [ ] **NK-926** **P2 · Pair a phone by QR code.** Have an authenticated desktop administrator display a single-use, expiring invitation with the host identity. Verify that identity in the app before granting access. Use an encrypted local connection and revocable per-device credentials. Reject replay, changed identities and revoked phones. Require no public CA, shared private key or system-wide trust change.
+- [ ] **NK-927** **P2 · Add iOS and Android companions.** Let a paired parent review coverage and alerts, manage profiles and schedules, and pause family restrictions on home Wi-Fi. Test reconnection, loss of Wi-Fi and removal of a lost phone from the desktop. Desktop administration and filtering must keep working without either mobile app.
 
 ### v0.1 — Local DNS filtering
 
