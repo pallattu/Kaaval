@@ -50,7 +50,7 @@ tail -f /var/log/netkaaval.out.log /var/log/netkaaval.err.log
 sudo ./packaging/launchd/uninstall-macos.sh
 ```
 
-For Linux (`systemd`), see [packaging/systemd/netkaaval.service](packaging/systemd/netkaaval.service) and [docs/deployment.md](docs/deployment.md).
+For Linux (`systemd`), see [packaging/systemd/netkaaval.service](packaging/systemd/netkaaval.service) and [docs/packaging.md](docs/packaging.md).
 
 ## Optional macOS menu-bar app
 
