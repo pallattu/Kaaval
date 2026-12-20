@@ -2430,6 +2430,12 @@ fn render_activity_page(
             }
         }
     }
+    let self_ip = host_lan_ip(state);
+    if let Some(ip) = self_ip {
+        device_names
+            .entry(ip)
+            .or_insert_with(|| "This computer".to_owned());
+    }
     for d in &devices {
         device_names.insert(d.ip, d.display_name.clone());
         if let Some(mac) = d.mac {
@@ -2504,7 +2510,6 @@ fn render_activity_page(
 
     let grouped_entries = group_activity_by_domain(&filtered, now_unix, utc_offset_secs);
 
-    let self_ip = host_lan_ip(state);
     let entries: Vec<ActivityRow> = filtered
         .into_iter()
         .map(|e| {
