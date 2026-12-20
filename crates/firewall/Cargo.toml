@@ -1,0 +1,11 @@
+[package]
+name = "netkaaval-firewall"
+description = "Translate access decisions to platform-specific enforcement. Keep privileges isolated."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

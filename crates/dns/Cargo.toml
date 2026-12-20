@@ -1,0 +1,11 @@
+[package]
+name = "netkaaval-dns"
+description = "Translate DNS questions into policy inputs and forward allowed queries."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

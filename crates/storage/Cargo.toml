@@ -1,0 +1,11 @@
+[package]
+name = "netkaaval-storage"
+description = "Persist versioned policy snapshots and local settings. Own schema migrations."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

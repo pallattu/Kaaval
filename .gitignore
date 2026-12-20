@@ -1,0 +1,16 @@
+/target/
+**/*.rs.bk
+.DS_Store
+.env
+.env.*
+!.env.example
+*.sqlite*
+*.db
+*.db-shm
+*.db-wal
+*.log
+*.pcap*
+*.key
+*.pem
+/local/
+/data/
