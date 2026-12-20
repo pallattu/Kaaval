@@ -108,14 +108,16 @@ final class WifiMonitor: NSObject, ObservableObject, CLLocationManagerDelegate {
 final class DaemonController: ObservableObject {
     @Published var isRunning = false
     @Published var isPaused = false
+    @Published var isExternalDaemon = false
     @Published var allowedCount = 0
     @Published var blockedCount = 0
     @Published var launchAtLogin = false
-    @Published var lastMessage = "Stopped"
+    @Published var lastMessage = "Checking status..."
 
     private let appDir: URL
     private let configURL: URL
     private var process: Process?
+    private var pollTimer: Timer?
 
     init() {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -123,6 +125,17 @@ final class DaemonController: ObservableObject {
         self.configURL = appDir.appendingPathComponent("netkaaval.conf")
         if #available(macOS 13.0, *) {
             self.launchAtLogin = SMAppService.mainApp.status == .enabled
+        }
+        refreshStatus()
+        startPolling()
+    }
+
+    private func startPolling() {
+        pollTimer?.invalidate()
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.refreshStatus()
+            }
         }
     }
 
@@ -157,30 +170,51 @@ final class DaemonController: ObservableObject {
         }
     }
 
-    func refreshStatus() {
-        guard let out = runCLI(["status", "--config", configURL.path]),
-              out.contains("status=running") else {
-            if process == nil || !(process!.isRunning) {
-                isRunning = false
-                isPaused = false
-                lastMessage = "Stopped"
+    private func probeDashboard() {
+        guard let url = URL(string: "http://127.0.0.1:8080/login") else { return }
+        var req = URLRequest(url: url, timeoutInterval: 1.5)
+        req.httpMethod = "HEAD"
+        URLSession.shared.dataTask(with: req) { [weak self] _, response, _ in
+            let reachable = (response as? HTTPURLResponse) != nil
+            Task { @MainActor in
+                guard let self else { return }
+                if reachable {
+                    self.isRunning = true
+                    self.isExternalDaemon = (self.process == nil || !(self.process!.isRunning))
+                    self.lastMessage = "Running on http://127.0.0.1:8080"
+                } else if self.process == nil || !(self.process!.isRunning) {
+                    self.isRunning = false
+                    self.isPaused = false
+                    self.isExternalDaemon = false
+                    self.lastMessage = "Stopped"
+                }
             }
+        }.resume()
+    }
+
+    func refreshStatus() {
+        if let out = runCLI(["status", "--config", configURL.path]),
+           out.contains("status=running") {
+            isRunning = true
+            isExternalDaemon = (process == nil || !(process!.isRunning))
+            for token in out.split(whereSeparator: { $0.isWhitespace }) {
+                let parts = token.split(separator: "=", maxSplits: 1)
+                guard parts.count == 2 else { continue }
+                switch parts[0] {
+                case "allowed": allowedCount = Int(parts[1]) ?? allowedCount
+                case "blocked": blockedCount = Int(parts[1]) ?? blockedCount
+                case "paused": isPaused = parts[1] == "1"
+                default: break
+                }
+            }
+            lastMessage = isPaused
+                ? "Paused (all lookups allowed)"
+                : "Allowed: \(allowedCount) | Blocked: \(blockedCount)"
             return
         }
-        isRunning = true
-        for token in out.split(whereSeparator: { $0.isWhitespace }) {
-            let parts = token.split(separator: "=", maxSplits: 1)
-            guard parts.count == 2 else { continue }
-            switch parts[0] {
-            case "allowed": allowedCount = Int(parts[1]) ?? allowedCount
-            case "blocked": blockedCount = Int(parts[1]) ?? blockedCount
-            case "paused": isPaused = parts[1] == "1"
-            default: break
-            }
-        }
-        lastMessage = isPaused
-            ? "Paused (all lookups allowed)"
-            : "Allowed: \(allowedCount) | Blocked: \(blockedCount)"
+        // When netkaaval runs as a root LaunchDaemon or via sudo, its control socket is
+        // root-only; fall back to a loopback dashboard health check so the green icon stays accurate.
+        probeDashboard()
     }
 
     func setPause(minutes: Int) {
@@ -226,15 +260,14 @@ final class DaemonController: ObservableObject {
         proc.arguments = ["start", "--config", configURL.path]
         proc.terminationHandler = { [weak self] _ in
             Task { @MainActor in
-                self?.isRunning = false
-                self?.isPaused = false
-                self?.lastMessage = "Stopped"
+                self?.refreshStatus()
             }
         }
         do {
             try proc.run()
             process = proc
             isRunning = true
+            isExternalDaemon = false
             lastMessage = "Running on http://127.0.0.1:8080"
         } catch {
             lastMessage = "Failed to start: \(error.localizedDescription)"
@@ -246,9 +279,7 @@ final class DaemonController: ObservableObject {
             proc.terminate()
         }
         process = nil
-        isRunning = false
-        isPaused = false
-        lastMessage = "Stopped"
+        refreshStatus()
     }
 
     func openDashboard() {
@@ -263,8 +294,15 @@ struct NetKaavalMenuBarApp: App {
     @StateObject private var wifi = WifiMonitor()
     @StateObject private var daemon = DaemonController()
 
-    private static let runningIcon: NSImage = makeShieldIcon(running: true)
-    private static let stoppedIcon: NSImage = makeShieldIcon(running: false)
+    private static let runningIcon: NSImage = makeShieldIcon(state: .running)
+    private static let pausedIcon: NSImage = makeShieldIcon(state: .paused)
+    private static let stoppedIcon: NSImage = makeShieldIcon(state: .stopped)
+
+    private enum ShieldState {
+        case stopped
+        case running
+        case paused
+    }
 
     private static func shieldPath(inset: CGFloat) -> NSBezierPath {
         let top: CGFloat = 19.0 - inset
@@ -300,40 +338,55 @@ struct NetKaavalMenuBarApp: App {
         return path
     }
 
-    private static func makeShieldIcon(running: Bool) -> NSImage {
+    private static func makeShieldIcon(state: ShieldState) -> NSImage {
         let size = NSSize(width: 20, height: 20)
         let image = NSImage(size: size, flipped: false) { _ in
-            NSColor.black.setFill()
             let outer = shieldPath(inset: 0)
-            outer.fill()
-
-            guard let ctx = NSGraphicsContext.current?.cgContext else {
-                return true
-            }
-            ctx.saveGState()
-            ctx.setBlendMode(.clear)
-
-            if running {
+            switch state {
+            case .running:
+                // Solid green shield with crisp white checkmark.
+                NSColor(srgbRed: 0.09, green: 0.64, blue: 0.29, alpha: 1.0).setFill()
+                outer.fill()
                 let check = NSBezierPath()
-                check.move(to: NSPoint(x: 6.5, y: 10.1))
-                check.line(to: NSPoint(x: 9.1, y: 7.4))
-                check.line(to: NSPoint(x: 13.7, y: 12.8))
-                check.lineWidth = 2.1
+                check.move(to: NSPoint(x: 6.4, y: 10.1))
+                check.line(to: NSPoint(x: 9.0, y: 7.4))
+                check.line(to: NSPoint(x: 13.8, y: 12.8))
+                check.lineWidth = 2.2
                 check.lineCapStyle = .round
                 check.lineJoinStyle = .round
-                NSColor.black.setStroke()
+                NSColor.white.setStroke()
                 check.stroke()
-            } else {
-                let inner = shieldPath(inset: 1.9)
+            case .paused:
+                // Solid amber shield with crisp white pause bars.
+                NSColor(srgbRed: 0.92, green: 0.58, blue: 0.05, alpha: 1.0).setFill()
+                outer.fill()
+                NSColor.white.setFill()
+                NSBezierPath(roundedRect: NSRect(x: 7.3, y: 7.2, width: 2.0, height: 6.2), xRadius: 0.8, yRadius: 0.8).fill()
+                NSBezierPath(roundedRect: NSRect(x: 10.7, y: 7.2, width: 2.0, height: 6.2), xRadius: 0.8, yRadius: 0.8).fill()
+            case .stopped:
+                // Monochrome outline shield matching light/dark menu bars.
                 NSColor.black.setFill()
-                inner.fill()
+                outer.fill()
+                if let ctx = NSGraphicsContext.current?.cgContext {
+                    ctx.saveGState()
+                    ctx.setBlendMode(.clear)
+                    let inner = shieldPath(inset: 1.9)
+                    NSColor.black.setFill()
+                    inner.fill()
+                    ctx.restoreGState()
+                }
             }
-
-            ctx.restoreGState()
             return true
         }
-        image.isTemplate = true
+        image.isTemplate = (state == .stopped)
         return image
+    }
+
+    private var currentIcon: NSImage {
+        if !daemon.isRunning {
+            return Self.stoppedIcon
+        }
+        return daemon.isPaused ? Self.pausedIcon : Self.runningIcon
     }
 
     var body: some Scene {
@@ -354,7 +407,7 @@ struct NetKaavalMenuBarApp: App {
             Button("Refresh Status") {
                 daemon.refreshStatus()
             }
-            if daemon.isRunning {
+            if daemon.isRunning && !daemon.isExternalDaemon {
                 if daemon.isPaused {
                     Button("Resume Filtering") {
                         daemon.setPause(minutes: 0)
@@ -367,10 +420,13 @@ struct NetKaavalMenuBarApp: App {
                 Button("Stop Service") {
                     daemon.stop()
                 }
-            } else {
+            } else if !daemon.isRunning {
                 Button("Start Service") {
                     daemon.start()
                 }
+            } else {
+                Text("Managed by background service (use dashboard to pause).")
+                    .font(.caption2)
             }
 
             Divider()
@@ -392,12 +448,14 @@ struct NetKaavalMenuBarApp: App {
                 daemon.toggleLaunchAtLogin()
             }
             Button("Quit NetKaaval") {
-                daemon.stop()
+                if !daemon.isExternalDaemon {
+                    daemon.stop()
+                }
                 NSApplication.shared.terminate(nil)
             }
             .keyboardShortcut("q")
         } label: {
-            Image(nsImage: daemon.isRunning ? Self.runningIcon : Self.stoppedIcon)
+            Image(nsImage: currentIcon)
                 .accessibilityLabel("NetKaaval")
         }
     }
