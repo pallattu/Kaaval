@@ -117,6 +117,106 @@
   </div>
   {% endif %}
 </section>
+<section class="panel" id="threat-feeds">
+  <h2 id="feeds-heading">Opt-in threat intelligence sources</h2>
+  <p class="hint">Register licensed local <code>file://</code> feeds with optional SHA-256 checksum and minimum domain count. Invalid, mismatched, or unexpectedly empty updates are rejected while keeping the last known-good list active across restarts. Automated remote HTTPS downloads with token auth are not enabled in this zero-dependency offline-first build; import remote lists above.</p>
+  <form method="post" action="/lists/feeds" aria-labelledby="feeds-heading">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="form-row">
+      <div class="field">
+        <label for="feed_id">Feed ID</label>
+        <input id="feed_id" name="id" type="text" maxlength="48" placeholder="local-malware" required>
+      </div>
+      <div class="field">
+        <label for="feed_name">Display name</label>
+        <input id="feed_name" name="display_name" type="text" maxlength="64" placeholder="Local malware list">
+      </div>
+      <div class="field">
+        <label for="feed_category">Category</label>
+        <select id="feed_category" name="category">
+          <option value="malware">Malware</option>
+          <option value="phishing">Phishing</option>
+          <option value="botnet">Botnet</option>
+          <option value="malicious">Malicious domains</option>
+          <option value="adult">Adult content</option>
+          <option value="educational">Educational</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="feed_license">License</label>
+        <input id="feed_license" name="license" type="text" maxlength="64" value="CC0-1.0" required>
+      </div>
+    </div>
+    <div class="form-row">
+      <div class="field">
+        <label for="feed_url">Source URL (<code>file:///absolute/path.txt</code>)</label>
+        <input id="feed_url" name="url" type="text" placeholder="file:///path/to/malware.txt" required>
+      </div>
+      <div class="field">
+        <label for="feed_sha">Expected SHA-256 (optional)</label>
+        <input id="feed_sha" name="expected_sha256" type="text" maxlength="64" placeholder="64-character hex digest">
+      </div>
+      <div class="field">
+        <label for="feed_min">Minimum domains</label>
+        <input id="feed_min" name="min_domains" type="number" min="1" value="1">
+      </div>
+    </div>
+    <button class="btn btn-primary" type="submit">Register feed source</button>
+  </form>
+
+  {% if !feeds.is_empty() %}
+  <div tabindex="0" role="region" aria-label="Registered threat feeds" class="table-wrapper spacer-top">
+    <table>
+      <thead>
+        <tr>
+          <th scope="col">Source</th>
+          <th scope="col">Category</th>
+          <th scope="col">License</th>
+          <th scope="col">Last success</th>
+          <th scope="col">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for f in feeds %}
+        <tr>
+          <th scope="row">
+            {{ f.display_name }}
+            <div class="hint"><code>{{ f.url }}</code> (min {{ f.min_domains }})</div>
+            {% if !f.last_error.is_empty() %}
+            <div class="hint">Last error: {{ f.last_error }}</div>
+            {% endif %}
+          </th>
+          <td>{{ f.category_label }}</td>
+          <td>{{ f.license }}</td>
+          <td>
+            {% if f.is_stale %}
+            <span class="badge badge-warn">{{ f.last_success_label }} (stale)</span>
+            {% else %}
+            <span class="badge badge-allow">{{ f.last_success_label }}</span>
+            {% endif %}
+          </td>
+          <td>
+            <div class="actions-row">
+              <form class="inline-form" method="post" action="/lists/feeds/refresh">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="id" value="{{ f.id }}">
+                <button class="btn btn-secondary btn-sm" type="submit">Refresh now</button>
+              </form>
+              <form class="inline-form" method="post" action="/lists/feeds/delete">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="id" value="{{ f.id }}">
+                <button class="btn btn-danger btn-sm" type="submit">Remove</button>
+              </form>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
+
 <section class="panel" id="security-exceptions">
   <h2 id="sec-exc-heading">Security exceptions (false positives)</h2>
   <p class="hint">Relax a single exact threat match with a required scope, reason, and expiry. Protection resumes automatically when the exception expires or is revoked. If your upstream DNS provider also filters this domain, this local exception cannot unblock it.</p>

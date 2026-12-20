@@ -2160,6 +2160,18 @@ pub(crate) struct ListsQuery {
     exception_domain: String,
 }
 
+struct ThreatFeedRow {
+    id: String,
+    display_name: String,
+    category_label: &'static str,
+    license: String,
+    url: String,
+    min_domains: usize,
+    last_success_label: String,
+    is_stale: bool,
+    last_error: String,
+}
+
 #[derive(Template)]
 #[template(path = "lists.html")]
 struct ListsTemplate {
@@ -2168,12 +2180,27 @@ struct ListsTemplate {
     active_nav: &'static str,
     csrf_token: String,
     lists: Vec<ListRow>,
+    feeds: Vec<ThreatFeedRow>,
     exceptions: Vec<SecurityExceptionRow>,
     profile_ids: Vec<String>,
     prefill_exception_domain: String,
     exception_impact: Option<String>,
     flash: Option<String>,
     error: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct AddFeedForm {
+    csrf_token: String,
+    id: String,
+    display_name: String,
+    category: String,
+    license: String,
+    url: String,
+    #[serde(default)]
+    expected_sha256: String,
+    #[serde(default)]
+    min_domains: usize,
 }
 
 #[derive(serde::Deserialize)]
@@ -2414,6 +2441,48 @@ fn render_lists_page(
         })
         .collect();
 
+    let raw_feeds = state
+        .store
+        .lock()
+        .ok()
+        .and_then(|s| {
+            s.get_setting(crate::security_store::THREAT_FEEDS_SETTING)
+                .ok()
+                .flatten()
+        })
+        .map(|raw| crate::security_store::deserialize_feed_sources(&raw))
+        .unwrap_or_default();
+    let feeds = raw_feeds
+        .into_iter()
+        .map(|f| {
+            let category_label = match f.category {
+                ListCategory::AdultContent => "Adult content",
+                ListCategory::MaliciousDomains => "Malicious domains",
+                ListCategory::Malware => "Malware",
+                ListCategory::Phishing => "Phishing",
+                ListCategory::Botnet => "Botnet",
+                ListCategory::Educational => "Educational (reference)",
+            };
+            let is_stale = f.is_stale(now_unix);
+            let last_success_label = if f.last_success_unix == 0 {
+                "Never".to_owned()
+            } else {
+                format_relative_age(f.last_success_unix as i64, now_unix_i64)
+            };
+            ThreatFeedRow {
+                id: f.id,
+                display_name: f.display_name,
+                category_label,
+                license: f.license,
+                url: f.url,
+                min_domains: f.min_domains,
+                last_success_label,
+                is_stale,
+                last_error: f.last_error.unwrap_or_default(),
+            }
+        })
+        .collect();
+
     render_html(
         ListsTemplate {
             title: "Blocklists",
@@ -2421,6 +2490,7 @@ fn render_lists_page(
             active_nav: "rules",
             csrf_token: session.csrf_token.clone(),
             lists: rows,
+            feeds,
             exceptions,
             profile_ids,
             prefill_exception_domain: prefill_exception_domain.to_owned(),
@@ -2430,6 +2500,209 @@ fn render_lists_page(
         },
         status,
     )
+}
+
+pub(crate) async fn add_feed_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<AddFeedForm>,
+) -> Response {
+    use netkaaval_policy::lists::{ListCategory, ThreatFeedSource};
+    let session = match validate_mutation(&state, &headers, &form.csrf_token) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let id = slugify_id(&form.id, "feed");
+    let license = form.license.trim();
+    let url = form.url.trim();
+    if license.is_empty() || url.is_empty() {
+        return render_lists_page(
+            &state,
+            &session,
+            "",
+            None,
+            Some("Feed license and URL are required.".to_owned()),
+            StatusCode::BAD_REQUEST,
+        );
+    }
+    let category = match form.category.trim() {
+        "adult" => ListCategory::AdultContent,
+        "malware" => ListCategory::Malware,
+        "phishing" => ListCategory::Phishing,
+        "botnet" => ListCategory::Botnet,
+        "educational" => ListCategory::Educational,
+        _ => ListCategory::MaliciousDomains,
+    };
+    let sha = form.expected_sha256.trim();
+    let src = ThreatFeedSource {
+        id: id.clone(),
+        display_name: if form.display_name.trim().is_empty() {
+            id.clone()
+        } else {
+            form.display_name.trim().to_owned()
+        },
+        category,
+        license: license.to_owned(),
+        url: url.to_owned(),
+        expected_sha256: (!sha.is_empty()).then(|| sha.to_ascii_lowercase()),
+        refresh_interval_secs: 6 * 3_600,
+        max_age_secs: 7 * 86_400,
+        min_domains: form.min_domains.max(1),
+        enabled: true,
+        last_success_unix: 0,
+        last_error: None,
+    };
+    let res = state
+        .store
+        .lock()
+        .map_err(|_| "Store lock poisoned.".to_owned())
+        .and_then(|mut s| {
+            let mut sources = s
+                .get_setting(crate::security_store::THREAT_FEEDS_SETTING)
+                .ok()
+                .flatten()
+                .map(|r| crate::security_store::deserialize_feed_sources(&r))
+                .unwrap_or_default();
+            sources.retain(|f| f.id != src.id);
+            sources.push(src);
+            s.set_setting(
+                crate::security_store::THREAT_FEEDS_SETTING,
+                &crate::security_store::serialize_feed_sources(&sources),
+            )
+            .map_err(|e| e.to_string())
+        });
+    match res {
+        Ok(()) => render_lists_page(
+            &state,
+            &session,
+            "",
+            Some(format!("Registered opt-in feed source '{id}'. Click Refresh now to validate and activate it.")),
+            None,
+            StatusCode::OK,
+        ),
+        Err(err) => render_lists_page(
+            &state,
+            &session,
+            "",
+            None,
+            Some(err),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+    }
+}
+
+pub(crate) async fn refresh_feed_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<ListIdForm>,
+) -> Response {
+    let session = match validate_mutation(&state, &headers, &form.csrf_token) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let target_id = form.id.trim().to_owned();
+    let mut sources = state
+        .store
+        .lock()
+        .ok()
+        .and_then(|s| {
+            s.get_setting(crate::security_store::THREAT_FEEDS_SETTING)
+                .ok()
+                .flatten()
+        })
+        .map(|r| crate::security_store::deserialize_feed_sources(&r))
+        .unwrap_or_default();
+    let Some(idx) = sources.iter().position(|f| f.id == target_id) else {
+        return render_lists_page(
+            &state,
+            &session,
+            "",
+            None,
+            Some("Feed source not found.".to_owned()),
+            StatusCode::NOT_FOUND,
+        );
+    };
+    let now_unix = state.wall_clock.unix_secs().max(0) as u64;
+    let url = sources[idx].url.clone();
+    let payload_res = crate::security_store::read_local_feed_url(&url);
+    let outcome = payload_res.and_then(|bytes| {
+        let digest = crate::security_store::sha256_hex(&bytes);
+        let mut map = state
+            .lists
+            .lock()
+            .map_err(|_| "Lists lock poisoned.".to_owned())?;
+        let entry = map.entry(target_id.clone()).or_default();
+        netkaaval_policy::lists::validate_and_apply_feed_update(
+            entry,
+            &sources[idx],
+            &bytes,
+            &digest,
+            now_unix,
+            [],
+        )
+        .map_err(|e| e.to_string())
+    });
+    let flash_or_err = match outcome {
+        Ok(ver) => {
+            sources[idx].last_success_unix = now_unix;
+            sources[idx].last_error = None;
+            if let Ok(mut s) = state.store.lock() {
+                let _ = s.set_setting(
+                    crate::security_store::THREAT_FEEDS_SETTING,
+                    &crate::security_store::serialize_feed_sources(&sources),
+                );
+            }
+            let _ = persist_lists_to_store(&state);
+            state.sync_live_state();
+            Ok(format!("Feed '{target_id}' updated atomically to v{ver}."))
+        }
+        Err(err) => {
+            sources[idx].last_error = Some(err.clone());
+            if let Ok(mut s) = state.store.lock() {
+                let _ = s.set_setting(
+                    crate::security_store::THREAT_FEEDS_SETTING,
+                    &crate::security_store::serialize_feed_sources(&sources),
+                );
+            }
+            Err(format!("Feed update rejected (last good list kept): {err}"))
+        }
+    };
+    match flash_or_err {
+        Ok(msg) => render_lists_page(&state, &session, "", Some(msg), None, StatusCode::OK),
+        Err(msg) => render_lists_page(
+            &state,
+            &session,
+            "",
+            None,
+            Some(msg),
+            StatusCode::BAD_REQUEST,
+        ),
+    }
+}
+
+pub(crate) async fn delete_feed_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<ListIdForm>,
+) -> Response {
+    if let Err(resp) = validate_mutation(&state, &headers, &form.csrf_token) {
+        return resp;
+    }
+    let target_id = form.id.trim();
+    if let Ok(mut s) = state.store.lock() {
+        let mut sources = s
+            .get_setting(crate::security_store::THREAT_FEEDS_SETTING)
+            .ok()
+            .flatten()
+            .map(|r| crate::security_store::deserialize_feed_sources(&r))
+            .unwrap_or_default();
+        sources.retain(|f| f.id != target_id);
+        let _ = s.set_setting(
+            crate::security_store::THREAT_FEEDS_SETTING,
+            &crate::security_store::serialize_feed_sources(&sources),
+        );
+    }
+    Redirect::to("/lists").into_response()
 }
 
 pub(crate) async fn add_security_exception_submit(

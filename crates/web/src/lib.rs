@@ -343,6 +343,9 @@ pub fn build_router(state: Arc<WebState>) -> Router {
         )
         .route("/lists/rollback", post(routes_v2::rollback_list_submit))
         .route("/lists/delete", post(routes_v2::delete_list_submit))
+        .route("/lists/feeds", post(routes_v2::add_feed_submit))
+        .route("/lists/feeds/refresh", post(routes_v2::refresh_feed_submit))
+        .route("/lists/feeds/delete", post(routes_v2::delete_feed_submit))
         .route(
             "/security/exceptions",
             post(routes_v2::add_security_exception_submit),
