@@ -2635,6 +2635,10 @@ pub(crate) struct AddFeedForm {
     expected_sha256: String,
     #[serde(default)]
     min_domains: usize,
+    #[serde(default)]
+    ca_cert_path: String,
+    #[serde(default)]
+    bearer_token_env: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -2968,6 +2972,18 @@ pub(crate) async fn add_feed_submit(
         _ => ListCategory::MaliciousDomains,
     };
     let sha = form.expected_sha256.trim();
+    let ca_cert = form.ca_cert_path.trim();
+    let token_env = form.bearer_token_env.trim();
+    if url.starts_with("https://") && ca_cert.is_empty() {
+        return render_lists_page(
+            &state,
+            &session,
+            "",
+            None,
+            Some("A pinned CA certificate PEM path is required for https:// feeds.".to_owned()),
+            StatusCode::BAD_REQUEST,
+        );
+    }
     let src = ThreatFeedSource {
         id: id.clone(),
         display_name: if form.display_name.trim().is_empty() {
@@ -2985,6 +3001,8 @@ pub(crate) async fn add_feed_submit(
         enabled: true,
         last_success_unix: 0,
         last_error: None,
+        ca_cert_path: (!ca_cert.is_empty()).then(|| ca_cert.to_owned()),
+        bearer_token_env: (!token_env.is_empty()).then(|| token_env.to_owned()),
     };
     let res = state
         .store
@@ -3025,31 +3043,21 @@ pub(crate) async fn add_feed_submit(
     }
 }
 
-pub(crate) fn refresh_one_feed_sync(state: &WebState, target_id: &str) -> Result<u64, String> {
-    let mut sources = state
-        .store
-        .lock()
-        .ok()
-        .and_then(|s| {
-            s.get_setting(crate::security_store::THREAT_FEEDS_SETTING)
-                .ok()
-                .flatten()
-        })
-        .map(|r| crate::security_store::deserialize_feed_sources(&r))
-        .unwrap_or_default();
-    let Some(idx) = sources.iter().position(|f| f.id == target_id) else {
-        return Err("Feed source not found.".to_owned());
-    };
+fn apply_fetched_feed_bytes(
+    state: &WebState,
+    sources: &mut [netkaaval_policy::lists::ThreatFeedSource],
+    idx: usize,
+    payload_res: Result<Vec<u8>, String>,
+) -> Result<u64, String> {
+    let target_id = sources[idx].id.clone();
     let now_unix = state.wall_clock.unix_secs().max(0) as u64;
-    let url = sources[idx].url.clone();
-    let payload_res = crate::security_store::read_local_feed_url(&url);
     let outcome = payload_res.and_then(|bytes| {
         let digest = crate::security_store::sha256_hex(&bytes);
         let mut map = state
             .lists
             .lock()
             .map_err(|_| "Lists lock poisoned.".to_owned())?;
-        let entry = map.entry(target_id.to_owned()).or_default();
+        let entry = map.entry(target_id).or_default();
         netkaaval_policy::lists::validate_and_apply_feed_update(
             entry,
             &sources[idx],
@@ -3067,7 +3075,7 @@ pub(crate) fn refresh_one_feed_sync(state: &WebState, target_id: &str) -> Result
             if let Ok(mut s) = state.store.lock() {
                 let _ = s.set_setting(
                     crate::security_store::THREAT_FEEDS_SETTING,
-                    &crate::security_store::serialize_feed_sources(&sources),
+                    &crate::security_store::serialize_feed_sources(sources),
                 );
             }
             let _ = persist_lists_to_store(state);
@@ -3079,7 +3087,7 @@ pub(crate) fn refresh_one_feed_sync(state: &WebState, target_id: &str) -> Result
             if let Ok(mut s) = state.store.lock() {
                 let _ = s.set_setting(
                     crate::security_store::THREAT_FEEDS_SETTING,
-                    &crate::security_store::serialize_feed_sources(&sources),
+                    &crate::security_store::serialize_feed_sources(sources),
                 );
             }
             Err(format!("Feed update rejected (last good list kept): {err}"))
@@ -3087,9 +3095,8 @@ pub(crate) fn refresh_one_feed_sync(state: &WebState, target_id: &str) -> Result
     }
 }
 
-pub(crate) fn refresh_due_feeds_once(state: &WebState) {
-    let now_unix = state.wall_clock.unix_secs().max(0) as u64;
-    let due_ids: Vec<String> = state
+fn load_feed_sources(state: &WebState) -> Vec<netkaaval_policy::lists::ThreatFeedSource> {
+    state
         .store
         .lock()
         .ok()
@@ -3098,16 +3105,71 @@ pub(crate) fn refresh_due_feeds_once(state: &WebState) {
                 .ok()
                 .flatten()
         })
-        .map(|r| {
-            crate::security_store::deserialize_feed_sources(&r)
-                .into_iter()
-                .filter(|f| f.is_due(now_unix))
-                .map(|f| f.id)
-                .collect()
-        })
-        .unwrap_or_default();
+        .map(|r| crate::security_store::deserialize_feed_sources(&r))
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+pub(crate) fn refresh_one_feed_sync(state: &WebState, target_id: &str) -> Result<u64, String> {
+    let mut sources = load_feed_sources(state);
+    let Some(idx) = sources.iter().position(|f| f.id == target_id) else {
+        return Err("Feed source not found.".to_owned());
+    };
+    let url = sources[idx].url.clone();
+    let payload_res = crate::security_store::read_local_feed_url(&url);
+    apply_fetched_feed_bytes(state, &mut sources, idx, payload_res)
+}
+
+pub(crate) async fn refresh_one_feed(state: &WebState, target_id: &str) -> Result<u64, String> {
+    let mut sources = load_feed_sources(state);
+    let Some(idx) = sources.iter().position(|f| f.id == target_id) else {
+        return Err("Feed source not found.".to_owned());
+    };
+    let url = sources[idx].url.clone();
+    let payload_res = if url.starts_with("https://") {
+        let Some(ca_path) = sources[idx].ca_cert_path.clone() else {
+            return apply_fetched_feed_bytes(
+                state,
+                &mut sources,
+                idx,
+                Err("Missing pinned CA certificate path for https:// feed.".to_owned()),
+            );
+        };
+        let token_env = sources[idx].bearer_token_env.clone();
+        crate::https_feed::fetch_https_feed_with_ca(
+            &url,
+            std::path::Path::new(&ca_path),
+            token_env.as_deref(),
+        )
+        .await
+    } else {
+        crate::security_store::read_local_feed_url(&url)
+    };
+    apply_fetched_feed_bytes(state, &mut sources, idx, payload_res)
+}
+
+#[cfg(test)]
+pub(crate) fn refresh_due_feeds_once(state: &WebState) {
+    let now_unix = state.wall_clock.unix_secs().max(0) as u64;
+    let due_ids: Vec<String> = load_feed_sources(state)
+        .into_iter()
+        .filter(|f| f.is_due(now_unix) && f.url.starts_with("file://"))
+        .map(|f| f.id)
+        .collect();
     for id in due_ids {
         let _ = refresh_one_feed_sync(state, &id);
+    }
+}
+
+pub(crate) async fn refresh_due_feeds_once_async(state: &WebState) {
+    let now_unix = state.wall_clock.unix_secs().max(0) as u64;
+    let due_ids: Vec<String> = load_feed_sources(state)
+        .into_iter()
+        .filter(|f| f.is_due(now_unix))
+        .map(|f| f.id)
+        .collect();
+    for id in due_ids {
+        let _ = refresh_one_feed(state, &id).await;
     }
 }
 
@@ -3121,7 +3183,7 @@ pub(crate) async fn refresh_feed_submit(
         Err(resp) => return resp,
     };
     let target_id = form.id.trim().to_owned();
-    match refresh_one_feed_sync(&state, &target_id) {
+    match refresh_one_feed(&state, &target_id).await {
         Ok(ver) => render_lists_page(
             &state,
             &session,
@@ -4249,6 +4311,8 @@ mod activity_tests {
             enabled: true,
             last_success_unix: 0,
             last_error: None,
+            ca_cert_path: None,
+            bearer_token_env: None,
         };
         store
             .set_setting(

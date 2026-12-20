@@ -119,7 +119,7 @@
 </section>
 <section class="panel" id="threat-feeds">
   <h2 id="feeds-heading">Opt-in threat intelligence sources</h2>
-  <p class="hint">Register licensed local <code>file://</code> feeds with optional SHA-256 checksum and minimum domain count. Invalid, mismatched, or unexpectedly empty updates are rejected while keeping the last known-good list active across restarts. Automated remote HTTPS downloads with token auth are not enabled in this zero-dependency offline-first build; import remote lists above.</p>
+  <p class="hint">Register licensed local <code>file://</code> or CA-pinned <code>https://</code> feeds with optional SHA-256 checksum, environment-variable Bearer token name (never stored in SQLite or logs), and minimum domain count. Invalid, mismatched, or unexpectedly empty updates are rejected while keeping the last known-good list active across restarts.</p>
   <form method="post" action="/lists/feeds" aria-labelledby="feeds-heading">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <div class="form-row">
@@ -149,8 +149,16 @@
     </div>
     <div class="form-row">
       <div class="field">
-        <label for="feed_url">Source URL (<code>file:///absolute/path.txt</code>)</label>
+        <label for="feed_url">Source URL (<code>file:///path.txt</code> or <code>https://host/list.txt</code>)</label>
         <input id="feed_url" name="url" type="text" placeholder="file:///path/to/malware.txt" required>
+      </div>
+      <div class="field">
+        <label for="feed_ca">Pinned CA PEM path (required for <code>https://</code>)</label>
+        <input id="feed_ca" name="ca_cert_path" type="text" placeholder="/etc/ssl/certs/ca-certificates.crt">
+      </div>
+      <div class="field">
+        <label for="feed_token_env">Bearer token env var name (optional)</label>
+        <input id="feed_token_env" name="bearer_token_env" type="text" placeholder="NETKAAVAL_FEED_TOKEN">
       </div>
       <div class="field">
         <label for="feed_sha">Expected SHA-256 (optional)</label>

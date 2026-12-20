@@ -212,6 +212,8 @@ pub struct ThreatFeedSource {
     pub enabled: bool,
     pub last_success_unix: u64,
     pub last_error: Option<String>,
+    pub ca_cert_path: Option<String>,
+    pub bearer_token_env: Option<String>,
 }
 
 impl ThreatFeedSource {
@@ -385,6 +387,8 @@ MALWARE.EXAMPLE. # inline comment
             enabled: true,
             last_success_unix: 0,
             last_error: None,
+            ca_cert_path: None,
+            bearer_token_env: None,
         };
 
         assert!(src.is_due(1_000));

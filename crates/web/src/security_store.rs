@@ -285,6 +285,8 @@ pub fn serialize_feed_sources(sources: &[ThreatFeedSource]) -> String {
             if s.enabled { "1" } else { "0" }.to_owned(),
             s.last_success_unix.to_string(),
             escape_field(s.last_error.as_deref().unwrap_or("")),
+            escape_field(s.ca_cert_path.as_deref().unwrap_or("")),
+            escape_field(s.bearer_token_env.as_deref().unwrap_or("")),
         ];
         out.push_str(&fields.join("\t"));
         out.push('\n');
@@ -297,7 +299,7 @@ pub fn deserialize_feed_sources(raw: &str) -> Vec<ThreatFeedSource> {
     let mut out = Vec::new();
     for line in raw.lines() {
         let parts: Vec<&str> = line.split('\t').collect();
-        if parts.len() != 12 {
+        if parts.len() != 12 && parts.len() != 14 {
             continue;
         }
         let Some(category) = category_from_str(parts[2]) else {
@@ -313,6 +315,12 @@ pub fn deserialize_feed_sources(raw: &str) -> Vec<ThreatFeedSource> {
         };
         let sha = unescape_field(parts[5]);
         let err = unescape_field(parts[11]);
+        let ca_cert = (parts.len() == 14)
+            .then(|| unescape_field(parts[12]))
+            .filter(|v| !v.is_empty());
+        let token_env = (parts.len() == 14)
+            .then(|| unescape_field(parts[13]))
+            .filter(|v| !v.is_empty());
         out.push(ThreatFeedSource {
             id: unescape_field(parts[0]),
             display_name: unescape_field(parts[1]),
@@ -326,6 +334,8 @@ pub fn deserialize_feed_sources(raw: &str) -> Vec<ThreatFeedSource> {
             enabled: parts[9] == "1",
             last_success_unix,
             last_error: (!err.is_empty()).then_some(err),
+            ca_cert_path: ca_cert,
+            bearer_token_env: token_env,
         });
     }
     out
@@ -552,6 +562,8 @@ D\tphish.example
             enabled: true,
             last_success_unix: 1_234,
             last_error: None,
+            ca_cert_path: Some("/etc/ssl/certs/ca-bundle.pem".to_owned()),
+            bearer_token_env: Some("NETKAAVAL_FEED_TOKEN".to_owned()),
         }];
         let enc = serialize_feed_sources(&feeds);
         let dec = deserialize_feed_sources(&enc);
