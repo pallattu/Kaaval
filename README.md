@@ -2,24 +2,59 @@
 
 **Your network. Your rules.**
 
-NetKaaval is an open-source project for households that want to choose which websites their devices can reach and when they can go online. The goal is to keep settings and activity data at home, with no required cloud account, subscription or proprietary appliance.
+NetKaaval is an open-source, local-first home network control tool written in Rust. Households can choose which websites devices can reach and when they can go online, keeping settings and recent activity at home with no required cloud account, subscription, or proprietary appliance.
 
-**Status: active prototype (loopback and macOS LAN tested).** The CLI provides `init`, `check`, `start`, `status`, `reload`, `pause`, `stop`, `backup`, `restore`, and `reset-password` backed by a UDP/TCP DNS forwarder (with optional DNS-over-TLS upstreams), pure policy engine, SQLite storage, and an authenticated local Axum/Askama dashboard (with optional LAN HTTPS). Core logic modules for devices, schedules, service groups (YouTube, TikTok, Roblox, encrypted DNS & relay bypass), Safe Search, local DNS rewrites, blocklists, cluster replication, and `nftables` ruleset generation are implemented and tested. Running automated tests leaves host network settings unchanged.
+**Status: active pre-release (`v0.0.2`, macOS LAN and loopback tested).** The binary provides a UDP/TCP DNS forwarder (with optional DNS-over-TLS upstreams), pure policy engine, SQLite storage, and an authenticated local dashboard (with optional LAN HTTPS). Core modules for device discovery, family profiles, schedules, service groups, Safe Search, local DNS rewrites, threat feeds, security exceptions, cluster pairing/replication, and `nftables` ruleset generation are implemented and tested. Automated tests leave host network settings unchanged.
 
 ## Download prebuilt installers
 
 Pre-release downloads (with SHA-256 checksums) are published on [GitHub Releases](https://github.com/pallattu/netkaaval/releases):
 
 - **macOS (Apple Silicon & Intel):** `NetKaaval-<version>-macos-<arch>.dmg`
+  Open the `.dmg`, drag **NetKaaval.app** to **Applications**, and launch it. No Terminal commands are required: use the menu-bar shield icon to open the dashboard and click **Install Background Service…** (or **Update Background Service…**) to enable always-on port 53 protection using the standard macOS password prompt.
 - **Raspberry Pi (64-bit OS):** `netkaaval-rpi-<version>-arm64.tar.gz` (see [Raspberry Pi guide](docs/raspberry-pi.md))
 - **Ubuntu / Debian:** `netkaaval_<version>_<arch>.deb`
 - **Standalone Linux / macOS archives:** `netkaaval-<os>-<arch>.tar.gz`
 
-> macOS builds are currently ad-hoc signed until Developer ID notarization is configured. On first open, allow NetKaaval in System Settings → Privacy & Security (or right-click → Open).
+> macOS builds are currently ad-hoc signed until Developer ID notarization is configured. On first open, allow NetKaaval in System Settings > Privacy & Security (or right-click > Open).
 
-## Try the workspace
+## macOS app highlights
 
-Install stable Rust with Cargo. From the repository root, run these commands as a regular user:
+The bundled SwiftUI/AppKit app (`apps/macos/`) wraps the local dashboard into a standalone desktop experience:
+
+- **Menu-bar shield icon:** Light green outline when running, amber when paused, monochrome when stopped.
+- **Clean dashboard window:** No permanent browser toolbar. Standard macOS shortcuts work (`Cmd+[`, `Cmd+]`, `Cmd+R`, `Cmd+W`).
+- **Touch ID / Mac password sign-in:** Saves your dashboard password in the macOS Keychain (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`) and shows **Unlock with Touch ID** only on the sign-in screen.
+- **In-app service management:** **Install Background Service…**, **Update Background Service…**, **Uninstall Background Service…**, and **Protect This Mac (Wi-Fi DNS)…** / **Restore Previous Wi-Fi DNS…** all run through the standard macOS password prompt.
+- **Live Wi-Fi discovery:** Shares `CoreWLAN` Wi-Fi names into **Devices** after Location permission is granted.
+
+## Dashboard highlights
+
+Organized around a compact left sidebar on desktop (collapsing to a single row on phones) with zero required JavaScript build toolchain:
+
+- **Home:** Live protection status, quick global pause (`5m`, `15m`, `1h`, or resume), allowed/blocked summary, and honest coverage status.
+- **Activity (`Lookups`, `By domain`, `Alerts`):**
+  - Default-on domain log stored in a separate local SQLite file (`activity.db`, WAL mode, `0600` permissions on Unix, 24h retention / 10,000-row cap) so restarts keep recent history while **policy backups (`netkaaval.db`) never include browsing history**.
+  - Deduplicated per node (`node_id`) for optional multi-node sync.
+  - Grouped **Security alerts** (10-minute window) with workflow statuses (`New`, `Acknowledged`, `Investigating`, `Closed`). Upstream DNS failures are never labeled as malware.
+- **Devices (`All devices`, `Profiles`, `Schedules`):**
+  - Local network scanner, passive DNS new-device inbox, **My device** badge, coverage attribution flags (private MAC, missing MAC, changing IPv6, shared proxy), and unknown-device policy controls.
+  - Family profiles with timed allow exceptions and per-device detail pages (`/devices/{id}`).
+  - Timezone-aware schedules (daily, weekdays, weekends, overnight windows) with temporary overrides.
+- **Protection (`Rules & hostnames`, `Blocklists`):**
+  - Explicit allow/block rules, wildcard rules, Safe Search enforcement, service groups (YouTube, TikTok, Roblox, encrypted DNS & relay bypass), and local DNS rewrites (`nas.home`, `netkaaval.home`).
+  - Bulk blocklist imports and opt-in threat feed sources (`file://` and CA-pinned `https://` with optional Bearer token env var), SHA-256 checks, automatic background refresh, rollback revisions, and scoped expiring security exceptions.
+- **Setup (`Device guide`, `Setup wizard`, `Verify device`):**
+  - Guided 4-step setup wizard, per-OS one-device instructions, Deco router/AP guidance, and a device verification tool that checks whether DNS lookups are actually reaching NetKaaval.
+- **Settings (`Health & DNS`, `Privacy & backups`, `Sign-in & sync`, `Recovery`):**
+  - Resolver counters, protective DNS upstream classification and presets (Quad9, Cloudflare Security/Family), opt-in local diagnostics, backup download (`.db`) and validated restore, safe DNS rollback/uninstall steps, and WebAuthn passkeys management.
+  - **Device sign-in & passkeys:** Foundation in `crates/web/src/passkeys.rs` (ADR 0005) with RP host eligibility checks, single-use challenges, SQLite storage, and revocation on **Settings**. Password sign-in stays enabled as a recovery fallback.
+  - **Opt-in peer API:** `GET /api/peer/status` (aggregate health only) and `GET /api/peer/activity` (incremental JSON delta sync). Both return `404` unless `NETKAAVAL_PEER_TOKEN` is set; `/api/peer/activity` additionally requires `activity_sync_enabled = true` in local settings.
+- **Optional LAN HTTPS:** See [docs/lan-https.md](docs/lan-https.md) to access the dashboard safely from a phone on your home Wi-Fi.
+
+## Build from source (developers)
+
+Install stable Rust with Cargo. From the repository root:
 
 ```sh
 cargo run --locked -- --help
@@ -27,9 +62,7 @@ cargo run --locked -- --version
 cargo test --workspace --locked
 ```
 
-## Quick start (local loopback, no sudo)
-
-Create a default safe config (DNS on `127.0.0.1:5354`, dashboard on `http://127.0.0.1:8080`) and start it:
+Run a loopback-only instance without `sudo` (DNS on `127.0.0.1:5354`, dashboard on `http://127.0.0.1:8080`):
 
 ```sh
 cargo build --locked --bin netkaaval
@@ -37,70 +70,40 @@ cargo build --locked --bin netkaaval
 ./target/debug/netkaaval start --config "$HOME/Library/Application Support/NetKaaval/netkaaval.conf"
 ```
 
-Open `http://127.0.0.1:8080`, set a local password, and test DNS filtering without touching your system DNS:
+Test DNS filtering without changing your system DNS:
 
 ```sh
 dig @127.0.0.1 -p 5354 example.com
 ```
 
-## Run as a background service (macOS, port 53)
-
-To serve real LAN devices (such as a phone or router DHCP on port `53`), configure `listen = <your-lan-ip>:53`, `allow_lan = true`, `allow_privileged_port = true`, and `allowed_clients` in `~/Library/Application Support/NetKaaval/netkaaval.conf`, then install the LaunchDaemon:
+Build the macOS app and `.dmg` locally:
 
 ```sh
-# Install (or restart after rebuilding) the background LaunchDaemon
-sudo ./packaging/launchd/install-macos.sh
-
-# Check status
-sudo /usr/local/bin/netkaaval status --config "$HOME/Library/Application Support/NetKaaval/netkaaval.conf"
-
-# View logs
-tail -f /var/log/netkaaval.out.log /var/log/netkaaval.err.log
-
-# Uninstall (keeps your config and database intact)
-sudo ./packaging/launchd/uninstall-macos.sh
+cargo build --release --locked -p netkaaval
+bash packaging/macos/build-dmg.sh
 ```
 
-For Linux (`systemd`), see [packaging/systemd/netkaaval.service](packaging/systemd/netkaaval.service) and [docs/packaging.md](docs/packaging.md).
+CLI subcommands include `init`, `check`, `start`, `status`, `reload`, `pause`, `stop`, `backup`, `restore`, and `reset-password`.
 
-## Optional macOS menu-bar app
-
-A thin SwiftUI menu-bar wrapper (`apps/macos/`) starts/stops the loopback service, shows status with a colored outline shield (light green when running, amber when paused, monochrome when stopped), opens the dashboard, toggles Launch at Login, and shares live `CoreWLAN` Wi-Fi names into `/devices` after Location permission is granted.
-
-```sh
-cargo build --release --locked --bin netkaaval
-./apps/macos/build.sh
-open apps/macos/dist/NetKaaval.app
-```
-
-When NetKaaval runs as a root LaunchDaemon or via `sudo`, the menu-bar app detects it automatically via `http://127.0.0.1:8080` and turns green; quitting the menu-bar app leaves the background LaunchDaemon running.
-
-## Dashboard highlights
-
-- **Home & Status:** Allowed/Blocked ratio bars, quick global pause (`5m`, `15m`, `1h`, or resume), backup download (`.db`), and validated restore.
-- **Activity:** Default-on in-memory domain log (24h max, `1,000` entries, never written to disk or backups), **All lookups** and **Grouped by domain** views, relative timestamps, domain search, and one-click **Block site / Allow site** (covering subdomains with `*.`).
-- **Devices:** Local network scanner, passive DNS new-device inbox, **My device** badge for the host Mac, profile grouping, and dedicated `/devices/{id}` detail pages.
-- **Profiles, Rules & Blocklists:** Family profiles, Safe Search enforcement, YouTube/TikTok/Roblox and encrypted DNS bypass toggles, local DNS rewrites (`nas.home`, `netkaaval.home`), and `/lists` import with rollback.
-- **Optional LAN HTTPS:** See [docs/lan-https.md](docs/lan-https.md) to access the dashboard safely from a phone on your home Wi-Fi.
+For headless Linux (`systemd`), see [packaging/systemd/netkaaval.service](packaging/systemd/netkaaval.service) and [docs/packaging.md](docs/packaging.md). For manual macOS LaunchDaemon commands, see [packaging/launchd/install-macos.sh](packaging/launchd/install-macos.sh).
 
 ## Choose a deployment model
 
-| Planned mode | Where it runs | What it can do |
+| Mode | Where it runs | What it can do |
 | --- | --- | --- |
-| DNS filtering | One Mac or Linux computer | Apply domain rules to clients that use its resolver. Begin with one test device. |
+| DNS filtering | One Mac, Linux PC, or Raspberry Pi | Apply domain rules to clients that use its resolver. Begin with one test device. |
 | Redundant DNS | Two or more reachable computers | Serve the same rules from each peer. Clients may use either server. |
 | Gateway | Linux on the traffic path | Enforce internet pauses and quotas for traffic routed through it. |
 | Redundant gateway | Two wired Linux gateways | Move the gateway address to a healthy peer. Some connections may need to reconnect. |
 
-DNS rules affect new lookups. Cached answers, encrypted DNS, VPNs and existing streams can limit enforcement. A gateway can pause internet access while devices remain connected to Wi-Fi. Turning off the radio depends on the access point.
+DNS rules affect new lookups. Cached answers, encrypted DNS, VPNs, and existing streams can limit enforcement. A gateway can pause internet access while devices remain connected to Wi-Fi. Turning off the radio depends on the access point.
 
-## Start contributing
-
-The first milestone is a resolver that can block a test domain and restore it without changing household-wide settings. Start with [NK-101 in the backlog](BACKLOG.md#v01--local-dns-filtering) and follow the [test plan](tests/README.md).
+## Documentation and contributing
 
 - [Roadmap](ROADMAP.md) and [complete backlog](BACKLOG.md)
-- [Product requirements](specs/product-requirements.md) and [architecture](specs/architecture.md)
-- [Threat model](specs/security.md) and [private reporting guidance](SECURITY.md)
+- [Product requirements](specs/product-requirements.md), [architecture](specs/architecture.md), and [ADRs](specs/adr/)
+- [Threat model](specs/security.md), [security review](docs/security-review.md), and [private reporting guidance](SECURITY.md)
+- [Raspberry Pi guide](docs/raspberry-pi.md), [LAN HTTPS guide](docs/lan-https.md), and [bypass paths](docs/bypass-paths.md)
 - [Contributing](CONTRIBUTING.md) and [agent instructions](AGENTS.md)
 
 ## License
