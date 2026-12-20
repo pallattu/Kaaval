@@ -7,9 +7,9 @@ if [[ "${EUID}" -ne 0 ]]; then
   exit 1
 fi
 
-TARGET_USER="${SUDO_USER:-}"
+TARGET_USER="${SUDO_USER:-${NETKAAVAL_USER:-}}"
 if [[ -z "$TARGET_USER" ]]; then
-  echo "Could not determine invoking user (SUDO_USER is empty)."
+  echo "Could not determine invoking user (SUDO_USER/NETKAAVAL_USER is empty)."
   exit 1
 fi
 
@@ -26,20 +26,22 @@ CONFIG_PATH="$APP_DIR/netkaaval.conf"
 PLIST_DEST="/Library/LaunchDaemons/dev.pallattu.netkaaval.plist"
 BIN_DEST="/usr/local/bin/netkaaval"
 
-if [[ -x "$REPO_ROOT/target/release/netkaaval" ]]; then
+if [[ -x "$SCRIPT_DIR/netkaaval" ]]; then
+  BIN_SRC="$SCRIPT_DIR/netkaaval"
+elif [[ -x "$REPO_ROOT/target/release/netkaaval" ]]; then
   BIN_SRC="$REPO_ROOT/target/release/netkaaval"
 elif [[ -x "$REPO_ROOT/target/debug/netkaaval" ]]; then
   BIN_SRC="$REPO_ROOT/target/debug/netkaaval"
 else
-  echo "No built netkaaval binary found in target/release or target/debug."
-  echo "Build it first with: cargo build --release --locked --bin netkaaval"
+  echo "No built netkaaval binary found next to this script or in target/release or target/debug."
   exit 1
 fi
 
 if [[ ! -f "$CONFIG_PATH" ]]; then
-  echo "Config not found at '$CONFIG_PATH'."
-  echo "Initialize it first with: $BIN_SRC init --dir \"$APP_DIR\""
-  exit 1
+  echo "Initializing default config at '$CONFIG_PATH'..."
+  mkdir -p "$APP_DIR"
+  chown "$TARGET_USER" "$APP_DIR"
+  su - "$TARGET_USER" -c "\"$BIN_SRC\" init --dir \"$APP_DIR\""
 fi
 
 echo "Validating config '$CONFIG_PATH'..."

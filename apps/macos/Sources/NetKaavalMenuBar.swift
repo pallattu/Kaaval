@@ -122,6 +122,7 @@ final class WifiMonitor: NSObject, ObservableObject, CLLocationManagerDelegate {
 
 @MainActor
 final class DaemonController: ObservableObject {
+    static weak var shared: DaemonController?
     @Published var isRunning = false
     @Published var isPaused = false
     @Published var isExternalDaemon = false
@@ -139,6 +140,7 @@ final class DaemonController: ObservableObject {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         self.appDir = base.appendingPathComponent("NetKaaval", isDirectory: true)
         self.configURL = appDir.appendingPathComponent("netkaaval.conf")
+        Self.shared = self
         if #available(macOS 13.0, *) {
             self.launchAtLogin = SMAppService.mainApp.status == .enabled
         }
@@ -390,6 +392,76 @@ final class DaemonController: ObservableObject {
     func openDashboardWindow() {
         DashboardWindowController.shared.show(url: dashboardBaseURL())
     }
+
+    func ensureRunningAndOpenDashboard() {
+        let base = dashboardBaseURL()
+        let url = base.appendingPathComponent("login")
+        var req = URLRequest(url: url, timeoutInterval: 1.0)
+        req.httpMethod = "HEAD"
+        let host = base.host ?? "127.0.0.1"
+        let session = URLSession(
+            configuration: .ephemeral,
+            delegate: LocalSelfSignedDelegate(allowedHost: host),
+            delegateQueue: nil
+        )
+        session.dataTask(with: req) { [weak self] _, response, _ in
+            session.finishTasksAndInvalidate()
+            let reachable = (response as? HTTPURLResponse) != nil
+            Task { @MainActor in
+                guard let self else { return }
+                if reachable {
+                    self.isRunning = true
+                    self.isExternalDaemon = (self.process == nil || !(self.process!.isRunning))
+                    DashboardWindowController.shared.show(url: self.dashboardBaseURL())
+                } else {
+                    DashboardWindowController.shared.showStarting()
+                    self.start()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                        Task { @MainActor in
+                            DashboardWindowController.shared.show(url: self.dashboardBaseURL())
+                            self.refreshStatus()
+                        }
+                    }
+                }
+            }
+        }.resume()
+    }
+
+    private func runBundledHelperWithAdmin(scriptName: String, envPrefix: String = "") {
+        guard let scriptURL = Bundle.main.resourceURL?.appendingPathComponent(scriptName),
+              FileManager.default.fileExists(atPath: scriptURL.path) else {
+            lastMessage = "Missing bundled helper: \(scriptName)"
+            return
+        }
+        let escapedPath = scriptURL.path.replacingOccurrences(of: "'", with: "'\\''")
+        let cmd = "\(envPrefix)/bin/bash '\(escapedPath)'"
+        let appleCmd = cmd.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        let source = "do shell script \"\(appleCmd)\" with administrator privileges"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var errorInfo: NSDictionary?
+            let script = NSAppleScript(source: source)
+            _ = script?.executeAndReturnError(&errorInfo)
+            Task { @MainActor in
+                guard let self else { return }
+                if let err = errorInfo {
+                    let msg = err[NSAppleScript.errorMessage] as? String ?? "Canceled"
+                    self.lastMessage = "Admin action canceled or failed: \(msg)"
+                } else {
+                    self.lastMessage = "Completed \(scriptName)"
+                    self.refreshStatus()
+                }
+            }
+        }
+    }
+
+    func installBackgroundService() {
+        let user = NSUserName().replacingOccurrences(of: "'", with: "")
+        runBundledHelperWithAdmin(scriptName: "install-macos.sh", envPrefix: "NETKAAVAL_USER='\(user)' ")
+    }
+
+    func uninstallBackgroundService() {
+        runBundledHelperWithAdmin(scriptName: "uninstall-macos.sh")
+    }
 }
 
 @MainActor
@@ -408,20 +480,68 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
         return url.scheme?.lowercased() == "https" ? 443 : 80
     }
 
-    func show(url: URL) {
-        allowedHost = url.host?.lowercased()
-        allowedPort = Self.effectivePort(for: url)
+    func showStarting() {
+        let html = """
+        <!doctype html>
+        <html>
+        <head><meta charset="utf-8"><style>
+        body { font-family: -apple-system, sans-serif; display:flex; align-items:center; justify-content:center; height:100vh; margin:0; background:#0f172a; color:#e2e8f0; }
+        .card { text-align:center; padding:2rem; }
+        h1 { font-size:1.3rem; margin-bottom:0.5rem; }
+        p { color:#94a3b8; font-size:0.95rem; }
+        </style></head>
+        <body><div class="card"><h1>Starting NetKaaval…</h1><p>Preparing your private local dashboard.</p></div></body>
+        </html>
+        """
+        ensureWindow()
+        webView?.loadHTMLString(html, baseURL: nil)
+        window?.makeKeyAndOrderFront(nil)
+        NSApplication.shared.activate(ignoringOtherApps: true)
+    }
 
-        if let existing = window, let wv = webView {
-            wv.load(URLRequest(url: url))
-            existing.makeKeyAndOrderFront(nil)
-            NSApplication.shared.activate(ignoringOtherApps: true)
+    private func ensureWindow() {
+        if window != nil && webView != nil {
             return
         }
-
         let config = WKWebViewConfiguration()
-        let wv = WKWebView(frame: NSRect(x: 0, y: 0, width: 1120, height: 760), configuration: config)
+        let wv = WKWebView(frame: NSRect(x: 0, y: 0, width: 1120, height: 720), configuration: config)
         wv.navigationDelegate = self
+        wv.translatesAutoresizingMaskIntoConstraints = false
+
+        let bar = NSStackView()
+        bar.orientation = .horizontal
+        bar.spacing = 8
+        bar.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+        bar.translatesAutoresizingMaskIntoConstraints = false
+
+        let backBtn = NSButton(title: "‹ Back", target: self, action: #selector(goBack))
+        let fwdBtn = NSButton(title: "Forward ›", target: self, action: #selector(goForward))
+        let reloadBtn = NSButton(title: "Reload", target: self, action: #selector(reloadPage))
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let browserBtn = NSButton(title: "Open in Browser", target: self, action: #selector(openInBrowser))
+
+        for btn in [backBtn, fwdBtn, reloadBtn, browserBtn] {
+            btn.bezelStyle = .rounded
+        }
+        bar.addArrangedSubview(backBtn)
+        bar.addArrangedSubview(fwdBtn)
+        bar.addArrangedSubview(reloadBtn)
+        bar.addArrangedSubview(spacer)
+        bar.addArrangedSubview(browserBtn)
+
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 1120, height: 760))
+        container.addSubview(bar)
+        container.addSubview(wv)
+        NSLayoutConstraint.activate([
+            bar.topAnchor.constraint(equalTo: container.topAnchor),
+            bar.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            bar.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            wv.topAnchor.constraint(equalTo: bar.bottomAnchor),
+            wv.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            wv.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            wv.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+        ])
 
         let win = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1120, height: 760),
@@ -430,15 +550,40 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
             defer: false
         )
         win.title = "NetKaaval Dashboard"
-        win.contentView = wv
+        win.contentView = container
         win.center()
         win.isReleasedWhenClosed = false
 
         self.webView = wv
         self.window = win
+    }
 
-        wv.load(URLRequest(url: url))
-        win.makeKeyAndOrderFront(nil)
+    @objc private func goBack() {
+        if webView?.canGoBack == true { webView?.goBack() }
+    }
+
+    @objc private func goForward() {
+        if webView?.canGoForward == true { webView?.goForward() }
+    }
+
+    @objc private func reloadPage() {
+        if let url = webView?.url, url.scheme?.lowercased() != "about" {
+            webView?.reload()
+        } else {
+            webView?.load(URLRequest(url: DaemonController.readDashboardBaseURL()))
+        }
+    }
+
+    @objc private func openInBrowser() {
+        NSWorkspace.shared.open(DaemonController.readDashboardBaseURL())
+    }
+
+    func show(url: URL) {
+        allowedHost = url.host?.lowercased()
+        allowedPort = Self.effectivePort(for: url)
+        ensureWindow()
+        webView?.load(URLRequest(url: url))
+        window?.makeKeyAndOrderFront(nil)
         NSApplication.shared.activate(ignoringOtherApps: true)
     }
 
@@ -528,9 +673,13 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
             Task { @MainActor in
-                DashboardWindowController.shared.show(url: DaemonController.readDashboardBaseURL())
+                if let daemon = DaemonController.shared {
+                    daemon.ensureRunningAndOpenDashboard()
+                } else {
+                    DashboardWindowController.shared.show(url: DaemonController.readDashboardBaseURL())
+                }
             }
         }
     }
@@ -538,7 +687,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !flag {
             Task { @MainActor in
-                DashboardWindowController.shared.show(url: DaemonController.readDashboardBaseURL())
+                if let daemon = DaemonController.shared {
+                    daemon.ensureRunningAndOpenDashboard()
+                } else {
+                    DashboardWindowController.shared.show(url: DaemonController.readDashboardBaseURL())
+                }
             }
         }
         return true
@@ -660,10 +813,7 @@ struct NetKaavalMenuBarApp: App {
             Divider()
 
             Button("Open Dashboard") {
-                if !daemon.isRunning {
-                    daemon.start()
-                }
-                daemon.openDashboardWindow()
+                daemon.ensureRunningAndOpenDashboard()
             }
             Button("Open in Browser") {
                 if !daemon.isRunning {
@@ -702,6 +852,31 @@ struct NetKaavalMenuBarApp: App {
             } else {
                 Text("Managed by background service (use dashboard to pause).")
                     .font(.caption2)
+            }
+
+            if daemon.isExternalDaemon {
+                Button("Uninstall Background Service…") {
+                    let alert = NSAlert()
+                    alert.messageText = "Uninstall NetKaaval background service?"
+                    alert.informativeText = "Restore your router or device DNS back to Automatic first so browsing continues smoothly. macOS will ask for your password."
+                    alert.alertStyle = .warning
+                    alert.addButton(withTitle: "Cancel")
+                    alert.addButton(withTitle: "Uninstall")
+                    if alert.runModal() == .alertSecondButtonReturn {
+                        daemon.uninstallBackgroundService()
+                    }
+                }
+            } else {
+                Button("Install Background Service…") {
+                    let alert = NSAlert()
+                    alert.messageText = "Install always-on background service?"
+                    alert.informativeText = "This lets NetKaaval start automatically at boot and keep protecting your home even when you close or quit the app. macOS will ask for your password once."
+                    alert.addButton(withTitle: "Cancel")
+                    alert.addButton(withTitle: "Install")
+                    if alert.runModal() == .alertSecondButtonReturn {
+                        daemon.installBackgroundService()
+                    }
+                }
             }
 
             Divider()

@@ -28,6 +28,16 @@ elif [[ -x "$REPO_ROOT/target/debug/netkaaval" ]]; then
   cp "$REPO_ROOT/target/debug/netkaaval" "$RESOURCES_DIR/netkaaval"
 fi
 
+for helper in \
+  "$REPO_ROOT/packaging/launchd/install-macos.sh" \
+  "$REPO_ROOT/packaging/launchd/uninstall-macos.sh" \
+  "$REPO_ROOT/packaging/helpers/host-dns.sh"; do
+  if [[ -f "$helper" ]]; then
+    cp "$helper" "$RESOURCES_DIR/"
+    chmod 755 "$RESOURCES_DIR/$(basename "$helper")"
+  fi
+done
+
 codesign --force --deep --sign - "$APP_DIR" >/dev/null 2>&1 || true
 
 echo "Built $APP_DIR"
