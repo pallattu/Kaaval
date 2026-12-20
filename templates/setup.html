@@ -1,13 +1,13 @@
 {% extends "base.html" %}
 {% block content %}
-<h1 id="main-content" tabindex="-1">Set your dashboard password</h1>
-<p class="lead">Everything stays on this computer. No account, email, or subscription is required — this password just keeps others from changing your rules.</p>
+<section class="panel auth-panel">
+  <h1 id="main-content" tabindex="-1">Set your dashboard password</h1>
+  <p class="lead">Everything stays on this computer. No account, email, or subscription is required: this password just keeps others from changing your rules.</p>
 
-{% if let Some(msg) = error %}
-<div class="notice notice-error" role="alert">{{ msg }}</div>
-{% endif %}
+  {% if let Some(msg) = error %}
+  <div class="notice notice-error" role="alert">{{ msg }}</div>
+  {% endif %}
 
-<section class="panel">
   <form method="post" action="/setup" aria-labelledby="main-content">
     <div class="field">
       <label for="password">Choose a password</label>

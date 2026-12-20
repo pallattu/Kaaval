@@ -27,11 +27,11 @@
   <p>
     Status:
     {% if global_pause_remaining.is_some() %}
-    <span class="badge badge-warn">[||] Paused</span>
+    <span class="badge badge-warn">Paused</span>
     {% else if healthy %}
-    <span class="badge badge-allow">[+] Running</span>
+    <span class="badge badge-allow">Running</span>
     {% else %}
-    <span class="badge badge-warn">[!] Needs attention</span>
+    <span class="badge badge-warn">Needs attention</span>
     {% endif %}
     | DNS address: <strong>{{ dns_listen_label }}</strong>
   </p>
@@ -109,9 +109,9 @@
       <h3 class="device-card-title">{{ p.id }}</h3>
       <div class="device-meta">
         {% if let Some(pause_text) = p.pause_status %}
-        <span class="badge badge-block">[||] Paused ({{ pause_text }})</span>
+        <span class="badge badge-block">Paused ({{ pause_text }})</span>
         {% else %}
-        <span class="badge badge-allow">[+] Active</span>
+        <span class="badge badge-allow">Active</span>
         {% endif %}
       </div>
       <div class="actions-row">

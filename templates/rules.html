@@ -87,7 +87,7 @@
   {% if let Some(result) = preview_result %}
   <div class="notice spacer-top{% if result.is_allow %} notice-ok{% else %} notice-warn{% endif %}" role="status">
     <strong>{{ result.domain }}</strong> ({{ result.profile_label }}):
-    {% if result.is_allow %}[+] Allowed{% else %}[x] Blocked{% endif %}
+    {% if result.is_allow %}Allowed{% else %}Blocked{% endif %}
     - {{ result.reason }}
   </div>
   {% endif %}
@@ -116,9 +116,9 @@
           <th scope="row">{{ rule.pattern }}</th>
           <td data-label="Action">
             {% if rule.is_allow %}
-            <span class="badge badge-allow" aria-label="Allow">[+] Allow</span>
+            <span class="badge badge-allow" aria-label="Allow">Allow</span>
             {% else %}
-            <span class="badge badge-block" aria-label="Block">[x] Block</span>
+            <span class="badge badge-block" aria-label="Block">Block</span>
             {% endif %}
           </td>
           <td data-label="Applies to">{{ rule.scope }}</td>

@@ -57,16 +57,16 @@
   <p>
     Default:
     {% if p.is_allowlist_only %}
-    <span class="badge badge-warn">[!] Allowlist-only</span>
+    <span class="badge badge-warn">Allowlist-only</span>
     {% else %}
-    <span class="badge badge-allow">[+] Allow unmatched</span>
+    <span class="badge badge-allow">Allow unmatched</span>
     {% endif %}
     {% if let Some(pause_text) = p.pause_status %}
-    | <span class="badge badge-block">[||] Paused ({{ pause_text }})</span>
+    | <span class="badge badge-block">Paused ({{ pause_text }})</span>
     {% endif %}
     | Safe Search:
     {% if p.safe_search_enabled %}
-    <span class="badge badge-allow">[+] On</span>
+    <span class="badge badge-allow">On</span>
     {% else %}
     <span class="badge badge-warn">Off</span>
     {% endif %}
@@ -130,9 +130,9 @@
           <th scope="row">{{ g.display_name }}</th>
           <td data-label="Status">
             {% if g.blocked %}
-            <span class="badge badge-block">[x] Blocked</span>
+            <span class="badge badge-block">Blocked</span>
             {% else %}
-            <span class="badge badge-allow">[+] Allowed</span>
+            <span class="badge badge-allow">Allowed</span>
             {% endif %}
           </td>
           <td data-label="Notes">{{ g.note }}</td>

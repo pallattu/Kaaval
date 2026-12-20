@@ -42,9 +42,9 @@
   <p>
     Status:
     {% if enabled %}
-    <span class="badge badge-allow">[+] Recording (in memory, 24h max)</span>
+    <span class="badge badge-allow">Recording (in memory, 24h max)</span>
     {% else %}
-    <span class="badge badge-warn">[!] Paused</span>
+    <span class="badge badge-warn">Paused</span>
     {% endif %}
     | Showing: <strong>{{ entries.len() }}</strong> of {{ total_count }} entries
   </p>
@@ -172,9 +172,9 @@
           <td>{{ row.last_time_label }} <span class="meta-muted">({{ row.last_age_label }})</span></td>
           <td>
             {% if row.is_allow %}
-            <span class="badge badge-allow">[+] {{ row.reason }}</span>
+            <span class="badge badge-allow">{{ row.reason }}</span>
             {% else %}
-            <span class="badge badge-block">[x] {{ row.reason }}</span>
+            <span class="badge badge-block">{{ row.reason }}</span>
             {% endif %}
           </td>
           <td>
@@ -232,9 +232,9 @@
           <td>{{ row.profile_label }}</td>
           <td>
             {% if row.is_allow %}
-            <span class="badge badge-allow">[+] {{ row.reason }}</span>
+            <span class="badge badge-allow">{{ row.reason }}</span>
             {% else %}
-            <span class="badge badge-block">[x] {{ row.reason }}</span>
+            <span class="badge badge-block">{{ row.reason }}</span>
             {% endif %}
           </td>
           <td>

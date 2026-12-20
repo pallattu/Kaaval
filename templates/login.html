@@ -1,12 +1,13 @@
 {% extends "base.html" %}
 {% block content %}
-<h1 id="main-content" tabindex="-1">Sign in</h1>
+<section class="panel auth-panel">
+  <h1 id="main-content" tabindex="-1">Sign in</h1>
+  <p class="lead">Enter your local dashboard password to manage NetKaaval.</p>
 
-{% if let Some(msg) = error %}
-<div class="notice notice-error" role="alert">{{ msg }}</div>
-{% endif %}
+  {% if let Some(msg) = error %}
+  <div class="notice notice-error" role="alert">{{ msg }}</div>
+  {% endif %}
 
-<section class="panel">
   <form method="post" action="/login" aria-labelledby="main-content">
     <div class="field">
       <label for="password">Administrator password</label>

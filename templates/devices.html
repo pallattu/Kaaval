@@ -53,7 +53,7 @@
   <h2>Connected network</h2>
   {% if let Some(subnet) = scan_subnet %}
   <p>
-    <span class="badge badge-allow">[+] Connected</span>
+    <span class="badge badge-allow">Connected</span>
     {% if let Some(iface) = active_interface %}Interface: <strong>{{ iface }}</strong> | {% endif %}
     Subnet: <strong>{{ subnet }}</strong>
     {% if let Some(gw) = gateway_ip %} | Router: <strong>{{ gw }}</strong>{% endif %}
@@ -70,7 +70,7 @@
       <div class="device-card-title">{{ net.ssid }}</div>
       <div class="device-meta">
         {% if net.active %}
-        <span class="badge badge-allow">[+] Connected</span>
+        <span class="badge badge-allow">Connected</span>
         {% else %}
         <span class="badge badge-warn">Not connected</span>
         {% endif %}
@@ -121,14 +121,14 @@
         </div>
         {% if dev.is_private_mac %}
         <div class="spacer-top">
-          <span class="badge badge-warn">[!] Private Wi-Fi address</span>
+          <span class="badge badge-warn">Private Wi-Fi address</span>
           <div class="hint">Tip: Turn off "Private Wi-Fi Address" on this device for your home Wi-Fi so rules stick.</div>
         </div>
         {% endif %}
       </div>
 
       {% if dev.already_added %}
-      <div><span class="badge badge-allow">[+] Already saved</span></div>
+      <div><span class="badge badge-allow">Already saved</span></div>
       {% else %}
       <form class="compact-form" method="post" action="/devices">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -187,7 +187,7 @@
           </td>
           <td data-label="Details">
             {% if d.private_mac_warning %}
-            <span class="badge badge-warn">[!] Private Wi-Fi address</span>
+            <span class="badge badge-warn">Private Wi-Fi address</span>
             {% else if !d.vendor.is_empty() %}
             {{ d.vendor }}
             {% else if !d.mac.is_empty() %}

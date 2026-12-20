@@ -17,7 +17,7 @@
 
 {% if private_mac_warning %}
 <div class="notice notice-warn" role="status">
-  <strong>[!] Private Wi-Fi address detected.</strong> Turn off "Private Wi-Fi Address" on this device for your home Wi-Fi so its IP and profile stay consistent.
+  <strong>Private Wi-Fi address detected.</strong> Turn off "Private Wi-Fi Address" on this device for your home Wi-Fi so its IP and profile stay consistent.
 </div>
 {% endif %}
 
@@ -100,9 +100,9 @@
           <td><code>{{ row.domain }}</code></td>
           <td>
             {% if row.is_allow %}
-            <span class="badge badge-allow">[+] {{ row.reason }}</span>
+            <span class="badge badge-allow">{{ row.reason }}</span>
             {% else %}
-            <span class="badge badge-block">[x] {{ row.reason }}</span>
+            <span class="badge badge-block">{{ row.reason }}</span>
             {% endif %}
           </td>
           <td>
