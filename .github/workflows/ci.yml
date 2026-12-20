@@ -19,3 +19,8 @@ jobs:
       - run: cargo +stable clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo +stable test --workspace --locked
       - run: cargo +stable run --locked -- --version
+      - name: Verify unsafe_code forbid and locked dependency graph
+        shell: bash
+        run: |
+          grep -q 'unsafe_code = "forbid"' Cargo.toml
+          cargo +stable metadata --locked --format-version 1 > /dev/null
