@@ -370,18 +370,9 @@ struct NetKaavalMenuBarApp: App {
             let outer = shieldPath(inset: 0)
             switch state {
             case .running:
-                // Solid green shield with crisp white checkmark.
-                NSColor(srgbRed: 0.09, green: 0.64, blue: 0.29, alpha: 1.0).setFill()
+                // Solid light green shield with no tick mark.
+                NSColor(srgbRed: 0.29, green: 0.87, blue: 0.50, alpha: 1.0).setFill()
                 outer.fill()
-                let check = NSBezierPath()
-                check.move(to: NSPoint(x: 6.4, y: 10.1))
-                check.line(to: NSPoint(x: 9.0, y: 7.4))
-                check.line(to: NSPoint(x: 13.8, y: 12.8))
-                check.lineWidth = 2.2
-                check.lineCapStyle = .round
-                check.lineJoinStyle = .round
-                NSColor.white.setStroke()
-                check.stroke()
             case .paused:
                 // Solid amber shield with crisp white pause bars.
                 NSColor(srgbRed: 0.92, green: 0.58, blue: 0.05, alpha: 1.0).setFill()
