@@ -6,6 +6,17 @@ NetKaaval is an open-source project for households that want to choose which web
 
 **Status: active prototype (loopback and macOS LAN tested).** The CLI provides `init`, `check`, `start`, `status`, `reload`, `pause`, `stop`, `backup`, `restore`, and `reset-password` backed by a UDP/TCP DNS forwarder (with optional DNS-over-TLS upstreams), pure policy engine, SQLite storage, and an authenticated local Axum/Askama dashboard (with optional LAN HTTPS). Core logic modules for devices, schedules, service groups (YouTube, TikTok, Roblox, encrypted DNS & relay bypass), Safe Search, local DNS rewrites, blocklists, cluster replication, and `nftables` ruleset generation are implemented and tested. Running automated tests leaves host network settings unchanged.
 
+## Download prebuilt installers
+
+Pre-release downloads (with SHA-256 checksums) are published on [GitHub Releases](https://github.com/pallattu/netkaaval/releases):
+
+- **macOS (Apple Silicon & Intel):** `NetKaaval-<version>-macos-<arch>.dmg`
+- **Raspberry Pi (64-bit OS):** `netkaaval-rpi-<version>-arm64.tar.gz` (see [Raspberry Pi guide](docs/raspberry-pi.md))
+- **Ubuntu / Debian:** `netkaaval_<version>_<arch>.deb`
+- **Standalone Linux / macOS archives:** `netkaaval-<os>-<arch>.tar.gz`
+
+> macOS builds are currently ad-hoc signed until Developer ID notarization is configured. On first open, allow NetKaaval in System Settings → Privacy & Security (or right-click → Open).
+
 ## Try the workspace
 
 Install stable Rust with Cargo. From the repository root, run these commands as a regular user:

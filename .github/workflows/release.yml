@@ -52,6 +52,18 @@ jobs:
         shell: bash
         run: |
           bash packaging/raspberry-pi/build-pi-bundle.sh --target aarch64-unknown-linux-gnu --binary target/aarch64-unknown-linux-gnu/release/netkaaval
+      - name: Build Ubuntu/Debian .deb package
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          bash packaging/linux/build-deb.sh target/${{ matrix.target }}/release/netkaaval
+      - name: Build macOS .dmg installer
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          mkdir -p target/release
+          cp target/${{ matrix.target }}/release/netkaaval target/release/netkaaval
+          bash packaging/macos/build-dmg.sh
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
@@ -60,3 +72,35 @@ jobs:
             dist/${{ matrix.artifact }}.tar.gz.sha256
             dist/netkaaval-rpi-*.tar.gz
             dist/netkaaval-rpi-*.tar.gz.sha256
+            dist/netkaaval_*.deb
+            dist/netkaaval_*.deb.sha256
+            dist/NetKaaval-*.dmg
+            dist/NetKaaval-*.dmg.sha256
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          ls -lh release-assets/
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber --repo "${{ github.repository }}"
+          else
+            gh release create "$TAG" release-assets/* \
+              --repo "${{ github.repository }}" \
+              --title "NetKaaval $TAG" \
+              --generate-notes \
+              --prerelease
+          fi
