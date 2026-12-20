@@ -343,6 +343,12 @@ pub fn read_local_feed_url(url: &str) -> Result<Vec<u8>, String> {
     if !path.is_absolute() {
         return Err("file:// feed path must be absolute.".to_owned());
     }
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("file:// feed path must not contain '..' segments.".to_owned());
+    }
     let meta = std::fs::metadata(path).map_err(|e| format!("Cannot read feed file: {e}"))?;
     if meta.len() > 8 * 1024 * 1024 {
         return Err("Feed file exceeds 8 MiB safety limit.".to_owned());
@@ -550,5 +556,9 @@ D\tphish.example
         let enc = serialize_feed_sources(&feeds);
         let dec = deserialize_feed_sources(&enc);
         assert_eq!(dec, feeds);
+
+        // Reject path traversal and non-file URLs.
+        assert!(read_local_feed_url("file:///tmp/../etc/passwd").is_err());
+        assert!(read_local_feed_url("https://example.invalid/feed.txt").is_err());
     }
 }

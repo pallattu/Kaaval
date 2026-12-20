@@ -2647,16 +2647,7 @@ pub(crate) async fn add_feed_submit(
     }
 }
 
-pub(crate) async fn refresh_feed_submit(
-    State(state): State<Arc<WebState>>,
-    headers: HeaderMap,
-    Form(form): Form<ListIdForm>,
-) -> Response {
-    let session = match validate_mutation(&state, &headers, &form.csrf_token) {
-        Ok(s) => s,
-        Err(resp) => return resp,
-    };
-    let target_id = form.id.trim().to_owned();
+pub(crate) fn refresh_one_feed_sync(state: &WebState, target_id: &str) -> Result<u64, String> {
     let mut sources = state
         .store
         .lock()
@@ -2669,14 +2660,7 @@ pub(crate) async fn refresh_feed_submit(
         .map(|r| crate::security_store::deserialize_feed_sources(&r))
         .unwrap_or_default();
     let Some(idx) = sources.iter().position(|f| f.id == target_id) else {
-        return render_lists_page(
-            &state,
-            &session,
-            "",
-            None,
-            Some("Feed source not found.".to_owned()),
-            StatusCode::NOT_FOUND,
-        );
+        return Err("Feed source not found.".to_owned());
     };
     let now_unix = state.wall_clock.unix_secs().max(0) as u64;
     let url = sources[idx].url.clone();
@@ -2687,7 +2671,7 @@ pub(crate) async fn refresh_feed_submit(
             .lists
             .lock()
             .map_err(|_| "Lists lock poisoned.".to_owned())?;
-        let entry = map.entry(target_id.clone()).or_default();
+        let entry = map.entry(target_id.to_owned()).or_default();
         netkaaval_policy::lists::validate_and_apply_feed_update(
             entry,
             &sources[idx],
@@ -2698,7 +2682,7 @@ pub(crate) async fn refresh_feed_submit(
         )
         .map_err(|e| e.to_string())
     });
-    let flash_or_err = match outcome {
+    match outcome {
         Ok(ver) => {
             sources[idx].last_success_unix = now_unix;
             sources[idx].last_error = None;
@@ -2708,9 +2692,9 @@ pub(crate) async fn refresh_feed_submit(
                     &crate::security_store::serialize_feed_sources(&sources),
                 );
             }
-            let _ = persist_lists_to_store(&state);
+            let _ = persist_lists_to_store(state);
             state.sync_live_state();
-            Ok(format!("Feed '{target_id}' updated atomically to v{ver}."))
+            Ok(ver)
         }
         Err(err) => {
             sources[idx].last_error = Some(err.clone());
@@ -2722,9 +2706,52 @@ pub(crate) async fn refresh_feed_submit(
             }
             Err(format!("Feed update rejected (last good list kept): {err}"))
         }
+    }
+}
+
+pub(crate) fn refresh_due_feeds_once(state: &WebState) {
+    let now_unix = state.wall_clock.unix_secs().max(0) as u64;
+    let due_ids: Vec<String> = state
+        .store
+        .lock()
+        .ok()
+        .and_then(|s| {
+            s.get_setting(crate::security_store::THREAT_FEEDS_SETTING)
+                .ok()
+                .flatten()
+        })
+        .map(|r| {
+            crate::security_store::deserialize_feed_sources(&r)
+                .into_iter()
+                .filter(|f| f.is_due(now_unix))
+                .map(|f| f.id)
+                .collect()
+        })
+        .unwrap_or_default();
+    for id in due_ids {
+        let _ = refresh_one_feed_sync(state, &id);
+    }
+}
+
+pub(crate) async fn refresh_feed_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<ListIdForm>,
+) -> Response {
+    let session = match validate_mutation(&state, &headers, &form.csrf_token) {
+        Ok(s) => s,
+        Err(resp) => return resp,
     };
-    match flash_or_err {
-        Ok(msg) => render_lists_page(&state, &session, "", Some(msg), None, StatusCode::OK),
+    let target_id = form.id.trim().to_owned();
+    match refresh_one_feed_sync(&state, &target_id) {
+        Ok(ver) => render_lists_page(
+            &state,
+            &session,
+            "",
+            Some(format!("Feed '{target_id}' updated atomically to v{ver}.")),
+            None,
+            StatusCode::OK,
+        ),
         Err(msg) => render_lists_page(
             &state,
             &session,
@@ -3819,5 +3846,62 @@ mod activity_tests {
         assert_eq!(grouped[0].blocked_count, 1);
         assert!(!grouped[0].is_allow);
         assert_eq!(grouped[0].last_age_label, "30s ago");
+    }
+
+    #[test]
+    fn refresh_due_feeds_activates_valid_file_and_keeps_last_good_on_error() {
+        let dir = std::env::temp_dir().join(format!("nk-feed-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let feed_path = dir.join("malware.txt");
+        let good_payload = b"bad1.example\nbad2.example\n";
+        std::fs::write(&feed_path, good_payload).unwrap();
+        let digest = crate::security_store::sha256_hex(good_payload);
+
+        let mut store = netkaaval_storage::Store::open_in_memory().unwrap();
+        let src = netkaaval_policy::lists::ThreatFeedSource {
+            id: "fixture-feed".to_owned(),
+            display_name: "Fixture Feed".to_owned(),
+            category: netkaaval_policy::lists::ListCategory::Malware,
+            license: "CC0-1.0".to_owned(),
+            url: format!("file://{}", feed_path.display()),
+            expected_sha256: Some(digest),
+            refresh_interval_secs: 3_600,
+            max_age_secs: 7_200,
+            min_domains: 2,
+            enabled: true,
+            last_success_unix: 0,
+            last_error: None,
+        };
+        store
+            .set_setting(
+                crate::security_store::THREAT_FEEDS_SETTING,
+                &crate::security_store::serialize_feed_sources(&[src]),
+            )
+            .unwrap();
+        let state = WebState::new(store, std::time::Duration::from_secs(3600), false);
+
+        refresh_due_feeds_once(&state);
+        assert_eq!(
+            state.lists.lock().unwrap()["fixture-feed"]
+                .active()
+                .unwrap()
+                .metadata
+                .version,
+            1
+        );
+
+        // Tamper file so SHA-256 fails; v1 must remain active.
+        std::fs::write(&feed_path, b"evil.example\n").unwrap();
+        let err = refresh_one_feed_sync(&state, "fixture-feed").unwrap_err();
+        assert!(err.contains("SHA-256 mismatch"));
+        assert_eq!(
+            state.lists.lock().unwrap()["fixture-feed"]
+                .active()
+                .unwrap()
+                .metadata
+                .version,
+            1
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

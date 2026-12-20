@@ -214,6 +214,21 @@ impl WebState {
         });
     }
 
+    /// Spawn a background threat-feed refresh loop for due opt-in `file://` feeds (NK-805).
+    pub fn spawn_feed_refresher(self: &Arc<Self>, tick_interval: Duration) {
+        let state = Arc::clone(self);
+        tokio::spawn(async move {
+            loop {
+                let st = Arc::clone(&state);
+                let _ = tokio::task::spawn_blocking(move || {
+                    routes_v2::refresh_due_feeds_once(&st);
+                })
+                .await;
+                tokio::time::sleep(tick_interval).await;
+            }
+        });
+    }
+
     /// Run one network scan if none is already in flight.
     pub async fn run_scan_once(&self) {
         use std::sync::atomic::Ordering;
