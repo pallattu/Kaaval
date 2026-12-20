@@ -75,12 +75,13 @@
           <th scope="col">Domain</th>
           <th scope="col">Profile</th>
           <th scope="col">Decision</th>
+          <th scope="col">Quick action</th>
         </tr>
       </thead>
       <tbody>
         {% if entries.is_empty() %}
         <tr>
-          <td colspan="5">
+          <td colspan="6">
             {% if enabled %}
             No lookups recorded yet. Point a device or router DNS at NetKaaval to see requests here.
             {% else %}
@@ -101,6 +102,20 @@
             {% else %}
             <span class="badge badge-block">[x] {{ row.reason }}</span>
             {% endif %}
+          </td>
+          <td>
+            <form method="post" action="/activity/rule">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="domain" value="{{ row.domain }}">
+              <input type="hidden" name="profile_id" value="{{ row.profile_id }}">
+              {% if row.is_allow %}
+              <input type="hidden" name="action" value="block">
+              <button class="btn btn-danger btn-sm" type="submit">Block</button>
+              {% else %}
+              <input type="hidden" name="action" value="allow">
+              <button class="btn btn-secondary btn-sm" type="submit">Allow</button>
+              {% endif %}
+            </form>
           </td>
         </tr>
         {% endfor %}

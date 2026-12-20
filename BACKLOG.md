@@ -78,3 +78,16 @@ Use the IDs in pull requests. Check an item only after its acceptance test passe
 - [ ] **NK-603** Evaluate a Linux VM on macOS for gateway use, including bridged interfaces, host sleep and recovery. Evaluate Windows support separately.
 - [ ] **NK-604** Assess local traffic classification, intrusion alerts and anomaly detection against privacy, accuracy and resource budgets. Keep packet capture disabled by default.
 - [ ] **NK-605** Explore extensible policy providers and optional managed-device controls where DNS alone cannot express the requested rule. Document consent, permissions and limits.
+
+## World-class controls and daily usability
+
+- [x] **NK-701** One-click Block / Allow actions directly on each row of `/activity` (targeting either Everyone at home or the device's profile) with instant live policy reload and flash confirmation.
+- [ ] **NK-702** Activity search by domain substring, per-device query summary counts, and top blocked/allowed domains on `/activity`, keeping zero required JavaScript.
+- [ ] **NK-703** Temporary global filtering pause (5 min, 15 min, 1 hour, or resume now) with an expiry countdown banner on Home and `/activity`, tested with an explicit clock.
+- [ ] **NK-704** Per-profile bypass protection toggle for well-known encrypted DNS / relay canary domains (`use-application-dns.net`, `mask.icloud.com`, `mask-h2.icloud.com`) with clear side-effect guidance.
+- [ ] **NK-705** Per-profile Safe Search enforcement via DNS rewriting (Google, Bing, YouTube, DuckDuckGo) without TLS interception, with clear unit tests and UI toggles.
+- [ ] **NK-706** Local DNS rewrites (custom household hostnames such as `netkaaval.home` or `nas.home` mapped to IPv4/IPv6 addresses) managed in the dashboard and served before upstream forwarding.
+- [ ] **NK-707** Optional encrypted upstream DNS (DNS-over-TLS using existing `rustls` dependency) with explicit hostname verification, failover, and no silent plaintext downgrade.
+- [ ] **NK-708** Dashboard `/lists` UI wired to `crates/policy/src/lists.rs` for managing adult-content, ad/tracker, malware, and educational domain lists (paste/upload import, exceptions, freshness, and rollback to last known good).
+- [ ] **NK-709** One-click configuration backup download and validated restore inside `/status` so users never need CLI commands to back up or migrate profiles, devices, and rules.
+- [ ] **NK-710** macOS menu-bar polish: show live allowed/blocked counts, quick Pause/Resume toggle, Launch-at-Login option, and optional local Wi-Fi SSID handoff to `/devices`.

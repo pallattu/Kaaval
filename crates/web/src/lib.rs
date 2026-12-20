@@ -286,6 +286,10 @@ pub fn build_router(state: Arc<WebState>) -> Router {
         .route("/activity/toggle", post(routes_v2::activity_toggle_submit))
         .route("/activity/clear", post(routes_v2::activity_clear_submit))
         .route(
+            "/activity/rule",
+            post(routes_v2::activity_quick_rule_submit),
+        )
+        .route(
             "/devices/{id}/delete",
             post(routes_v2::delete_device_submit),
         )
@@ -1670,5 +1674,54 @@ mod tests {
         )
         .await;
         assert!(resumed.starts_with("HTTP/1.1 303"));
+
+        // NK-701: Quick Block -> flip to Allow directly from Activity without duplicate conflicts.
+        let bad_body = "csrf_token=bad&domain=ads.example&action=block";
+        let bad_quick = raw_http(
+            addr,
+            &format!(
+                "POST /activity/rule HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{bad_body}",
+                bad_body.len()
+            ),
+        )
+        .await;
+        assert!(bad_quick.starts_with("HTTP/1.1 403"));
+
+        let qblock = format!("csrf_token={csrf}&domain=ads.example&action=block&profile_id=");
+        let qb_resp = raw_http(
+            addr,
+            &format!(
+                "POST /activity/rule HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{qblock}",
+                qblock.len()
+            ),
+        )
+        .await;
+        assert!(qb_resp.starts_with("HTTP/1.1 303"));
+        assert!(qb_resp
+            .to_ascii_lowercase()
+            .contains("location: /activity?flash=blocked"));
+
+        let qallow = format!("csrf_token={csrf}&domain=ads.example&action=allow&profile_id=");
+        let qa_resp = raw_http(
+            addr,
+            &format!(
+                "POST /activity/rule HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{qallow}",
+                qallow.len()
+            ),
+        )
+        .await;
+        assert!(qa_resp.starts_with("HTTP/1.1 303"));
+        assert!(qa_resp
+            .to_ascii_lowercase()
+            .contains("location: /activity?flash=allowed"));
+
+        let rules_after_quick = raw_http(
+            addr,
+            &format!(
+                "GET /rules HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(rules_after_quick.contains("ads.example"));
     }
 }

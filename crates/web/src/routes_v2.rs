@@ -7,7 +7,7 @@ use askama::Template;
 use axum::extract::{Form, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
-use netkaaval_core::{Action, ProfileId, RuleScope};
+use netkaaval_core::{Action, DomainPattern, ProfileId, Rule, RuleId, RuleScope};
 use netkaaval_devices::{lookup_vendor, DeviceId, MacAddr};
 use netkaaval_policy::groups::BUILTIN_SERVICE_GROUPS;
 use netkaaval_policy::ProfilePolicy;
@@ -1131,6 +1131,7 @@ struct ActivityRow {
     time_label: String,
     device_label: String,
     domain: String,
+    profile_id: String,
     profile_label: String,
     is_allow: bool,
     reason: String,
@@ -1159,12 +1160,23 @@ pub(crate) struct ActivityQuery {
     device: String,
     #[serde(default)]
     decision: String,
+    #[serde(default)]
+    flash: String,
 }
 
 #[derive(serde::Deserialize)]
 pub(crate) struct ActivityToggleForm {
     csrf_token: String,
     enabled: String,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct ActivityQuickRuleForm {
+    csrf_token: String,
+    domain: String,
+    action: String,
+    #[serde(default)]
+    profile_id: String,
 }
 
 fn load_activity_enabled(state: &WebState) -> bool {
@@ -1197,7 +1209,13 @@ pub(crate) async fn activity_page(
     let Some(session) = current_session(&state, &headers) else {
         return Redirect::to("/login").into_response();
     };
-    render_activity_page(&state, &session, &query, None, None, StatusCode::OK)
+    let flash = match query.flash.trim() {
+        "blocked" => Some("Saved block rule and reloaded DNS policy.".to_owned()),
+        "allowed" => Some("Saved allow rule and reloaded DNS policy.".to_owned()),
+        "cleared" => Some("Cleared in-memory activity log.".to_owned()),
+        _ => None,
+    };
+    render_activity_page(&state, &session, &query, flash, None, StatusCode::OK)
 }
 
 fn render_activity_page(
@@ -1282,15 +1300,21 @@ fn render_activity_page(
                 .get(&e.client_ip)
                 .map(|name| format!("{name} ({})", e.client_ip))
                 .unwrap_or_else(|| e.client_ip.to_string());
-            let profile_label = e
+            let profile_id = e
                 .profile_id
                 .as_ref()
                 .map(ToString::to_string)
-                .unwrap_or_else(|| "Everyone".to_owned());
+                .unwrap_or_default();
+            let profile_label = if profile_id.is_empty() {
+                "Everyone".to_owned()
+            } else {
+                profile_id.clone()
+            };
             ActivityRow {
                 time_label: format_unix_hhmmss(e.timestamp_unix, utc_offset_secs),
                 device_label,
                 domain: e.domain,
+                profile_id,
                 profile_label,
                 is_allow: e.action == Action::Allow,
                 reason: e.reason,
@@ -1365,5 +1389,106 @@ pub(crate) async fn activity_clear_submit(
     if let Some(ref handle) = state.dns_handle {
         handle.clear_activity_log();
     }
-    Redirect::to("/activity").into_response()
+    Redirect::to("/activity?flash=cleared").into_response()
+}
+
+pub(crate) async fn activity_quick_rule_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<ActivityQuickRuleForm>,
+) -> Response {
+    let session = match validate_mutation(&state, &headers, &form.csrf_token) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let Some(action) = parse_action(&form.action) else {
+        return render_activity_page(
+            &state,
+            &session,
+            &ActivityQuery::default(),
+            None,
+            Some("Action must be block or allow.".to_owned()),
+            StatusCode::BAD_REQUEST,
+        );
+    };
+    let pattern = match DomainPattern::parse(&form.domain) {
+        Ok(p) => p,
+        Err(err) => {
+            return render_activity_page(
+                &state,
+                &session,
+                &ActivityQuery::default(),
+                None,
+                Some(format!("Invalid domain: {err}")),
+                StatusCode::BAD_REQUEST,
+            );
+        }
+    };
+    let raw_profile = form.profile_id.trim();
+    let (scope, scope_tag) = if raw_profile.is_empty() {
+        (RuleScope::Household, "home".to_owned())
+    } else {
+        match ProfileId::new(raw_profile) {
+            Some(pid) => (RuleScope::Profile(pid), raw_profile.to_owned()),
+            None => {
+                return render_activity_page(
+                    &state,
+                    &session,
+                    &ActivityQuery::default(),
+                    None,
+                    Some("Invalid profile ID.".to_owned()),
+                    StatusCode::BAD_REQUEST,
+                );
+            }
+        }
+    };
+
+    let res = state
+        .store
+        .lock()
+        .map_err(|_| "Store lock poisoned.".to_owned())
+        .and_then(|mut store| {
+            let existing_id = store.load_active_snapshot().ok().and_then(|snap| {
+                snap.rules()
+                    .iter()
+                    .find(|r| r.scope == scope && r.pattern == pattern)
+                    .map(|r| r.id.clone())
+            });
+            let id = match existing_id {
+                Some(id) => id,
+                None => {
+                    let slug = slugify_id(&format!("act-{scope_tag}-{pattern}"), "activity-rule");
+                    RuleId::new(slug).ok_or_else(|| "Could not generate rule ID.".to_owned())?
+                }
+            };
+            store
+                .upsert_rule(Rule {
+                    id,
+                    scope,
+                    pattern,
+                    action,
+                    note: Some("Added from Activity log".to_owned()),
+                })
+                .map_err(|e| e.to_string())
+        });
+
+    match res {
+        Ok(_) => {
+            state.sync_live_state();
+            let flash = if action == Action::Block {
+                "blocked"
+            } else {
+                "allowed"
+            };
+            Redirect::to(&format!("/activity?flash={flash}")).into_response()
+        }
+        Err(err) => render_activity_page(
+            &state,
+            &session,
+            &ActivityQuery::default(),
+            None,
+            Some(err),
+            StatusCode::BAD_REQUEST,
+        ),
+    }
 }
