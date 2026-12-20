@@ -126,8 +126,11 @@ final class DaemonController: ObservableObject {
         if #available(macOS 13.0, *) {
             self.launchAtLogin = SMAppService.mainApp.status == .enabled
         }
-        refreshStatus()
-        startPolling()
+        // Defer first poll until after SwiftUI finishes mounting the AttributeGraph.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            self?.refreshStatus()
+            self?.startPolling()
+        }
     }
 
     private func startPolling() {
@@ -193,28 +196,51 @@ final class DaemonController: ObservableObject {
     }
 
     func refreshStatus() {
-        if let out = runCLI(["status", "--config", configURL.path]),
-           out.contains("status=running") {
-            isRunning = true
-            isExternalDaemon = (process == nil || !(process!.isRunning))
-            for token in out.split(whereSeparator: { $0.isWhitespace }) {
-                let parts = token.split(separator: "=", maxSplits: 1)
-                guard parts.count == 2 else { continue }
-                switch parts[0] {
-                case "allowed": allowedCount = Int(parts[1]) ?? allowedCount
-                case "blocked": blockedCount = Int(parts[1]) ?? blockedCount
-                case "paused": isPaused = parts[1] == "1"
-                default: break
-                }
-            }
-            lastMessage = isPaused
-                ? "Paused (all lookups allowed)"
-                : "Allowed: \(allowedCount) | Blocked: \(blockedCount)"
+        guard let bin = binaryURL() else {
+            probeDashboard()
             return
         }
-        // When netkaaval runs as a root LaunchDaemon or via sudo, its control socket is
-        // root-only; fall back to a loopback dashboard health check so the green icon stays accurate.
-        probeDashboard()
+        let cfgPath = configURL.path
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let proc = Process()
+            proc.executableURL = bin
+            proc.arguments = ["status", "--config", cfgPath]
+            let pipe = Pipe()
+            proc.standardOutput = pipe
+            proc.standardError = Pipe()
+            var output: String?
+            if (try? proc.run()) != nil {
+                proc.waitUntilExit()
+                if proc.terminationStatus == 0 {
+                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                    output = String(data: data, encoding: .utf8)
+                }
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if let out = output, out.contains("status=running") {
+                    self.isRunning = true
+                    self.isExternalDaemon = (self.process == nil || !(self.process!.isRunning))
+                    for token in out.split(whereSeparator: { $0.isWhitespace }) {
+                        let parts = token.split(separator: "=", maxSplits: 1)
+                        guard parts.count == 2 else { continue }
+                        switch parts[0] {
+                        case "allowed": self.allowedCount = Int(parts[1]) ?? self.allowedCount
+                        case "blocked": self.blockedCount = Int(parts[1]) ?? self.blockedCount
+                        case "paused": self.isPaused = parts[1] == "1"
+                        default: break
+                        }
+                    }
+                    self.lastMessage = self.isPaused
+                        ? "Paused (all lookups allowed)"
+                        : "Allowed: \(self.allowedCount) | Blocked: \(self.blockedCount)"
+                    return
+                }
+                // When netkaaval runs as a root LaunchDaemon or via sudo, its control socket is
+                // root-only; fall back to a loopback dashboard health check so the green icon stays accurate.
+                self.probeDashboard()
+            }
+        }
     }
 
     func setPause(minutes: Int) {
