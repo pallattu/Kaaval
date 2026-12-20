@@ -26,6 +26,8 @@ swiftc -O -parse-as-library \
   -framework CoreLocation \
   -framework ServiceManagement \
   -framework WebKit \
+  -framework LocalAuthentication \
+  -framework Security \
   "$SCRIPT_DIR/Sources/NetKaavalMenuBar.swift" \
   -o "$MACOS_DIR/NetKaavalMenuBar"
 

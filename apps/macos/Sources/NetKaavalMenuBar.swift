@@ -1,9 +1,71 @@
 import AppKit
 import CoreLocation
 import CoreWLAN
+import LocalAuthentication
+import Security
 import ServiceManagement
 import SwiftUI
 import WebKit
+
+enum DeviceAuthHelper {
+    private static let service = "dev.pallattu.netkaaval.dashboard"
+    private static let account = "admin"
+
+    static func hasSavedPassword() -> Bool {
+        loadPassword() != nil
+    }
+
+    static func savePassword(_ password: String) -> Bool {
+        guard let data = password.data(using: .utf8) else { return false }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        SecItemDelete(query as CFDictionary)
+        var attrs = query
+        attrs[kSecValueData as String] = data
+        attrs[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        return SecItemAdd(attrs as CFDictionary, nil) == errSecSuccess
+    }
+
+    static func loadPassword() -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var result: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data else {
+            return nil
+        }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func deletePassword() {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        SecItemDelete(query as CFDictionary)
+    }
+
+    static func authenticate(reason: String, completion: @escaping (Bool) -> Void) {
+        let ctx = LAContext()
+        var error: NSError?
+        guard ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
+            DispatchQueue.main.async { completion(false) }
+            return
+        }
+        ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { ok, _ in
+            DispatchQueue.main.async { completion(ok) }
+        }
+    }
+}
 
 struct DiscoveredWifi: Identifiable, Hashable {
     var id: String { ssid }
@@ -601,16 +663,18 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
         let backBtn = NSButton(title: "‹ Back", target: self, action: #selector(goBack))
         let fwdBtn = NSButton(title: "Forward ›", target: self, action: #selector(goForward))
         let reloadBtn = NSButton(title: "Reload", target: self, action: #selector(reloadPage))
+        let touchIdBtn = NSButton(title: "Unlock with Touch ID", target: self, action: #selector(unlockWithTouchID))
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let browserBtn = NSButton(title: "Open in Browser", target: self, action: #selector(openInBrowser))
 
-        for btn in [backBtn, fwdBtn, reloadBtn, browserBtn] {
+        for btn in [backBtn, fwdBtn, reloadBtn, touchIdBtn, browserBtn] {
             btn.bezelStyle = .rounded
         }
         bar.addArrangedSubview(backBtn)
         bar.addArrangedSubview(fwdBtn)
         bar.addArrangedSubview(reloadBtn)
+        bar.addArrangedSubview(touchIdBtn)
         bar.addArrangedSubview(spacer)
         bar.addArrangedSubview(browserBtn)
 
@@ -660,6 +724,57 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
 
     @objc private func openInBrowser() {
         NSWorkspace.shared.open(DaemonController.readDashboardBaseURL())
+    }
+
+    @objc private func unlockWithTouchID() {
+        guard DeviceAuthHelper.hasSavedPassword() else {
+            promptSavePasswordForTouchID { [weak self] saved in
+                if saved {
+                    self?.unlockWithTouchID()
+                }
+            }
+            return
+        }
+        DeviceAuthHelper.authenticate(reason: "Sign in to NetKaaval Dashboard") { [weak self] ok in
+            guard ok, let self, let password = DeviceAuthHelper.loadPassword() else { return }
+            self.fillAndSubmitLogin(password: password)
+        }
+    }
+
+    func promptSavePasswordForTouchID(completion: ((Bool) -> Void)? = nil) {
+        let alert = NSAlert()
+        alert.messageText = "Enable Touch ID sign-in"
+        alert.informativeText = "Enter your NetKaaval dashboard password once. It will be saved securely in your Mac Keychain and used only after Touch ID or your Mac login password succeeds."
+        let input = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        input.placeholderString = "Dashboard admin password"
+        alert.accessoryView = input
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        let ok = alert.runModal() == .alertFirstButtonReturn
+        if ok && !input.stringValue.isEmpty {
+            let saved = DeviceAuthHelper.savePassword(input.stringValue)
+            completion?(saved)
+        } else {
+            completion?(false)
+        }
+    }
+
+    private func fillAndSubmitLogin(password: String) {
+        guard let jsonData = try? JSONSerialization.data(withJSONObject: [password]),
+              let jsonArr = String(data: jsonData, encoding: .utf8) else {
+            return
+        }
+        let js = """
+        (() => {
+          const pw = document.querySelector('input[type="password"]');
+          if (!pw) { return 'no-password-field'; }
+          pw.value = (\(jsonArr))[0];
+          const form = pw.closest('form');
+          if (form) { form.submit(); return 'submitted'; }
+          return 'no-form';
+        })();
+        """
+        webView?.evaluateJavaScript(js, completionHandler: nil)
     }
 
     func show(url: URL) {
@@ -1000,6 +1115,12 @@ struct NetKaavalMenuBarApp: App {
 
             Button(daemon.launchAtLogin ? "✓ Launch at Login" : "Launch at Login") {
                 daemon.toggleLaunchAtLogin()
+            }
+            Button("Save Password for Touch ID…") {
+                DashboardWindowController.shared.promptSavePasswordForTouchID()
+            }
+            Button("Forget Touch ID Password") {
+                DeviceAuthHelper.deletePassword()
             }
             Button("Quit NetKaaval") {
                 if !daemon.isExternalDaemon {
