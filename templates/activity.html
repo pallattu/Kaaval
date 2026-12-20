@@ -153,7 +153,7 @@
         {% for row in entries %}
         <tr>
           <td>{{ row.time_label }}</td>
-          <td>{{ row.device_label }}</td>
+          <td><a href="/activity?device={{ row.client_ip }}">{{ row.device_label }}</a></td>
           <td><code>{{ row.domain }}</code></td>
           <td>{{ row.profile_label }}</td>
           <td>

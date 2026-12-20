@@ -17,8 +17,11 @@
   <div class="device-grid">
     {% for s in seen_dns_devices %}
     <div class="device-card">
-      <div class="device-card-title">{{ s.suggested_name }}</div>
-      <div class="device-meta">IP: {{ s.ip }}</div>
+      <div class="device-card-title"><a href="/activity?device={{ s.ip }}">{{ s.suggested_name }}</a></div>
+      <div class="device-meta">
+        IP: {{ s.ip }} |
+        <a href="/activity?device={{ s.ip }}">Activity: {{ s.allowed_count }} allowed, {{ s.blocked_count }} blocked</a>
+      </div>
       <form class="compact-form" method="post" action="/devices">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <input type="hidden" name="ip" value="{{ s.ip }}">
@@ -100,10 +103,15 @@
     {% for dev in discovered %}
     <div class="device-card">
       <div>
-        <h4 class="device-card-title">{{ dev.suggested_name }}</h4>
+        <h4 class="device-card-title"><a href="/activity?device={{ dev.ip }}">{{ dev.suggested_name }}</a></h4>
         <div class="device-meta">
           IP: {{ dev.ip }}{% if !dev.interface.is_empty() %} ({{ dev.interface }}){% endif %}
           {% if !dev.vendor.is_empty() %} | {{ dev.vendor }}{% endif %}
+          {% if dev.allowed_count + dev.blocked_count > 0 %}
+          | <a href="/activity?device={{ dev.ip }}">{{ dev.allowed_count }} allowed, {{ dev.blocked_count }} blocked</a>
+          {% else %}
+          | <a href="/activity?device={{ dev.ip }}">View activity</a>
+          {% endif %}
         </div>
         {% if dev.is_private_mac %}
         <div class="spacer-top">
@@ -159,18 +167,21 @@
         {% else %}
         {% for d in devices %}
         <tr>
-          <th scope="row">{{ d.display_name }}</th>
+          <th scope="row"><a href="/activity?device={{ d.ip }}">{{ d.display_name }}</a></th>
           <td data-label="IP">{{ d.ip }}</td>
           <td data-label="Profile">{{ d.profile_label }}</td>
           <td data-label="Details">
-            {% if d.private_mac_warning %}
-            <span class="badge badge-warn">[!] Private Wi-Fi address</span>
-            {% else if !d.vendor.is_empty() %}
-            {{ d.vendor }}
-            {% else if !d.mac.is_empty() %}
-            {{ d.mac }}
+            {% if d.allowed_count + d.blocked_count > 0 %}
+            <a href="/activity?device={{ d.ip }}">{{ d.allowed_count }} allowed, {{ d.blocked_count }} blocked</a>
             {% else %}
-            Saved manually
+            <a href="/activity?device={{ d.ip }}">View activity</a>
+            {% endif %}
+            {% if d.private_mac_warning %}
+            <br><span class="badge badge-warn">[!] Private Wi-Fi address</span>
+            {% else if !d.vendor.is_empty() %}
+            <br>{{ d.vendor }}
+            {% else if !d.mac.is_empty() %}
+            <br>{{ d.mac }}
             {% endif %}
           </td>
           <td data-label="Actions">

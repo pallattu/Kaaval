@@ -260,6 +260,8 @@ struct DiscoveredRow {
     is_private_mac: bool,
     interface: String,
     already_added: bool,
+    allowed_count: usize,
+    blocked_count: usize,
 }
 
 struct DeviceRow {
@@ -270,6 +272,8 @@ struct DeviceRow {
     vendor: String,
     profile_label: String,
     private_mac_warning: bool,
+    allowed_count: usize,
+    blocked_count: usize,
 }
 
 struct WifiRow {
@@ -282,6 +286,8 @@ struct WifiRow {
 struct SeenDnsRow {
     ip: String,
     suggested_name: String,
+    allowed_count: usize,
+    blocked_count: usize,
 }
 
 #[derive(Template)]
@@ -845,6 +851,19 @@ fn render_devices_page(
         .unwrap_or_default();
 
     let saved_ips: std::collections::BTreeSet<IpAddr> = devices.iter().map(|d| d.ip).collect();
+    let mut counts_by_ip: std::collections::BTreeMap<IpAddr, (usize, usize)> =
+        std::collections::BTreeMap::new();
+    if let Some(ref handle) = state.dns_handle {
+        for e in handle.activity_log() {
+            let slot = counts_by_ip.entry(e.client_ip).or_insert((0, 0));
+            if e.action == Action::Block {
+                slot.1 += 1;
+            } else {
+                slot.0 += 1;
+            }
+        }
+    }
+
     let seen_dns_devices: Vec<SeenDnsRow> = state
         .dns_handle
         .as_ref()
@@ -857,9 +876,13 @@ fn render_devices_page(
                         IpAddr::V4(v4) => format!(".{}", v4.octets()[3]),
                         IpAddr::V6(v6) => format!("::{:x}", v6.segments()[7]),
                     };
+                    let (allowed_count, blocked_count) =
+                        counts_by_ip.get(&ip).copied().unwrap_or((0, 0));
                     SeenDnsRow {
                         ip: ip.to_string(),
                         suggested_name: format!("New device ({suffix})"),
+                        allowed_count,
+                        blocked_count,
                     }
                 })
                 .collect()
@@ -867,17 +890,22 @@ fn render_devices_page(
         .unwrap_or_default();
     let rows = devices
         .into_iter()
-        .map(|d| DeviceRow {
-            id: d.id.to_string(),
-            display_name: d.display_name,
-            ip: d.ip.to_string(),
-            vendor: d.mac.and_then(lookup_vendor).unwrap_or("").to_owned(),
-            private_mac_warning: d.mac.is_some_and(|m| m.is_locally_administered()),
-            mac: d.mac.map(|m| m.to_string()).unwrap_or_default(),
-            profile_label: d
-                .profile_id
-                .map(|p| p.to_string())
-                .unwrap_or_else(|| "Everyone at home".to_owned()),
+        .map(|d| {
+            let (allowed_count, blocked_count) = counts_by_ip.get(&d.ip).copied().unwrap_or((0, 0));
+            DeviceRow {
+                id: d.id.to_string(),
+                display_name: d.display_name,
+                ip: d.ip.to_string(),
+                vendor: d.mac.and_then(lookup_vendor).unwrap_or("").to_owned(),
+                private_mac_warning: d.mac.is_some_and(|m| m.is_locally_administered()),
+                mac: d.mac.map(|m| m.to_string()).unwrap_or_default(),
+                profile_label: d
+                    .profile_id
+                    .map(|p| p.to_string())
+                    .unwrap_or_else(|| "Everyone at home".to_owned()),
+                allowed_count,
+                blocked_count,
+            }
         })
         .collect();
 
@@ -898,14 +926,20 @@ fn render_devices_page(
             let items = report
                 .devices
                 .into_iter()
-                .map(|d| DiscoveredRow {
-                    already_added: saved_ips.contains(&d.ip),
-                    ip: d.ip.to_string(),
-                    mac: d.mac.map(|m| m.to_string()).unwrap_or_default(),
-                    vendor: d.vendor.unwrap_or("").to_owned(),
-                    suggested_name: d.suggested_name,
-                    is_private_mac: d.is_private_mac,
-                    interface: d.interface.unwrap_or_default(),
+                .map(|d| {
+                    let (allowed_count, blocked_count) =
+                        counts_by_ip.get(&d.ip).copied().unwrap_or((0, 0));
+                    DiscoveredRow {
+                        already_added: saved_ips.contains(&d.ip),
+                        ip: d.ip.to_string(),
+                        mac: d.mac.map(|m| m.to_string()).unwrap_or_default(),
+                        vendor: d.vendor.unwrap_or("").to_owned(),
+                        suggested_name: d.suggested_name,
+                        is_private_mac: d.is_private_mac,
+                        interface: d.interface.unwrap_or_default(),
+                        allowed_count,
+                        blocked_count,
+                    }
                 })
                 .collect();
             let wifis = report
@@ -1331,6 +1365,7 @@ struct ActivityDeviceOption {
 
 struct ActivityRow {
     time_label: String,
+    client_ip: String,
     device_label: String,
     domain: String,
     profile_id: String,
@@ -1545,6 +1580,7 @@ fn render_activity_page(
             };
             ActivityRow {
                 time_label: format_unix_hhmmss(e.timestamp_unix, utc_offset_secs),
+                client_ip: e.client_ip.to_string(),
                 device_label,
                 domain: e.domain,
                 profile_id,

@@ -1626,6 +1626,7 @@ mod tests {
         )
         .await;
         assert!(dev_after.contains("Private Wi-Fi address"));
+        assert!(dev_after.contains("/activity?device=192.0.2.30"));
 
         let tz_body = format!("csrf_token={csrf}&utc_offset_secs=-21600");
         let tz_resp = raw_http(
