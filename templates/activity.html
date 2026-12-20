@@ -170,10 +170,12 @@
               <input type="hidden" name="profile_id" value="{{ row.profile_id }}">
               {% if row.is_allow %}
               <input type="hidden" name="action" value="block">
-              <button class="btn btn-danger btn-sm" type="submit">Block</button>
+              <input type="hidden" name="include_subdomains" value="true">
+              <button class="btn btn-danger btn-sm" type="submit" title="Blocks this domain and all subdomains like www.">Block site</button>
               {% else %}
               <input type="hidden" name="action" value="allow">
-              <button class="btn btn-secondary btn-sm" type="submit">Allow</button>
+              <input type="hidden" name="include_subdomains" value="true">
+              <button class="btn btn-secondary btn-sm" type="submit" title="Allows this domain and all subdomains">Allow site</button>
               {% endif %}
             </form>
           </td>

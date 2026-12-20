@@ -1399,6 +1399,8 @@ pub(crate) struct ActivityQuickRuleForm {
     action: String,
     #[serde(default)]
     profile_id: String,
+    #[serde(default)]
+    include_subdomains: String,
 }
 
 fn load_activity_enabled(state: &WebState) -> bool {
@@ -1992,7 +1994,14 @@ pub(crate) async fn activity_quick_rule_submit(
             StatusCode::BAD_REQUEST,
         );
     };
-    let pattern = match DomainPattern::parse(&form.domain) {
+    let include_subdomains = matches!(form.include_subdomains.trim(), "true" | "1" | "on");
+    let raw_domain = form.domain.trim();
+    let candidate = if include_subdomains && !raw_domain.starts_with("*.") {
+        format!("*.{raw_domain}")
+    } else {
+        raw_domain.to_owned()
+    };
+    let pattern = match DomainPattern::parse(&candidate) {
         Ok(p) => p,
         Err(err) => {
             return render_activity_page(
@@ -2004,6 +2013,15 @@ pub(crate) async fn activity_quick_rule_submit(
                 StatusCode::BAD_REQUEST,
             );
         }
+    };
+    let counterpart = {
+        let bare = raw_domain.strip_prefix("*.").unwrap_or(raw_domain);
+        let alt = if include_subdomains {
+            bare.to_owned()
+        } else {
+            format!("*.{bare}")
+        };
+        DomainPattern::parse(&alt).ok()
     };
     let raw_profile = form.profile_id.trim();
     let (scope, scope_tag) = if raw_profile.is_empty() {
@@ -2032,7 +2050,10 @@ pub(crate) async fn activity_quick_rule_submit(
             let existing_id = store.load_active_snapshot().ok().and_then(|snap| {
                 snap.rules()
                     .iter()
-                    .find(|r| r.scope == scope && r.pattern == pattern)
+                    .find(|r| {
+                        r.scope == scope
+                            && (r.pattern == pattern || counterpart.as_ref() == Some(&r.pattern))
+                    })
                     .map(|r| r.id.clone())
             });
             let id = match existing_id {

@@ -1745,7 +1745,9 @@ mod tests {
         .await;
         assert!(bad_quick.starts_with("HTTP/1.1 403"));
 
-        let qblock = format!("csrf_token={csrf}&domain=ads.example&action=block&profile_id=");
+        let qblock = format!(
+            "csrf_token={csrf}&domain=ads.example&action=block&profile_id=&include_subdomains=true"
+        );
         let qb_resp = raw_http(
             addr,
             &format!(
@@ -1759,7 +1761,9 @@ mod tests {
             .to_ascii_lowercase()
             .contains("location: /activity?flash=blocked"));
 
-        let qallow = format!("csrf_token={csrf}&domain=ads.example&action=allow&profile_id=");
+        let qallow = format!(
+            "csrf_token={csrf}&domain=ads.example&action=allow&profile_id=&include_subdomains=true"
+        );
         let qa_resp = raw_http(
             addr,
             &format!(
@@ -1780,7 +1784,7 @@ mod tests {
             ),
         )
         .await;
-        assert!(rules_after_quick.contains("ads.example"));
+        assert!(rules_after_quick.contains("*.ads.example"));
 
         // NK-703: Global temporary pause (15m) shows banner on Home, resumes immediately on 0.
         let gp_body = format!("csrf_token={csrf}&minutes=15&return_to=/");
