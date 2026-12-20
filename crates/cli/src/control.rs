@@ -67,11 +67,13 @@ fn handle_command(state: &ControlState, command: &str) -> (String, bool) {
         "STATUS" => {
             let m = state.dns_handle.metrics();
             let rev = state.active_revision.load(Ordering::Relaxed);
+            let paused = u8::from(state.dns_handle.filtering_paused_until().is_some());
             (
                 format!(
-                    "OK status=running listen={} revision={} allowed={} blocked={} cache_hits={} upstream_requests={} upstream_failures={} malformed={} tcp_fallbacks={}\n",
+                    "OK status=running listen={} revision={} paused={} allowed={} blocked={} cache_hits={} upstream_requests={} upstream_failures={} malformed={} tcp_fallbacks={}\n",
                     state.dns_handle.local_addr(),
                     rev,
+                    paused,
                     m.allowed_queries,
                     m.blocked_queries,
                     m.cache_hits,
@@ -82,6 +84,34 @@ fn handle_command(state: &ControlState, command: &str) -> (String, bool) {
                 ),
                 false,
             )
+        }
+        cmd if cmd.starts_with("PAUSE ") => {
+            let arg = cmd.trim_start_matches("PAUSE ").trim();
+            let minutes = match arg.parse::<i64>() {
+                Ok(m) if matches!(m, 0 | 5 | 15 | 60) => m,
+                _ => {
+                    return (
+                        "ERR pause minutes must be 0, 5, 15, or 60\n".to_owned(),
+                        false,
+                    )
+                }
+            };
+            let now_unix = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let until = if minutes == 0 {
+                0
+            } else {
+                now_unix.saturating_add(minutes * 60)
+            };
+            if let Ok(cfg) = AppConfig::load(&state.config_path) {
+                if let Ok(mut store) = Store::open(&cfg.db_path) {
+                    let _ = store.set_setting("filtering_paused_until_unix", &until.to_string());
+                }
+            }
+            state.dns_handle.pause_filtering_until(until);
+            (format!("OK paused_until={until}\n"), false)
         }
         "RELOAD" => {
             // Re-read and validate config + SQLite snapshot before swapping.

@@ -17,6 +17,7 @@ swiftc -O -parse-as-library \
   -framework SwiftUI \
   -framework CoreWLAN \
   -framework CoreLocation \
+  -framework ServiceManagement \
   "$SCRIPT_DIR/Sources/NetKaavalMenuBar.swift" \
   -o "$MACOS_DIR/NetKaavalMenuBar"
 

@@ -1,6 +1,7 @@
 import AppKit
 import CoreLocation
 import CoreWLAN
+import ServiceManagement
 import SwiftUI
 
 struct DiscoveredWifi: Identifiable, Hashable {
@@ -76,17 +77,40 @@ final class WifiMonitor: NSObject, ObservableObject, CLLocationManagerDelegate {
             return lhs.ssid < rhs.ssid
         }
 
+        persistLocalWifiSnapshot()
+
         if active == nil && nearbyNetworks.isEmpty {
             statusNote = "Wi-Fi names are hidden until Location permission is granted."
         } else {
             statusNote = "Found \(nearbyNetworks.count) Wi-Fi network(s)."
         }
     }
+
+    private func persistLocalWifiSnapshot() {
+        guard !nearbyNetworks.isEmpty,
+              let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return
+        }
+        let appDir = base.appendingPathComponent("NetKaaval", isDirectory: true)
+        try? FileManager.default.createDirectory(at: appDir, withIntermediateDirectories: true)
+        let outURL = appDir.appendingPathComponent("wifi-networks.txt")
+        let lines = nearbyNetworks.map { net in
+            let safeName = net.ssid.replacingOccurrences(of: "\t", with: " ").replacingOccurrences(of: "\n", with: " ")
+            return "\(net.isCurrent ? 1 : 0)\t\(net.rssi)\t\(safeName)"
+        }
+        let payload = lines.joined(separator: "\n") + "\n"
+        try? payload.write(to: outURL, atomically: true, encoding: .utf8)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: outURL.path)
+    }
 }
 
 @MainActor
 final class DaemonController: ObservableObject {
     @Published var isRunning = false
+    @Published var isPaused = false
+    @Published var allowedCount = 0
+    @Published var blockedCount = 0
+    @Published var launchAtLogin = false
     @Published var lastMessage = "Stopped"
 
     private let appDir: URL
@@ -97,6 +121,9 @@ final class DaemonController: ObservableObject {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         self.appDir = base.appendingPathComponent("NetKaaval", isDirectory: true)
         self.configURL = appDir.appendingPathComponent("netkaaval.conf")
+        if #available(macOS 13.0, *) {
+            self.launchAtLogin = SMAppService.mainApp.status == .enabled
+        }
     }
 
     private func binaryURL() -> URL? {
@@ -109,6 +136,72 @@ final class DaemonController: ObservableObject {
             return installed
         }
         return nil
+    }
+
+    private func runCLI(_ args: [String]) -> String? {
+        guard let bin = binaryURL() else { return nil }
+        let proc = Process()
+        proc.executableURL = bin
+        proc.arguments = args
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = Pipe()
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+            guard proc.terminationStatus == 0 else { return nil }
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            return String(data: data, encoding: .utf8)
+        } catch {
+            return nil
+        }
+    }
+
+    func refreshStatus() {
+        guard let out = runCLI(["status", "--config", configURL.path]),
+              out.contains("status=running") else {
+            if process == nil || !(process!.isRunning) {
+                isRunning = false
+                isPaused = false
+                lastMessage = "Stopped"
+            }
+            return
+        }
+        isRunning = true
+        for token in out.split(whereSeparator: { $0.isWhitespace }) {
+            let parts = token.split(separator: "=", maxSplits: 1)
+            guard parts.count == 2 else { continue }
+            switch parts[0] {
+            case "allowed": allowedCount = Int(parts[1]) ?? allowedCount
+            case "blocked": blockedCount = Int(parts[1]) ?? blockedCount
+            case "paused": isPaused = parts[1] == "1"
+            default: break
+            }
+        }
+        lastMessage = isPaused
+            ? "Paused (all lookups allowed)"
+            : "Allowed: \(allowedCount) | Blocked: \(blockedCount)"
+    }
+
+    func setPause(minutes: Int) {
+        _ = runCLI(["pause", "--config", configURL.path, "--minutes", String(minutes)])
+        refreshStatus()
+    }
+
+    func toggleLaunchAtLogin() {
+        if #available(macOS 13.0, *) {
+            do {
+                if launchAtLogin {
+                    try SMAppService.mainApp.unregister()
+                    launchAtLogin = false
+                } else {
+                    try SMAppService.mainApp.register()
+                    launchAtLogin = true
+                }
+            } catch {
+                lastMessage = "Login item error: \(error.localizedDescription)"
+            }
+        }
     }
 
     func start() {
@@ -125,6 +218,7 @@ final class DaemonController: ObservableObject {
         }
         guard process == nil || !(process!.isRunning) else {
             isRunning = true
+            refreshStatus()
             return
         }
         let proc = Process()
@@ -133,6 +227,7 @@ final class DaemonController: ObservableObject {
         proc.terminationHandler = { [weak self] _ in
             Task { @MainActor in
                 self?.isRunning = false
+                self?.isPaused = false
                 self?.lastMessage = "Stopped"
             }
         }
@@ -152,6 +247,7 @@ final class DaemonController: ObservableObject {
         }
         process = nil
         isRunning = false
+        isPaused = false
         lastMessage = "Stopped"
     }
 
@@ -242,7 +338,7 @@ struct NetKaavalMenuBarApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            Text(daemon.isRunning ? "NetKaaval: Running" : "NetKaaval: Stopped")
+            Text(daemon.isRunning ? (daemon.isPaused ? "NetKaaval: Paused" : "NetKaaval: Running") : "NetKaaval: Stopped")
                 .font(.headline)
             Text(daemon.lastMessage)
                 .font(.caption)
@@ -255,7 +351,19 @@ struct NetKaavalMenuBarApp: App {
                 }
                 daemon.openDashboard()
             }
+            Button("Refresh Status") {
+                daemon.refreshStatus()
+            }
             if daemon.isRunning {
+                if daemon.isPaused {
+                    Button("Resume Filtering") {
+                        daemon.setPause(minutes: 0)
+                    }
+                } else {
+                    Button("Pause Filtering (15 min)") {
+                        daemon.setPause(minutes: 15)
+                    }
+                }
                 Button("Stop Service") {
                     daemon.stop()
                 }
@@ -280,6 +388,9 @@ struct NetKaavalMenuBarApp: App {
 
             Divider()
 
+            Button(daemon.launchAtLogin ? "✓ Launch at Login" : "Launch at Login") {
+                daemon.toggleLaunchAtLogin()
+            }
             Button("Quit NetKaaval") {
                 daemon.stop()
                 NSApplication.shared.terminate(nil)

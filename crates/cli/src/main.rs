@@ -56,6 +56,11 @@ fn main() -> ExitCode {
             }
         }
         [cmd, cfg_flag, cfg_path, extra_flag, extra_val]
+            if cmd == "pause" && cfg_flag == "--config" && extra_flag == "--minutes" =>
+        {
+            run_control_cmd(&PathBuf::from(cfg_path), &format!("PAUSE {extra_val}"))
+        }
+        [cmd, cfg_flag, cfg_path, extra_flag, extra_val]
             if cmd == "backup" && cfg_flag == "--config" && extra_flag == "--out" =>
         {
             run_backup(Path::new(cfg_path), Path::new(extra_val))

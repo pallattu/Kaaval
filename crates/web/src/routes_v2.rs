@@ -886,8 +886,8 @@ fn render_devices_page(
         gateway_ip,
         scan_subnet,
         scan_note,
-        wifi_networks,
-        wifi_note,
+        mut wifi_networks,
+        mut wifi_note,
         discovered,
     ) = state
         .last_scan
@@ -930,6 +930,14 @@ fn render_devices_page(
             )
         })
         .unwrap_or((None, None, None, None, Vec::new(), None, Vec::new()));
+
+    if wifi_networks.is_empty() {
+        let handoff = load_macos_handoff_wifi();
+        if !handoff.is_empty() {
+            wifi_networks = handoff;
+            wifi_note = Some("Live Wi-Fi names provided by the NetKaaval menu-bar app.".to_owned());
+        }
+    }
 
     render_html(
         DevicesTemplate {
@@ -2213,6 +2221,43 @@ fn summarize_activity(
     (top(blocked_counts), top(allowed_counts), device_summaries)
 }
 
+fn parse_wifi_handoff(raw: &str) -> Vec<WifiRow> {
+    raw.lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(3, '\t');
+            let active = parts.next()? == "1";
+            let rssi = parts.next()?.parse::<i32>().ok()?;
+            let ssid = parts.next()?.trim();
+            if ssid.is_empty() {
+                return None;
+            }
+            // Convert typical RSSI (-100..-30 dBm) into an approximate 0..100% bar.
+            let pct = ((rssi + 100) * 100 / 70).clamp(0, 100) as u8;
+            Some(WifiRow {
+                ssid: ssid.to_owned(),
+                active,
+                signal: Some(pct),
+                security: String::new(),
+            })
+        })
+        .collect()
+}
+
+fn load_macos_handoff_wifi() -> Vec<WifiRow> {
+    let Ok(home) = std::env::var("HOME") else {
+        return Vec::new();
+    };
+    let path = std::path::PathBuf::from(home)
+        .join("Library")
+        .join("Application Support")
+        .join("NetKaaval")
+        .join("wifi-networks.txt");
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    parse_wifi_handoff(&raw)
+}
+
 #[cfg(test)]
 mod activity_tests {
     use super::*;
@@ -2249,5 +2294,15 @@ mod activity_tests {
         assert_eq!(devs[0].label, "Kids iPad (192.0.2.10)");
         assert_eq!(devs[0].allowed, 1);
         assert_eq!(devs[0].blocked, 2);
+    }
+
+    #[test]
+    fn parses_macos_wifi_handoff_lines() {
+        let rows = parse_wifi_handoff("1\t-44\tHomeWiFi\n0\t-72\tGuestNet\n");
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].active);
+        assert_eq!(rows[0].ssid, "HomeWiFi");
+        assert!(!rows[1].active);
+        assert_eq!(rows[1].ssid, "GuestNet");
     }
 }
