@@ -368,6 +368,10 @@ struct GuideTemplate {
     active_nav: &'static str,
     csrf_token: String,
     dns_listen_label: String,
+    host_ip_label: String,
+    scan_subnet: Option<String>,
+    gateway_ip: Option<String>,
+    is_loopback_only: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -2110,11 +2114,30 @@ pub(crate) async fn guide_page(State(state): State<Arc<WebState>>, headers: Head
     let Some(session) = current_session(&state, &headers) else {
         return Redirect::to("/login").into_response();
     };
-    let dns_listen_label = state
+    let (dns_listen_label, host_ip_label, is_loopback_only) = state
         .dns_handle
         .as_ref()
-        .map(|h| h.local_addr().to_string())
-        .unwrap_or_else(|| "Not attached".to_owned());
+        .map(|h| {
+            let addr = h.local_addr();
+            (
+                addr.to_string(),
+                addr.ip().to_string(),
+                addr.ip().is_loopback(),
+            )
+        })
+        .unwrap_or_else(|| ("Not attached".to_owned(), "Not attached".to_owned(), true));
+    let (scan_subnet, gateway_ip) = state
+        .last_scan
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .map(|r| {
+            (
+                r.local_subnet.or(r.overview.subnet_cidr),
+                r.overview.gateway_ip.map(|ip| ip.to_string()),
+            )
+        })
+        .unwrap_or((None, None));
     render_html(
         GuideTemplate {
             title: "Guided setup",
@@ -2122,6 +2145,10 @@ pub(crate) async fn guide_page(State(state): State<Arc<WebState>>, headers: Head
             active_nav: "guide",
             csrf_token: session.csrf_token,
             dns_listen_label,
+            host_ip_label,
+            scan_subnet,
+            gateway_ip,
+            is_loopback_only,
         },
         StatusCode::OK,
     )

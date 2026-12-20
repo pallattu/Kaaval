@@ -19,22 +19,34 @@
   <p>Before changing anything, write down your device or router's current IPv4 and IPv6 DNS server settings. You can restore internet access anytime by switching back to Automatic DNS.</p>
 </section>
 
-<section class="panel">
-  <h2>2. Try on one device first</h2>
-  <p>Current DNS listener address: <strong>{{ dns_listen_label }}</strong></p>
+<section class="panel" id="one-device">
+  <h2>2. Connect one device first (no router changes)</h2>
+  <p>Current DNS listener: <code>{{ dns_listen_label }}</code> | Copyable DNS server IP: <code>{{ host_ip_label }}</code></p>
+  {% if is_loopback_only %}
+  <div class="notice notice-warn">
+    <strong>Loopback mode active.</strong> Other phones and TVs cannot reach <code>127.0.0.1</code>. To connect another device on your Wi-Fi, enable <code>allow_lan = true</code>, <code>allow_privileged_port = true</code>, and your subnet in <code>allowed_clients</code> inside <code>netkaaval.conf</code>.
+  </div>
+  {% endif %}
   <ol>
-    <li><strong>macOS:</strong> System Settings -&gt; Network -&gt; Wi-Fi/Ethernet -&gt; Details -&gt; DNS -&gt; add this host's LAN IP.</li>
-    <li><strong>iPhone / iPad:</strong> Settings -&gt; Wi-Fi -&gt; info icon -&gt; Configure DNS -&gt; Manual.</li>
-    <li><strong>Android:</strong> Settings -&gt; Network &amp; internet -&gt; Wi-Fi -&gt; note that Private DNS (DoT) can bypass local DNS filtering.</li>
-    <li>Test blocking a domain under <a href="/rules">Rules</a> and confirm an unrelated site still loads.</li>
+    <li><strong>iPhone / iPad:</strong> Settings -&gt; Wi-Fi -&gt; info icon -&gt; Configure DNS -&gt; Manual -&gt; enter <code>{{ host_ip_label }}</code>, remove other entries, Save, then toggle Wi-Fi off and on.</li>
+    <li><strong>Android:</strong> Settings -&gt; Network &amp; internet -&gt; Wi-Fi -&gt; Edit -&gt; IP settings: Static (keep existing IP/gateway, set DNS 1 to <code>{{ host_ip_label }}</code>). Turn off Private DNS while testing so it does not bypass NetKaaval.</li>
+    <li><strong>macOS:</strong> System Settings -&gt; Network -&gt; Wi-Fi/Ethernet -&gt; Details -&gt; DNS -&gt; set <code>{{ host_ip_label }}</code>.</li>
+    <li><strong>Windows:</strong> Settings -&gt; Network &amp; internet -&gt; Wi-Fi/Ethernet -&gt; DNS server assignment: Edit -&gt; Manual IPv4 -&gt; Preferred DNS <code>{{ host_ip_label }}</code>.</li>
+    <li><strong>Smart TV or console without editable DNS:</strong> Use whole-home router DHCP below so it picks up NetKaaval automatically (no per-device app required).</li>
   </ol>
+  <p><a class="btn btn-primary btn-sm" href="/verify">Verify filtering from that device</a></p>
 </section>
 
-<section class="panel">
-  <h2>3. Optional router DHCP setup</h2>
+<section class="panel" id="whole-home">
+  <h2>3. Optional whole-home router DHCP setup</h2>
+  {% if scan_subnet.is_some() || gateway_ip.is_some() %}
+  <p>Detected network: {% if let Some(s) = scan_subnet %}<code>{{ s }}</code>{% endif %}{% if let Some(gw) = gateway_ip %} | Router gateway: <code>{{ gw }}</code>{% endif %}</p>
+  {% endif %}
   <ul>
-    <li><strong>TP-Link Deco (Router mode):</strong> Deco app -&gt; More -&gt; Advanced -&gt; IPv4 -&gt; set Primary DNS to NetKaaval's fixed IP. Leave Secondary DNS blank so devices do not bypass filtering. Check IPv6 DNS settings as well.</li>
-    <li><strong>TP-Link Deco (Access Point mode):</strong> Deco does not serve DHCP in AP mode. Set DHCP DNS on your upstream ISP router instead.</li>
+    <li><strong>TP-Link Deco (Router mode):</strong> Deco app -&gt; More -&gt; Advanced -&gt; DHCP Server (IPv4) -&gt; set Primary DNS to <code>{{ host_ip_label }}</code>. Leave Secondary DNS blank so devices do not bypass filtering. Check IPv6 DNS settings too.</li>
+    <li><strong>TP-Link Deco (Access Point mode):</strong> Deco does not serve DHCP in AP mode. Set DHCP DNS to <code>{{ host_ip_label }}</code> on your upstream ISP router instead.</li>
+    <li><strong>Router cannot set custom DNS?</strong> Use Step 2 above to connect individual phones, tablets, and computers directly.</li>
+    <li><strong>Static IP tip:</strong> Reserve this host's IP address in your router DHCP settings so the DNS address never changes after a reboot.</li>
   </ul>
 </section>
 
