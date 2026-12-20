@@ -601,7 +601,15 @@ struct NetKaavalMenuBarApp: App {
                     }
                 }
                 Button("Stop Service") {
-                    daemon.stop()
+                    let alert = NSAlert()
+                    alert.messageText = "Stop NetKaaval DNS service?"
+                    alert.informativeText = "If this Mac is the only DNS resolver configured for your home or devices, stopping the service will interrupt browsing and remove filtering. Closing or quitting the app keeps the background service running."
+                    alert.alertStyle = .warning
+                    alert.addButton(withTitle: "Cancel")
+                    alert.addButton(withTitle: "Stop Service")
+                    if alert.runModal() == .alertSecondButtonReturn {
+                        daemon.stop()
+                    }
                 }
             } else if !daemon.isRunning {
                 Button("Start Service") {
