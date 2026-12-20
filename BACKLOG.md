@@ -8,6 +8,7 @@ NetKaaval protects a household through its network. A Mac or Linux computer can 
 | [Parental controls](#parental-controls) | Choose content, schedules and time budgets by family profile. | NK-821 and NK-206 |
 | [Device management](#device-management) | Identify clients, review new arrivals and limit smart-device access. | NK-201, NK-202 and NK-841 |
 | [Threat detection and response](#threat-detection-and-response) | Investigate alerts, contain a device and safely restore access. | NK-861 and NK-862 |
+| [Household setup and recovery](#household-setup-and-recovery) | Install NetKaaval, verify filtering on a device and restore internet access. | NK-901 through NK-915 |
 | [Shared platform](#shared-platform) | Run, synchronize, recover and distribute NetKaaval. | NK-112 and NK-301 |
 
 ## First acceptance test
@@ -30,7 +31,7 @@ Repeat with a family allow rule for `threat.example`. The security decision must
 - **P0** establishes baseline household protection. **P1** adds investigation and enforcement. **P2** covers advanced features that need further validation. These priorities describe order, not promised release dates.
 - **DNS** covers new lookups sent to NetKaaval. **Gateway** requires traffic to pass through a supported Linux gateway. **Router** requires compatible equipment. A connected device may use a different path. DNS alone cannot scan files, stop every active connection or certify a device as malware-free.
 - Use the task ID in pull requests. Check an item only after its acceptance test passes. Use synthetic data, local test resolvers and isolated gateway labs. Never use live malware or change a contributor's network during automated tests.
-- The [roadmap](ROADMAP.md) defines release gates. Existing IDs retain their milestones across sections. NK-1xx covers DNS, NK-2xx family features, NK-3xx redundancy, NK-4xx gateways, NK-5xx release readiness, NK-6xx investigations and NK-7xx dashboard improvements. NK-8xx adds household protection work.
+- The [roadmap](ROADMAP.md) defines release gates. Existing IDs retain their milestones across sections. NK-1xx covers DNS, NK-2xx family features, NK-3xx redundancy, NK-4xx gateways, NK-5xx release readiness, NK-6xx investigations and NK-7xx dashboard improvements. NK-8xx adds household protection work. NK-9xx covers household setup and recovery.
 
 ## Network security
 
@@ -143,6 +144,37 @@ Help an administrator understand what happened and choose a reversible response.
 ## Shared platform
 
 These tasks support all four capabilities. DNS redundancy keeps lookups available. Gateway failover protects a separate traffic path.
+
+### Household setup and recovery
+
+**Release test for NK-505.** Give a parent a fresh installer and a tablet on a supported home network. Without coaching, Terminal, configuration files or knowledge of DHCP, they can set up NetKaaval, assign the tablet to Kids, block YouTube, verify the block on the tablet and open an unrelated site. They can then undo the change and restore normal browsing. Repeat with an unsupported router using the individual device path. Record any step that requires technical help.
+
+#### Install and choose coverage
+
+- [ ] **NK-901** **P0 · One-click installer.** Build on NK-112 and NK-503. Offer a signed, notarized macOS installer and signed packages for supported Linux desktops. Install and start the background service with OS approval, open setup and verify startup after reboot. A clean machine needs no developer tools.
+- [ ] **NK-902** **P0 · First-run wizard.** Guide the user through compatibility checks, local admin setup and a choice of “Protect this computer”, “Try one device” or “Protect my whole home”. Show progress, Back, Continue and Cancel. Resume safely after interruption. Test keyboard, screen reader and phone navigation.
+- [ ] **NK-903** **P0 · Check the home network.** Detect the active network, existing DNS settings, IPv4 and IPv6 connectivity, port conflicts and whether the host address may change. Warn when sleep or leaving home could interrupt browsing. Give a specific fix and a retry button for each failed check.
+- [ ] **NK-904** **P0 · Configure the host automatically.** Preview changes and save previous settings before requesting permission. Use a separate privileged helper to set up local DNS or serve only approved home networks on port 53. Guide address reservation when needed. Verify the host can resolve names and outside clients cannot use the resolver. Keep administration local by default.
+
+#### Connect devices and apply rules
+
+- [ ] **NK-905** **P0 · Guide whole-home setup.** Extend NK-111 to identify the router and which device distributes network settings. Ask for confirmation when uncertain. Show model-specific steps, copyable addresses and a connection check. Test Deco in router mode and in access point mode behind an ISP gateway. Offer NK-906 when the router cannot distribute custom DNS.
+- [ ] **NK-906** **P0 · Connect one device.** Offer steps for phones, tablets and computers without changing the router. Show the correct address for that network, explain how to reconnect and run NK-909 from the selected device. Explain the options for a TV or console with no editable DNS setting.
+- [ ] **NK-907** **P0 · Choose a protection level.** Offer recommended malware and phishing protection and optional family rules. Explain which provider or lists will be used, obtain consent for external services and confirm activation using a safe test. Show incomplete setup when the selected source is unavailable (NK-805 and NK-806).
+- [ ] **NK-908** **P0 · Set up the family.** Bring discovery, device naming and profile assignment into the wizard (NK-201 and NK-202). Let a parent select a tablet, create Kids and preview a YouTube rule. Confirm an adult device keeps its prior rules. Flag uncertain identities before assigning a profile.
+
+#### Verify and restore access
+
+- [ ] **NK-909** **P0 · Verify filtering on the actual device.** Guide the user through a fresh, harmless blocked lookup and an allowed control from the selected client. Confirm both outcomes against the active policy. Test no traffic, cached answers, alternate DNS, VPNs and shared router addresses. Show “Unable to verify” with a next step when attribution or results are unclear.
+- [ ] **NK-910** **P0 · Show household coverage on Home.** Separate service health from verified filtering (NK-842 and NK-909). Show devices found, verified and needing setup, last check, internet health, threat protection, family controls and backup availability. Link each gap to a fix. A scan, a running service or a stale test alone must never produce a protected badge.
+- [ ] **NK-911** **P0 · Restore internet access and uninstall safely.** Roll back NetKaaval-managed changes if connectivity checks fail. Provide one-click undo and offline instructions for manual router or device changes (NK-307). Restore and verify previous DNS settings before removing the service. Test cancellation, unavailable dashboard, failed setup and uninstall.
+
+#### Automate ongoing care
+
+- [ ] **NK-912** **P1 · Automatic router setup.** Use supported vendor APIs with explicit permission and a preview of affected devices (NK-602). Verify applied settings, support reversal and keep credentials out of logs. Fall back to NK-905 on unsupported firmware or denied access without leaving partial changes.
+- [ ] **NK-913** **P1 · Pair a backup computer.** Guide short-code pairing and configuration of both filtering addresses (NK-301 through NK-308). Verify the same rules on a Mac and a Linux peer. Put each host to sleep in turn, confirm blocked and allowed lookups still work, and show recovery after synchronization.
+- [ ] **NK-914** **P1 · Automatic software updates.** Offer scheduled, signed updates with a visible version, last success and retry action. Preserve settings and roll back failed upgrades. Update paired hosts one at a time and verify filtering between upgrades (NK-308 and NK-503).
+- [ ] **NK-915** **P1 · Manage threat updates from setup.** Connect the opt-in feed refresh in NK-805 to the wizard and Home. Show last success, stale protection and a manual retry separately from app updates. Simulate a failed download and verify that the previous valid list remains active.
 
 ### v0.1 — Local DNS filtering
 
