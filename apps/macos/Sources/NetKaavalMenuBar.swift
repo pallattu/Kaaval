@@ -20,6 +20,7 @@ final class WifiMonitor: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     private let locationManager = CLLocationManager()
     private var wifiTimer: Timer?
+    private var isScanning = false
 
     override init() {
         super.init()
@@ -33,7 +34,7 @@ final class WifiMonitor: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     private func startBackgroundRefresh() {
         wifiTimer?.invalidate()
-        wifiTimer = Timer.scheduledTimer(withTimeInterval: 60.0, repeats: true) { [weak self] _ in
+        wifiTimer = Timer.scheduledTimer(withTimeInterval: 120.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.refreshWifi()
             }
@@ -58,59 +59,71 @@ final class WifiMonitor: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
 
     func refreshWifi() {
-        guard let iface = CWWiFiClient.shared().interface() else {
-            currentSSID = nil
-            nearbyNetworks = []
-            statusNote = "No Wi-Fi interface detected."
-            return
-        }
+        guard !isScanning else { return }
+        isScanning = true
+        // Run blocking CoreWLAN RF channel scan off the main thread so scrolling/clicking never stalls.
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let iface = CWWiFiClient.shared().interface() else {
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.isScanning = false
+                    self.currentSSID = nil
+                    self.nearbyNetworks = []
+                    self.statusNote = "No Wi-Fi interface detected."
+                }
+                return
+            }
 
-        let active = iface.ssid()
-        currentSSID = active
-
-        var bestByName: [String: DiscoveredWifi] = [:]
-        if let scanned = try? iface.scanForNetworks(withName: nil) {
-            for net in scanned {
-                guard let name = net.ssid, !name.isEmpty else { continue }
-                let entry = DiscoveredWifi(ssid: name, rssi: net.rssiValue, isCurrent: name == active)
-                if let existing = bestByName[name] {
-                    if entry.isCurrent || (!existing.isCurrent && entry.rssi > existing.rssi) {
+            let active = iface.ssid()
+            var bestByName: [String: DiscoveredWifi] = [:]
+            if let scanned = try? iface.scanForNetworks(withName: nil) {
+                for net in scanned {
+                    guard let name = net.ssid, !name.isEmpty else { continue }
+                    let entry = DiscoveredWifi(ssid: name, rssi: net.rssiValue, isCurrent: name == active)
+                    if let existing = bestByName[name] {
+                        if entry.isCurrent || (!existing.isCurrent && entry.rssi > existing.rssi) {
+                            bestByName[name] = entry
+                        }
+                    } else {
                         bestByName[name] = entry
                     }
-                } else {
-                    bestByName[name] = entry
                 }
             }
-        }
 
-        if let active, bestByName[active] == nil {
-            bestByName[active] = DiscoveredWifi(ssid: active, rssi: iface.rssiValue(), isCurrent: true)
-        }
+            if let active, bestByName[active] == nil {
+                bestByName[active] = DiscoveredWifi(ssid: active, rssi: iface.rssiValue(), isCurrent: true)
+            }
 
-        nearbyNetworks = bestByName.values.sorted { lhs, rhs in
-            if lhs.isCurrent != rhs.isCurrent { return lhs.isCurrent }
-            if lhs.rssi != rhs.rssi { return lhs.rssi > rhs.rssi }
-            return lhs.ssid < rhs.ssid
-        }
+            let sorted = bestByName.values.sorted { lhs, rhs in
+                if lhs.isCurrent != rhs.isCurrent { return lhs.isCurrent }
+                if lhs.rssi != rhs.rssi { return lhs.rssi > rhs.rssi }
+                return lhs.ssid < rhs.ssid
+            }
 
-        persistLocalWifiSnapshot()
+            Self.persistLocalWifiSnapshot(sorted)
 
-        if active == nil && nearbyNetworks.isEmpty {
-            statusNote = "Wi-Fi names are hidden until Location permission is granted."
-        } else {
-            statusNote = "Found \(nearbyNetworks.count) Wi-Fi network(s)."
+            Task { @MainActor in
+                guard let self else { return }
+                self.isScanning = false
+                if self.currentSSID != active { self.currentSSID = active }
+                if self.nearbyNetworks != sorted { self.nearbyNetworks = sorted }
+                let nextNote = (active == nil && sorted.isEmpty)
+                    ? "Wi-Fi names are hidden until Location permission is granted."
+                    : "Found \(sorted.count) Wi-Fi network(s)."
+                if self.statusNote != nextNote { self.statusNote = nextNote }
+            }
         }
     }
 
-    private func persistLocalWifiSnapshot() {
-        guard !nearbyNetworks.isEmpty,
+    private nonisolated static func persistLocalWifiSnapshot(_ networks: [DiscoveredWifi]) {
+        guard !networks.isEmpty,
               let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
             return
         }
         let appDir = base.appendingPathComponent("NetKaaval", isDirectory: true)
         try? FileManager.default.createDirectory(at: appDir, withIntermediateDirectories: true)
         let outURL = appDir.appendingPathComponent("wifi-networks.txt")
-        let lines = nearbyNetworks.map { net in
+        let lines = networks.map { net in
             let safeName = net.ssid.replacingOccurrences(of: "\t", with: " ").replacingOccurrences(of: "\n", with: " ")
             return "\(net.isCurrent ? 1 : 0)\t\(net.rssi)\t\(safeName)"
         }
@@ -135,6 +148,7 @@ final class DaemonController: ObservableObject {
     private let configURL: URL
     private var process: Process?
     private var pollTimer: Timer?
+    private var isCheckingStatus = false
 
     init() {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -259,21 +273,26 @@ final class DaemonController: ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 if reachable {
-                    self.isRunning = true
-                    self.isExternalDaemon = (self.process == nil || !(self.process!.isRunning))
-                    self.lastMessage = "Running on \(base.absoluteString)"
+                    let external = (self.process == nil || !(self.process!.isRunning))
+                    let msg = "Running on \(base.absoluteString)"
+                    if !self.isRunning { self.isRunning = true }
+                    if self.isExternalDaemon != external { self.isExternalDaemon = external }
+                    if self.lastMessage != msg { self.lastMessage = msg }
                 } else if self.process == nil || !(self.process!.isRunning) {
-                    self.isRunning = false
-                    self.isPaused = false
-                    self.isExternalDaemon = false
-                    self.lastMessage = "Stopped"
+                    if self.isRunning { self.isRunning = false }
+                    if self.isPaused { self.isPaused = false }
+                    if self.isExternalDaemon { self.isExternalDaemon = false }
+                    if self.lastMessage != "Stopped" { self.lastMessage = "Stopped" }
                 }
             }
         }.resume()
     }
 
     func refreshStatus() {
+        guard !isCheckingStatus else { return }
+        isCheckingStatus = true
         guard let bin = binaryURL() else {
+            isCheckingStatus = false
             probeDashboard()
             return
         }
@@ -295,22 +314,31 @@ final class DaemonController: ObservableObject {
             }
             DispatchQueue.main.async {
                 guard let self else { return }
+                self.isCheckingStatus = false
                 if let out = output, out.contains("status=running") {
-                    self.isRunning = true
-                    self.isExternalDaemon = (self.process == nil || !(self.process!.isRunning))
+                    let external = (self.process == nil || !(self.process!.isRunning))
+                    if !self.isRunning { self.isRunning = true }
+                    if self.isExternalDaemon != external { self.isExternalDaemon = external }
+                    var newAllowed = self.allowedCount
+                    var newBlocked = self.blockedCount
+                    var newPaused = self.isPaused
                     for token in out.split(whereSeparator: { $0.isWhitespace }) {
                         let parts = token.split(separator: "=", maxSplits: 1)
                         guard parts.count == 2 else { continue }
                         switch parts[0] {
-                        case "allowed": self.allowedCount = Int(parts[1]) ?? self.allowedCount
-                        case "blocked": self.blockedCount = Int(parts[1]) ?? self.blockedCount
-                        case "paused": self.isPaused = parts[1] == "1"
+                        case "allowed": newAllowed = Int(parts[1]) ?? newAllowed
+                        case "blocked": newBlocked = Int(parts[1]) ?? newBlocked
+                        case "paused": newPaused = parts[1] == "1"
                         default: break
                         }
                     }
-                    self.lastMessage = self.isPaused
+                    if self.allowedCount != newAllowed { self.allowedCount = newAllowed }
+                    if self.blockedCount != newBlocked { self.blockedCount = newBlocked }
+                    if self.isPaused != newPaused { self.isPaused = newPaused }
+                    let msg = newPaused
                         ? "Family rules paused (security active)"
-                        : "Allowed: \(self.allowedCount) | Blocked: \(self.blockedCount)"
+                        : "Allowed: \(newAllowed) | Blocked: \(newBlocked)"
+                    if self.lastMessage != msg { self.lastMessage = msg }
                     return
                 }
                 // When netkaaval runs as a root LaunchDaemon or via sudo, its control socket is
@@ -321,8 +349,21 @@ final class DaemonController: ObservableObject {
     }
 
     func setPause(minutes: Int) {
-        _ = runCLI(["pause", "--config", configURL.path, "--minutes", String(minutes)])
-        refreshStatus()
+        let cfgPath = configURL.path
+        let bin = binaryURL()
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let bin else { return }
+            let proc = Process()
+            proc.executableURL = bin
+            proc.arguments = ["pause", "--config", cfgPath, "--minutes", String(minutes)]
+            proc.standardOutput = Pipe()
+            proc.standardError = Pipe()
+            try? proc.run()
+            proc.waitUntilExit()
+            Task { @MainActor in
+                self?.refreshStatus()
+            }
+        }
     }
 
     func toggleLaunchAtLogin() {
