@@ -285,5 +285,29 @@ fn check_enforces_lan_web_tls_opt_in() {
         String::from_utf8_lossy(&ok.stderr)
     );
 
+    // Reject partial DNS-over-TLS settings.
+    std::fs::write(
+        &cfg_path,
+        format!(
+            "listen = 127.0.0.1:{port}\nupstream = 1.1.1.1:853\nupstream_tls_server_name = cloudflare-dns.com\n"
+        ),
+    )
+    .unwrap();
+    assert!(!run(&["check", "--config", cfg_path.to_str().unwrap()])
+        .status
+        .success());
+
+    // Accept complete DNS-over-TLS settings.
+    std::fs::write(
+        &cfg_path,
+        format!(
+            "listen = 127.0.0.1:{port}\nupstream = 1.1.1.1:853\nupstream_tls_server_name = cloudflare-dns.com\nupstream_tls_ca = /etc/ssl/cert.pem\n"
+        ),
+    )
+    .unwrap();
+    assert!(run(&["check", "--config", cfg_path.to_str().unwrap()])
+        .status
+        .success());
+
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use netkaaval_dns::{
-    BlockResponseMode, ClientCidr, DnsConfig, UpstreamConfig, DEFAULT_LOOPBACK_PORT,
+    BlockResponseMode, ClientCidr, DnsConfig, UpstreamConfig, UpstreamTlsConfig,
+    DEFAULT_LOOPBACK_PORT,
 };
 
 /// Validated runtime configuration loaded from a key=value config file.
@@ -22,6 +23,8 @@ pub struct AppConfig {
     pub web_tls_cert: Option<PathBuf>,
     pub web_tls_key: Option<PathBuf>,
     pub upstreams: Vec<SocketAddr>,
+    pub upstream_tls_server_name: Option<String>,
+    pub upstream_tls_ca: Option<PathBuf>,
     pub upstream_timeout_ms: u64,
     pub upstream_retries: u8,
     pub block_mode: BlockResponseMode,
@@ -56,6 +59,8 @@ impl AppConfig {
         let mut web_tls_cert: Option<PathBuf> = None;
         let mut web_tls_key: Option<PathBuf> = None;
         let mut upstreams: Vec<SocketAddr> = Vec::new();
+        let mut upstream_tls_server_name: Option<String> = None;
+        let mut upstream_tls_ca: Option<PathBuf> = None;
         let mut upstream_timeout_ms: u64 = 1500;
         let mut upstream_retries: u8 = 1;
         let mut block_mode = BlockResponseMode::NxDomain;
@@ -163,6 +168,22 @@ impl AppConfig {
                     }
                     upstreams = parsed;
                 }
+                "upstream_tls_server_name" => {
+                    if value.is_empty() {
+                        return Err(ConfigError::new(format!(
+                            "line {line_no}: upstream_tls_server_name must not be empty"
+                        )));
+                    }
+                    upstream_tls_server_name = Some(value.to_owned());
+                }
+                "upstream_tls_ca" => {
+                    if value.is_empty() {
+                        return Err(ConfigError::new(format!(
+                            "line {line_no}: upstream_tls_ca must not be empty"
+                        )));
+                    }
+                    upstream_tls_ca = Some(resolve_path(base_dir, Path::new(value)));
+                }
                 "upstream_timeout_ms" => {
                     upstream_timeout_ms = value.parse::<u64>().map_err(|_| {
                         ConfigError::new(format!("line {line_no}: invalid timeout '{value}'"))
@@ -242,6 +263,11 @@ impl AppConfig {
                 }
             }
         }
+        if upstream_tls_server_name.is_some() != upstream_tls_ca.is_some() {
+            return Err(ConfigError::new(
+                "upstream_tls_server_name and upstream_tls_ca must both be set for DNS-over-TLS",
+            ));
+        }
         let cfg = Self {
             listen,
             allow_lan,
@@ -252,6 +278,8 @@ impl AppConfig {
             web_tls_cert,
             web_tls_key,
             upstreams,
+            upstream_tls_server_name,
+            upstream_tls_ca,
             upstream_timeout_ms,
             upstream_retries,
             block_mode,
@@ -278,6 +306,13 @@ impl AppConfig {
                 timeout: Duration::from_millis(self.upstream_timeout_ms),
                 max_retries: self.upstream_retries,
                 retry_backoff: Duration::from_millis(50),
+                tls: match (&self.upstream_tls_server_name, &self.upstream_tls_ca) {
+                    (Some(name), Some(ca)) => Some(UpstreamTlsConfig {
+                        server_name: name.clone(),
+                        ca_cert_path: ca.clone(),
+                    }),
+                    _ => None,
+                },
             },
             block_mode: self.block_mode,
             cache_max_entries: self.cache_max_entries,

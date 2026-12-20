@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -14,10 +15,14 @@ use hickory_proto::serialize::binary::{BinDecodable, BinEncodable, BinEncoder};
 use netkaaval_core::{Action, DomainName, ProfileId};
 use netkaaval_policy::safesearch::safe_search_cname;
 use netkaaval_policy::PolicySnapshot;
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, ServerName};
+use rustls::{ClientConfig, RootCertStore};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::{watch, Semaphore};
 use tokio::time::timeout;
+use tokio_rustls::TlsConnector;
 
 use crate::cache::{CacheKey, Clock, DnsCache, SystemClock};
 use crate::runtime_policy::{ClientCidr, ScheduleState, SystemWallClock, WallClock};
@@ -105,6 +110,16 @@ impl ProfileResolver for ClientMapProfileResolver {
     }
 }
 
+/// Optional DNS-over-TLS (RFC 7858) upstream settings.
+///
+/// When configured, upstream lookups are strictly sent over TLS with hostname
+/// and CA verification; failures never silently downgrade to plaintext UDP/TCP.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UpstreamTlsConfig {
+    pub server_name: String,
+    pub ca_cert_path: PathBuf,
+}
+
 /// Explicit upstream forwarding configuration (no OS fallback).
 #[derive(Clone, Debug)]
 pub struct UpstreamConfig {
@@ -112,6 +127,7 @@ pub struct UpstreamConfig {
     pub timeout: Duration,
     pub max_retries: u8,
     pub retry_backoff: Duration,
+    pub tls: Option<UpstreamTlsConfig>,
 }
 
 impl UpstreamConfig {
@@ -121,6 +137,7 @@ impl UpstreamConfig {
             timeout: Duration::from_millis(1500),
             max_retries: 1,
             retry_backoff: Duration::from_millis(50),
+            tls: None,
         }
     }
 }
@@ -187,6 +204,15 @@ impl DnsConfig {
         }
         if self.max_in_flight == 0 {
             return Err(DnsError::InvalidConfig("max_in_flight must be >= 1"));
+        }
+        if let Some(ref tls) = self.upstream.tls {
+            ServerName::try_from(tls.server_name.clone())
+                .map_err(|_| DnsError::InvalidConfig("invalid upstream TLS server_name"))?;
+            if tls.ca_cert_path.as_os_str().is_empty() {
+                return Err(DnsError::InvalidConfig(
+                    "upstream TLS ca_cert_path must not be empty",
+                ));
+            }
         }
         if self.bind_addr.port() != 0 {
             for &server in &self.upstream.servers {
@@ -290,6 +316,7 @@ struct SharedState {
     listen_addr: SocketAddr,
     allowed_clients: Vec<ClientCidr>,
     upstream: UpstreamConfig,
+    upstream_tls: Option<(TlsConnector, ServerName<'static>)>,
     block_mode: BlockResponseMode,
     policy: RwLock<Arc<PolicySnapshot>>,
     schedules: RwLock<Arc<ScheduleState>>,
@@ -453,6 +480,15 @@ impl DnsServer {
         clock: Arc<dyn Clock>,
     ) -> Result<Self, DnsError> {
         config.validate()?;
+        let upstream_tls = match config.upstream.tls {
+            Some(ref tls) => {
+                let connector = build_tls_connector(&tls.ca_cert_path)?;
+                let server_name = ServerName::try_from(tls.server_name.clone())
+                    .map_err(|_| DnsError::InvalidConfig("invalid upstream TLS server_name"))?;
+                Some((connector, server_name))
+            }
+            None => None,
+        };
 
         let udp_socket = UdpSocket::bind(config.bind_addr).await?;
         let local_addr = udp_socket.local_addr()?;
@@ -469,6 +505,7 @@ impl DnsServer {
             listen_addr: local_addr,
             allowed_clients: config.allowed_clients,
             upstream: config.upstream,
+            upstream_tls,
             block_mode: config.block_mode,
             policy: RwLock::new(Arc::new(policy)),
             schedules: RwLock::new(Arc::new(ScheduleState::default())),
@@ -893,6 +930,22 @@ async fn forward_to_upstreams(state: &SharedState, request: &Message) -> Option<
                 .metrics
                 .upstream_requests
                 .fetch_add(1, Ordering::Relaxed);
+            if let Some((ref connector, ref server_name)) = state.upstream_tls {
+                // Never silently downgrade encrypted DoT to plaintext UDP/TCP.
+                match exchange_dot(
+                    connector,
+                    server,
+                    server_name.clone(),
+                    tx_id,
+                    &wire,
+                    state.upstream.timeout,
+                )
+                .await
+                {
+                    Ok(resp) => return Some(resp),
+                    Err(_) => continue,
+                }
+            }
             match exchange_udp(server, tx_id, &wire, state.upstream.timeout).await {
                 Ok(resp) if resp.metadata.truncation => {
                     state.metrics.tcp_fallbacks.fetch_add(1, Ordering::Relaxed);
@@ -908,6 +961,71 @@ async fn forward_to_upstreams(state: &SharedState, request: &Message) -> Option<
         }
     }
     None
+}
+
+fn build_tls_connector(ca_cert_path: &Path) -> Result<TlsConnector, DnsError> {
+    let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(ca_cert_path)
+        .map_err(|_| DnsError::InvalidConfig("failed to read upstream TLS CA certificate file"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| DnsError::InvalidConfig("invalid PEM in upstream TLS CA certificate file"))?;
+    if certs.is_empty() {
+        return Err(DnsError::InvalidConfig(
+            "upstream TLS CA certificate file contains no certificates",
+        ));
+    }
+    let mut roots = RootCertStore::empty();
+    let (added, _) = roots.add_parsable_certificates(certs);
+    if added == 0 {
+        return Err(DnsError::InvalidConfig(
+            "upstream TLS CA certificate file contains no valid certificates",
+        ));
+    }
+    // Use ring rather than aws-lc-rs for portable cross-platform builds.
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
+    let client_cfg = ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()
+        .map_err(|_| DnsError::InvalidConfig("failed to configure upstream TLS protocols"))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(TlsConnector::from(Arc::new(client_cfg)))
+}
+
+async fn exchange_dot(
+    connector: &TlsConnector,
+    server: SocketAddr,
+    server_name: ServerName<'static>,
+    expected_id: u16,
+    wire: &[u8],
+    dur: Duration,
+) -> Result<Message, ()> {
+    if wire.len() > MAX_DNS_MESSAGE_LEN {
+        return Err(());
+    }
+    timeout(dur, async {
+        let tcp = TcpStream::connect(server).await.map_err(|_| ())?;
+        let mut tls = connector.connect(server_name, tcp).await.map_err(|_| ())?;
+        let len_prefix = (wire.len() as u16).to_be_bytes();
+        tls.write_all(&len_prefix).await.map_err(|_| ())?;
+        tls.write_all(wire).await.map_err(|_| ())?;
+        tls.flush().await.map_err(|_| ())?;
+
+        let mut resp_len_buf = [0u8; 2];
+        tls.read_exact(&mut resp_len_buf).await.map_err(|_| ())?;
+        let resp_len = u16::from_be_bytes(resp_len_buf) as usize;
+        if resp_len == 0 || resp_len > MAX_DNS_MESSAGE_LEN {
+            return Err(());
+        }
+        let mut resp_buf = vec![0u8; resp_len];
+        tls.read_exact(&mut resp_buf).await.map_err(|_| ())?;
+        let msg = Message::from_bytes(&resp_buf).map_err(|_| ())?;
+        if msg.metadata.id != expected_id || msg.metadata.message_type != MessageType::Response {
+            return Err(());
+        }
+        Ok(msg)
+    })
+    .await
+    .map_err(|_| ())?
 }
 
 async fn exchange_udp(
@@ -1256,5 +1374,18 @@ mod tests {
         );
         assert_eq!(resp_v6.answers.len(), 1);
         assert!(matches!(resp_v6.answers[0].data, RData::AAAA(_)));
+    }
+
+    #[test]
+    fn dot_config_rejects_missing_ca_and_invalid_server_name() {
+        let mut cfg = DnsConfig::loopback(0, vec!["127.0.0.1:853".parse().unwrap()]);
+        cfg.upstream.tls = Some(UpstreamTlsConfig {
+            server_name: "not valid host!".to_owned(),
+            ca_cert_path: PathBuf::from("/nonexistent/ca.pem"),
+        });
+        assert!(cfg.validate().is_err());
+
+        let err = build_tls_connector(Path::new("/nonexistent/ca.pem"));
+        assert!(err.is_err());
     }
 }

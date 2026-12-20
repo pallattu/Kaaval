@@ -406,6 +406,7 @@ async fn handles_timeouts_invalid_packets_and_keeps_filtering_when_upstream_fail
         timeout: Duration::from_millis(80),
         max_retries: 0,
         retry_backoff: Duration::ZERO,
+        tls: None,
     };
 
     let server = DnsServer::bind(cfg, policy).await.unwrap();

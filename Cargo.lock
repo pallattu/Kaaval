@@ -741,7 +741,10 @@ dependencies = [
  "netkaaval-devices",
  "netkaaval-policy",
  "netkaaval-scheduler",
+ "rustls",
+ "rustls-pki-types",
  "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]

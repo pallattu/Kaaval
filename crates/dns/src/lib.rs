@@ -11,5 +11,6 @@ pub use runtime_policy::{
 pub use server::{
     ActivityEntry, BlockResponseMode, ClientMapProfileResolver, DnsConfig, DnsError, DnsHandle,
     DnsMetricsSnapshot, DnsServer, ProfileResolver, StaticProfileResolver, UpstreamConfig,
-    DEFAULT_ACTIVITY_RETENTION_SECS, DEFAULT_LOOPBACK_PORT, MAX_ACTIVITY_LOG_ENTRIES,
+    UpstreamTlsConfig, DEFAULT_ACTIVITY_RETENTION_SECS, DEFAULT_LOOPBACK_PORT,
+    MAX_ACTIVITY_LOG_ENTRIES,
 };
