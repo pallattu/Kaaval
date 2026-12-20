@@ -2,6 +2,7 @@
 
 mod auth;
 mod diagnostics;
+pub mod https_feed;
 mod routes_v2;
 mod security_store;
 mod tls;
