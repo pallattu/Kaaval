@@ -250,7 +250,7 @@ These tasks support all four capabilities. DNS redundancy keeps lookups availabl
 - [ ] **NK-501** Automate dependency audits, license checks, attribution, SBOM generation and reproducible release instructions. Review redistributed lists and external tools separately. *(Attribution in `docs/THIRD_PARTY_NOTICES.md` and reproducible/SBOM instructions in `docs/release-checklist.md` added; automated CI `cargo-audit`/`cargo-deny`/SBOM job pending.)*
 - [x] **NK-502** Perform a security review of DNS parsing, authorization, peer trust, local storage and privileged adapters. Add regression tests and establish a verified private reporting channel.
 - [ ] **NK-503** Publish versioned native artifacts, checksums, signatures and installation guides. Verify upgrades, rollback and uninstall on the supported macOS and Linux matrix.
-- [ ] **NK-504** Validate ARM Linux and Raspberry Pi suitability, mini PC sizing, performance, memory consumption and long-running operation. Publish tested limits.
+- [ ] **NK-504** Validate ARM Linux and Raspberry Pi suitability, mini PC sizing, performance, memory consumption and long-running operation. Publish tested limits. *(Raspberry Pi bundle script, least-privilege `systemd` installer with `CAP_NET_BIND_SERVICE`, uninstaller, `docs/raspberry-pi.md`, and native `ubuntu-24.04-arm` CI release job added; physical Pi soak/sizing benchmark remains pending.)*
 - [ ] **NK-505** Complete a guided onboarding and accessibility review with nontechnical users. Include troubleshooting, a compatibility table and offline recovery instructions.
 - [ ] **NK-506** Publish project documentation and release notes. Review the proposed netkaaval.pallattu.dev site, contribution process and compatibility policy before launch.
 
