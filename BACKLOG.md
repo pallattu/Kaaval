@@ -215,7 +215,7 @@ These tasks support all four capabilities. DNS redundancy keeps lookups availabl
 
 ### v1.0 — Stable open-source release
 
-- [ ] **NK-501** Automate dependency audits, license checks, attribution, SBOM generation and reproducible release instructions. Review redistributed lists and external tools separately.
+- [ ] **NK-501** Automate dependency audits, license checks, attribution, SBOM generation and reproducible release instructions. Review redistributed lists and external tools separately. *(Attribution in `docs/THIRD_PARTY_NOTICES.md` and reproducible/SBOM instructions in `docs/release-checklist.md` added; automated CI `cargo-audit`/`cargo-deny`/SBOM job pending.)*
 - [x] **NK-502** Perform a security review of DNS parsing, authorization, peer trust, local storage and privileged adapters. Add regression tests and establish a verified private reporting channel.
 - [ ] **NK-503** Publish versioned native artifacts, checksums, signatures and installation guides. Verify upgrades, rollback and uninstall on the supported macOS and Linux matrix.
 - [ ] **NK-504** Validate ARM Linux and Raspberry Pi suitability, mini PC sizing, performance, memory consumption and long-running operation. Publish tested limits.

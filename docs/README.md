@@ -10,3 +10,4 @@
 - [Bypass paths and coverage gaps](bypass-paths.md) (NK-407): alternative DNS, encrypted DNS, VPNs, guest Wi-Fi, and cellular limits without TLS interception.
 - [Evaluations and research notes](evaluations.md) (NK-602, NK-603, NK-604, NK-605): router integrations, Linux VM/Windows notes, privacy budgets, and extensible policy providers.
 - [Security review](security-review.md) (NK-502): DNS parsing, auth/CSRF, peer trust, local storage, feed path guards, and privileged adapter review.
+- [Third-party notices](THIRD_PARTY_NOTICES.md) and [release checklist](release-checklist.md) (NK-501): direct dependencies, attribution, SBOM commands, and reproducible `--locked` builds.
