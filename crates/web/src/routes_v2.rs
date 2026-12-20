@@ -1137,6 +1137,18 @@ struct ActivityRow {
     reason: String,
 }
 
+struct DomainCount {
+    domain: String,
+    count: usize,
+}
+
+struct DeviceActivitySummary {
+    ip: String,
+    label: String,
+    allowed: usize,
+    blocked: usize,
+}
+
 #[derive(Template)]
 #[template(path = "activity.html")]
 struct ActivityTemplate {
@@ -1149,6 +1161,11 @@ struct ActivityTemplate {
     device_options: Vec<ActivityDeviceOption>,
     selected_device: String,
     selected_decision: String,
+    search_query: String,
+    has_filters: bool,
+    top_blocked: Vec<DomainCount>,
+    top_allowed: Vec<DomainCount>,
+    device_summaries: Vec<DeviceActivitySummary>,
     entries: Vec<ActivityRow>,
     flash: Option<String>,
     error: Option<String>,
@@ -1160,6 +1177,8 @@ pub(crate) struct ActivityQuery {
     device: String,
     #[serde(default)]
     decision: String,
+    #[serde(default)]
+    q: String,
     #[serde(default)]
     flash: String,
 }
@@ -1276,6 +1295,9 @@ fn render_activity_page(
         })
         .collect();
 
+    let (top_blocked, top_allowed, device_summaries) =
+        summarize_activity(&raw_entries, &device_names);
+
     let selected_device = query.device.trim().to_owned();
     let selected_ip = selected_device.parse::<IpAddr>().ok();
     let selected_decision = match query.decision.trim() {
@@ -1283,6 +1305,9 @@ fn render_activity_page(
         "allowed" => "allowed".to_owned(),
         _ => "all".to_owned(),
     };
+    let search_query = query.q.trim().to_ascii_lowercase();
+    let has_filters =
+        !selected_device.is_empty() || selected_decision != "all" || !search_query.is_empty();
 
     let entries: Vec<ActivityRow> = raw_entries
         .into_iter()
@@ -1294,6 +1319,9 @@ fn render_activity_page(
             "blocked" => e.action == Action::Block,
             "allowed" => e.action == Action::Allow,
             _ => true,
+        })
+        .filter(|e| {
+            search_query.is_empty() || e.domain.to_ascii_lowercase().contains(&search_query)
         })
         .map(|e| {
             let device_label = device_names
@@ -1333,6 +1361,11 @@ fn render_activity_page(
             device_options,
             selected_device,
             selected_decision,
+            search_query,
+            has_filters,
+            top_blocked,
+            top_allowed,
+            device_summaries,
             entries,
             flash,
             error,
@@ -1490,5 +1523,105 @@ pub(crate) async fn activity_quick_rule_submit(
             Some(err),
             StatusCode::BAD_REQUEST,
         ),
+    }
+}
+
+fn summarize_activity(
+    entries: &[netkaaval_dns::ActivityEntry],
+    device_names: &std::collections::BTreeMap<IpAddr, String>,
+) -> (
+    Vec<DomainCount>,
+    Vec<DomainCount>,
+    Vec<DeviceActivitySummary>,
+) {
+    let mut blocked_counts: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
+    let mut allowed_counts: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
+    let mut dev_counts: std::collections::BTreeMap<IpAddr, (usize, usize)> =
+        std::collections::BTreeMap::new();
+
+    for e in entries {
+        let slot = dev_counts.entry(e.client_ip).or_insert((0, 0));
+        if e.action == Action::Block {
+            slot.1 += 1;
+            *blocked_counts.entry(e.domain.clone()).or_insert(0) += 1;
+        } else {
+            slot.0 += 1;
+            *allowed_counts.entry(e.domain.clone()).or_insert(0) += 1;
+        }
+    }
+
+    let top = |map: std::collections::BTreeMap<String, usize>| -> Vec<DomainCount> {
+        let mut list: Vec<DomainCount> = map
+            .into_iter()
+            .map(|(domain, count)| DomainCount { domain, count })
+            .collect();
+        list.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.domain.cmp(&b.domain)));
+        list.truncate(5);
+        list
+    };
+
+    let mut device_summaries: Vec<DeviceActivitySummary> = dev_counts
+        .into_iter()
+        .map(|(ip, (allowed, blocked))| {
+            let label = device_names
+                .get(&ip)
+                .map(|n| format!("{n} ({ip})"))
+                .unwrap_or_else(|| ip.to_string());
+            DeviceActivitySummary {
+                ip: ip.to_string(),
+                label,
+                allowed,
+                blocked,
+            }
+        })
+        .collect();
+    device_summaries.sort_by(|a, b| {
+        (b.allowed + b.blocked)
+            .cmp(&(a.allowed + a.blocked))
+            .then_with(|| a.ip.cmp(&b.ip))
+    });
+    device_summaries.truncate(8);
+
+    (top(blocked_counts), top(allowed_counts), device_summaries)
+}
+
+#[cfg(test)]
+mod activity_tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+
+    #[test]
+    fn summarize_activity_ranks_domains_and_devices() {
+        let ip_a = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10));
+        let ip_b = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 20));
+        let mut names = std::collections::BTreeMap::new();
+        names.insert(ip_a, "Kids iPad".to_owned());
+
+        let mk = |ip, domain: &str, action| netkaaval_dns::ActivityEntry {
+            timestamp_unix: 1_000,
+            client_ip: ip,
+            profile_id: None,
+            domain: domain.to_owned(),
+            action,
+            reason: "test".to_owned(),
+        };
+
+        let entries = vec![
+            mk(ip_a, "ads.example", Action::Block),
+            mk(ip_a, "ads.example", Action::Block),
+            mk(ip_b, "tracker.example", Action::Block),
+            mk(ip_a, "docs.example", Action::Allow),
+        ];
+
+        let (top_b, top_a, devs) = summarize_activity(&entries, &names);
+        assert_eq!(top_b[0].domain, "ads.example");
+        assert_eq!(top_b[0].count, 2);
+        assert_eq!(top_a[0].domain, "docs.example");
+        assert_eq!(top_a[0].count, 1);
+        assert_eq!(devs[0].label, "Kids iPad (192.0.2.10)");
+        assert_eq!(devs[0].allowed, 1);
+        assert_eq!(devs[0].blocked, 2);
     }
 }

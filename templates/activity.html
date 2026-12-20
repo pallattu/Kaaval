@@ -43,6 +43,10 @@
   <search>
     <form class="inline-row" method="get" action="/activity" aria-labelledby="filter-heading">
       <div class="field">
+        <label for="q">Search domain</label>
+        <input id="q" name="q" type="text" value="{{ search_query }}" placeholder="youtube.com" autocorrect="off" autocapitalize="none" spellcheck="false">
+      </div>
+      <div class="field">
         <label for="device">Device</label>
         <select id="device" name="device">
           <option value="">All devices</option>
@@ -60,9 +64,53 @@
         </select>
       </div>
       <button class="btn btn-secondary" type="submit">Apply filter</button>
+      <a class="btn btn-secondary" href="/activity">Refresh</a>
+      {% if has_filters %}
+      <a class="btn btn-secondary" href="/activity">Clear filters</a>
+      {% endif %}
     </form>
   </search>
 </section>
+
+{% if total_count > 0 %}
+<section class="panel">
+  <h2>Last 24h summary</h2>
+  <div class="device-grid">
+    <div class="device-card">
+      <h3 class="device-card-title">Top blocked</h3>
+      {% if top_blocked.is_empty() %}
+      <p class="hint">None blocked yet.</p>
+      {% else %}
+      <ul>
+        {% for d in top_blocked %}
+        <li><code>{{ d.domain }}</code> ({{ d.count }})</li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+    </div>
+    <div class="device-card">
+      <h3 class="device-card-title">Top allowed</h3>
+      {% if top_allowed.is_empty() %}
+      <p class="hint">None allowed yet.</p>
+      {% else %}
+      <ul>
+        {% for d in top_allowed %}
+        <li><code>{{ d.domain }}</code> ({{ d.count }})</li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+    </div>
+    <div class="device-card">
+      <h3 class="device-card-title">By device</h3>
+      <ul>
+        {% for dev in device_summaries %}
+        <li><a href="/activity?device={{ dev.ip }}">{{ dev.label }}</a>: {{ dev.allowed }} allowed, {{ dev.blocked }} blocked</li>
+        {% endfor %}
+      </ul>
+    </div>
+  </div>
+</section>
+{% endif %}
 
 <section class="panel">
   <div tabindex="0" role="region" aria-labelledby="activity-caption" class="table-wrapper">

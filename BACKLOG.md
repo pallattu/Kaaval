@@ -82,7 +82,7 @@ Use the IDs in pull requests. Check an item only after its acceptance test passe
 ## World-class controls and daily usability
 
 - [x] **NK-701** One-click Block / Allow actions directly on each row of `/activity` (targeting either Everyone at home or the device's profile) with instant live policy reload and flash confirmation.
-- [ ] **NK-702** Activity search by domain substring, per-device query summary counts, and top blocked/allowed domains on `/activity`, keeping zero required JavaScript.
+- [x] **NK-702** Activity search by domain substring, per-device query summary counts, and top blocked/allowed domains on `/activity`, keeping zero required JavaScript.
 - [ ] **NK-703** Temporary global filtering pause (5 min, 15 min, 1 hour, or resume now) with an expiry countdown banner on Home and `/activity`, tested with an explicit clock.
 - [ ] **NK-704** Per-profile bypass protection toggle for well-known encrypted DNS / relay canary domains (`use-application-dns.net`, `mask.icloud.com`, `mask-h2.icloud.com`) with clear side-effect guidance.
 - [ ] **NK-705** Per-profile Safe Search enforcement via DNS rewriting (Google, Bing, YouTube, DuckDuckGo) without TLS interception, with clear unit tests and UI toggles.
