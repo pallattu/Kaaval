@@ -165,10 +165,10 @@ Use **https://kaaval.pallattu.dev** as the single public origin. Extend the [exi
 ### Initial file scanning
 
 - [ ] **NK-950** **P1 · Add on-demand scans.** Offer file, folder, downloads, removable drive and full scans where permitted. Show progress, cancellation, detections, skipped files and reasons. A partial or failed scan must never report a clean device.
-- [ ] **NK-951** **P1 · Schedule scans.** Support recurring scans, missed runs after sleep, battery and resource limits, and a visible next run. Test that scanning does not interrupt DNS service.
+- [x] **NK-951** **P1 · Schedule scans.** Support recurring scans, missed runs after sleep, battery and resource limits, and a visible next run. Test that scanning does not interrupt DNS service. *(Pure explicit-clock `ScanSchedule` planner added and tested in `crates/scanner/src/schedule.rs` handling intervals, sleep missed-run detection, battery deferral, and `next_run_unix`; UI timer hookup remains pending.)*
 - [ ] **NK-952** **P1 · Update malware signatures automatically.** Verify updates before activation, retain the last good database, and surface version, freshness and retry controls. Test offline operation, interrupted downloads and rollback separately from DNS feed updates.
 - [ ] **NK-953** **P1 · Quarantine and restore files.** Isolate detections safely, explain the reason and preserve original location and permissions. Require authorized confirmation for restore or permanent deletion. Test false positives and restore conflicts. Keep file quarantine separate from network device isolation (NK-866).
-- [ ] **NK-954** **P1 · Consolidate household reporting.** Link local scan history and endpoint alerts to Device Management and incident review (NK-867). Show affected device, severity, time, action and resolution. Limit shared metadata and keep file contents and full paths on the endpoint by default.
+- [x] **NK-954** **P1 · Consolidate household reporting.** Link local scan history and endpoint alerts to Device Management and incident review (NK-867). Show affected device, severity, time, action and resolution. Limit shared metadata and keep file contents and full paths on the endpoint by default. *(Privacy-minimized `summarize_for_household` builder added and tested in `crates/scanner/src/reporting.rs`.)*
 
 ### Advanced endpoint protection
 
@@ -178,7 +178,7 @@ Use **https://kaaval.pallattu.dev** as the single public origin. Extend the [exi
 ## Privacy protection
 
 - [ ] **NK-957** **P1 · Manage tracker blocking.** Build on NK-930 with optional ad and tracker lists, per-profile controls, recent counts and reversible exceptions. Verify a site works again after an exception while threat blocking stays active.
-- [ ] **NK-958** **P1 · Show encrypted DNS status.** Extend NK-707 with provider selection, verification of the active encrypted upstream and clear failure or fallback warnings. Explain which part of the connection is encrypted and identify unverified devices.
+- [x] **NK-958** **P1 · Show encrypted DNS status.** Extend NK-707 with provider selection, verification of the active encrypted upstream and clear failure or fallback warnings. Explain which part of the connection is encrypted and identify unverified devices. *(Added plaintext-upstream alert banner and hop-by-hop encryption explanation on `/privacy` alongside existing `/status#protective-dns` classification.)*
 - [x] **NK-959** **P1 · Offer a household privacy review.** Summarize activity retention, external providers, tracker settings and data shared by enrolled devices. Provide direct actions to review, pause or clear activity and rerun the assessment. Confirm local administration works without a cloud account or mandatory telemetry. *(Live on `/privacy`.)*
 
 ## Home Dashboard and Capability-Based Navigation

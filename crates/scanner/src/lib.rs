@@ -4,6 +4,9 @@
 //! Never executes scanned files, never follows symlinks into cycles, and marks
 //! coverage incomplete whenever any file is skipped or scanning is cancelled.
 
+pub mod reporting;
+pub mod schedule;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};

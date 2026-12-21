@@ -13,7 +13,12 @@
     <span class="badge badge-warn">{{ upstream_transport_label }}</span>
     {% endif %}
   </p>
-  <p class="hint">DNS-over-TLS encrypts lookups between Kaaval and your upstream DNS provider (<code>{{ upstream_servers_label }}</code>). Devices on your home Wi-Fi talk to Kaaval locally; full end-to-end encryption requires encrypted client DNS or a trusted local path.</p>
+  {% if !upstream_encrypted %}
+  <div class="notice notice-error" role="alert">
+    <strong>Plaintext upstream active:</strong> DNS lookups sent from Kaaval to <code>{{ upstream_servers_label }}</code> are not encrypted. Enable DNS-over-TLS in Settings for encrypted upstream protection.
+  </div>
+  {% endif %}
+  <p class="hint"><strong>What is encrypted:</strong> DNS-over-TLS encrypts lookups between Kaaval and your upstream DNS provider (<code>{{ upstream_servers_label }}</code>). Devices on your home Wi-Fi talk to Kaaval over your local network unless configured for encrypted local DNS.</p>
   <a class="btn btn-secondary btn-sm" href="/status#protective-dns">View upstream details &amp; DoT settings</a>
 </section>
 
