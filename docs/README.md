@@ -12,3 +12,10 @@
 - [Security review](security-review.md) (NK-502): DNS parsing, auth/CSRF, peer trust, local storage, feed path guards, and privileged adapter review.
 - [Third-party notices](THIRD_PARTY_NOTICES.md) and [release checklist](release-checklist.md) (NK-501): direct dependencies, attribution, SBOM commands, and reproducible `--locked` builds.
 - [Raspberry Pi setup guide](raspberry-pi.md) (NK-504, NK-112): ARM64/ARMv7 hardware sizing, least-privilege `systemd` install (`CAP_NET_BIND_SERVICE`), router DHCP DNS, SD-card notes, and clean uninstall.
+- [Gateway failure modes and recovery](gateway-failure-modes.md) (NK-410): single and HA gateway failure matrix, narrow emergency bypass rules, and offline recovery.
+- [All-nodes-down recovery](all-nodes-down-recovery.md) (NK-307): restoring DNS without the dashboard when all resolvers are unavailable.
+- [Platform support matrix](platform-support.md) (NK-943, NK-960): supported OS roles, endpoint scanning readiness, and device coverage boundaries.
+- [Compatibility policy](compatibility-policy.md) (NK-506): versioning, upgrades, and backwards-compatible configuration guarantees.
+- [Public API v1 contract](api-v1.md) (NK-996): read-only advisory catalog endpoints, schema versioning, and parity rules.
+- [Threat Radar architecture](radar-architecture.md) and [ingestion spec](radar-ingestion-spec.md) (NK-983, NK-984): static origin layout, source attribution, deduplication, and staleness rules.
+- [Research and coordinated disclosure](research-disclosure.md) (NK-998): `KSA-YYYY-NNNN` advisories, private reporting, and correction history.

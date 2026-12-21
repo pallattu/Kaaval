@@ -27,6 +27,7 @@ pub const LOCAL_REWRITES_SETTING: &str = "local_dns_rewrites";
 pub const UNKNOWN_DEVICE_POLICY_SETTING: &str = "unknown_device_policy";
 pub const KAAVAL_ROLE_SETTING: &str = "kaaval_role_v1";
 pub const ENDPOINT_SCHEDULE_SETTING: &str = "endpoint_scan_schedule_v1";
+pub const ENDPOINT_DEFS_LAST_UPDATE_SETTING: &str = "endpoint_defs_last_update_unix";
 
 pub(crate) fn role_display_label(role: &str) -> &'static str {
     match role {
@@ -52,7 +53,7 @@ struct EndpointQuarantineRow {
 }
 
 struct EndpointQuickFolder {
-    label: &'static str,
+    label: String,
     path: String,
 }
 
@@ -306,27 +307,65 @@ pub(crate) async fn endpoint_page(
 }
 
 fn discover_quick_scan_folders() -> Vec<EndpointQuickFolder> {
-    let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else {
-        return Vec::new();
-    };
-    [
-        ("Downloads", "Downloads"),
-        ("Documents", "Documents"),
-        ("Desktop", "Desktop"),
-    ]
-    .into_iter()
-    .filter_map(|(label, sub)| {
-        let p = home.join(sub);
-        if p.is_dir() {
-            Some(EndpointQuickFolder {
-                label,
-                path: p.display().to_string(),
-            })
-        } else {
-            None
+    let mut out = Vec::new();
+    if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
+        for (label, sub) in [
+            ("Downloads", "Downloads"),
+            ("Documents", "Documents"),
+            ("Desktop", "Desktop"),
+        ] {
+            let p = home.join(sub);
+            if p.is_dir() {
+                out.push(EndpointQuickFolder {
+                    label: label.to_owned(),
+                    path: p.display().to_string(),
+                });
+            }
         }
-    })
-    .collect()
+    }
+    let roots: &[&std::path::Path] = if cfg!(target_os = "macos") {
+        &[std::path::Path::new("/Volumes")]
+    } else {
+        &[
+            std::path::Path::new("/media"),
+            std::path::Path::new("/run/media"),
+        ]
+    };
+    out.extend(discover_removable_volumes(roots));
+    out
+}
+
+/// Discover mounted removable volume directories while skipping symlinks (e.g., macOS boot link).
+fn discover_removable_volumes(mount_roots: &[&std::path::Path]) -> Vec<EndpointQuickFolder> {
+    let mut found = Vec::new();
+    for root in mount_roots {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if name.starts_with('.') {
+                continue;
+            }
+            found.push(EndpointQuickFolder {
+                label: format!("Drive: {name}"),
+                path: path.display().to_string(),
+            });
+            if found.len() >= 8 {
+                return found;
+            }
+        }
+    }
+    found
 }
 
 fn load_endpoint_schedule(state: &WebState) -> kaaval_scanner::schedule::ScanSchedule {
@@ -665,6 +704,10 @@ pub(crate) async fn endpoint_defs_update_submit(
     let updater = kaaval_updater::DefinitionUpdater::new(&active_path);
     match updater.apply_update(&payload, &manifest) {
         Ok(outcome) => {
+            let now = state.wall_clock.unix_secs().to_string();
+            if let Ok(mut store) = state.store.lock() {
+                let _ = store.set_setting(ENDPOINT_DEFS_LAST_UPDATE_SETTING, &now);
+            }
             let msg = format!(
                 "Definitions updated to revision {} ({} rules).",
                 outcome.active_revision, outcome.rule_count
@@ -677,6 +720,35 @@ pub(crate) async fn endpoint_defs_update_submit(
         ))
         .into_response(),
     }
+}
+
+/// Download and atomically activate malware definitions over CA-pinned HTTPS (`NK-952`),
+/// keeping the previous database active on any download, TLS, checksum, or format failure.
+#[cfg(test)]
+async fn update_definitions_from_https(
+    state: &WebState,
+    url: &str,
+    ca_cert_path: &std::path::Path,
+    expected_revision: u64,
+    expected_sha256_hex: &str,
+) -> Result<kaaval_updater::UpdateOutcome, String> {
+    let active_path = endpoint_defs_path(state)
+        .ok_or_else(|| "Local definition storage is not configured.".to_owned())?;
+    let payload = crate::https_feed::fetch_https_feed_with_ca(url, ca_cert_path, None).await?;
+    let manifest = kaaval_updater::UpdateManifest {
+        revision: expected_revision,
+        sha256_hex: expected_sha256_hex.trim().to_owned(),
+        format: kaaval_signatures::FORMAT_MAGIC.to_owned(),
+    };
+    let updater = kaaval_updater::DefinitionUpdater::new(&active_path);
+    let outcome = updater
+        .apply_update(&payload, &manifest)
+        .map_err(|e| format!("Update rejected; previous definitions kept: {e}"))?;
+    let now = state.wall_clock.unix_secs().to_string();
+    if let Ok(mut store) = state.store.lock() {
+        let _ = store.set_setting(ENDPOINT_DEFS_LAST_UPDATE_SETTING, &now);
+    }
+    Ok(outcome)
 }
 
 pub(crate) async fn endpoint_defs_rollback_submit(
@@ -6091,6 +6163,61 @@ mod activity_tests {
                 .metadata
                 .version,
             1
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn discover_removable_volumes_skips_symlinks_and_dotfiles() {
+        let dir = std::env::temp_dir().join(format!(
+            "kaaval-vols-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(dir.join("USB-Backup")).unwrap();
+        std::fs::create_dir_all(dir.join(".hidden")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(dir.join("USB-Backup"), dir.join("Macintosh HD")).unwrap();
+
+        let vols = discover_removable_volumes(&[dir.as_path()]);
+        assert_eq!(vols.len(), 1);
+        assert_eq!(vols[0].label, "Drive: USB-Backup");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn https_defs_update_refuses_plaintext_http_and_keeps_existing_db() {
+        let dir = std::env::temp_dir().join(format!(
+            "kaaval-https-defs-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let active = dir.join("kaaval.kvsig");
+        let hex1: String = b"KEEP-ME".iter().map(|b| format!("{b:02x}")).collect();
+        let v1 = format!("KVSIG1\nrevision=1\nrule\tKV-KEEP\thigh\tKeep\t{hex1}\n");
+        std::fs::write(&active, &v1).unwrap();
+
+        let store = kaaval_storage::Store::open_in_memory().unwrap();
+        let state = WebState::new(store, std::time::Duration::from_secs(3600), false)
+            .with_endpoint_dir(dir.clone());
+        let err = update_definitions_from_https(
+            &state,
+            "http://insecure.example/kaaval.kvsig",
+            &dir.join("ca.pem"),
+            2,
+            "deadbeef",
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("https://"));
+        assert_eq!(
+            kaaval_updater::DefinitionUpdater::new(&active).current_revision(),
+            Some(1)
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
