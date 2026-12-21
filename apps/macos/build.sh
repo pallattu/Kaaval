@@ -47,6 +47,27 @@ for helper in \
   fi
 done
 
-codesign --force --deep --sign - "$APP_DIR" >/dev/null 2>&1 || true
+# Prefer explicit APPLE_SIGN_IDENTITY, then Developer ID Application, then Apple Development, then ad-hoc.
+SIGN_ID="${APPLE_SIGN_IDENTITY:-}"
+if [[ -z "$SIGN_ID" ]]; then
+  SIGN_ID="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -n1 || true)"
+fi
+if [[ -z "$SIGN_ID" ]]; then
+  SIGN_ID="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Apple Development:[^"]*\)".*/\1/p' | head -n1 || true)"
+fi
+if [[ -z "$SIGN_ID" ]]; then
+  SIGN_ID="-"
+fi
+
+SIGN_FLAGS=(--force --sign "$SIGN_ID")
+if [[ "$SIGN_ID" != "-" ]]; then
+  SIGN_FLAGS+=(--options runtime --timestamp)
+fi
+
+if [[ -x "$RESOURCES_DIR/netkaaval" ]]; then
+  codesign "${SIGN_FLAGS[@]}" "$RESOURCES_DIR/netkaaval"
+fi
+codesign "${SIGN_FLAGS[@]}" --deep "$APP_DIR"
+echo "Signed $APP_DIR with identity: $SIGN_ID"
 
 echo "Built $APP_DIR"
