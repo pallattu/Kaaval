@@ -204,6 +204,31 @@
   {% endif %}
 </section>
 
+<section class="panel" id="recovery-code">
+  <h2>One-time recovery code</h2>
+  <p>
+    Recovery code status:
+    {% if has_recovery_code %}
+    <span class="badge badge-allow">Active</span>
+    {% else %}
+    <span class="badge badge-warn">Not generated</span>
+    {% endif %}
+  </p>
+  <p class="hint">Store this code offline in a safe place. It is shown only once, hashed in SQLite, excluded from backups and peer sync, and consumed automatically after one password reset.</p>
+  <div class="btn-row spacer-top">
+    <form class="inline-form" method="post" action="/status/recovery-code">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button class="btn btn-secondary btn-sm" type="submit">{% if has_recovery_code %}Replace recovery code{% else %}Generate recovery code{% endif %}</button>
+    </form>
+    {% if has_recovery_code %}
+    <form class="inline-form" method="post" action="/status/recovery-code/revoke">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button class="btn btn-danger btn-sm" type="submit">Revoke recovery code</button>
+    </form>
+    {% endif %}
+  </div>
+</section>
+
 <section class="panel" id="recovery-uninstall">
   <h2>Restore internet access and uninstall safely</h2>
   <p>Always restore your router or device DNS settings back to Automatic (or your previous DNS servers) <strong>before</strong> stopping or removing Kaaval so browsing continues uninterrupted.</p>

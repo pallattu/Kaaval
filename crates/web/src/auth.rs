@@ -19,6 +19,32 @@ pub const ADMIN_HASH_SETTING: &str = "admin_password_hash";
 /// SQLite settings key storing SHA-256-hashed active session records across restarts.
 pub const SESSIONS_SETTING: &str = "dashboard_sessions_v1";
 pub const SESSION_EPOCH_SETTING: &str = "dashboard_session_epoch_v1";
+pub const RECOVERY_CODE_HASH_SETTING: &str = "dashboard_recovery_code_hash_v1";
+pub const RECOVERY_MAX_FAILURES: u32 = 5;
+pub const RECOVERY_LOCKOUT_SECS: i64 = 15 * 60;
+
+/// Generate a human-readable 128-bit one-time recovery code (unambiguous uppercase alphabet).
+pub fn generate_recovery_code() -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let mut bytes = [0u8; 32];
+    OsRng.fill_bytes(&mut bytes);
+    let mut out = String::with_capacity(39);
+    for (i, b) in bytes.iter().enumerate() {
+        if i > 0 && i % 4 == 0 {
+            out.push('-');
+        }
+        out.push(ALPHABET[usize::from(*b) % ALPHABET.len()] as char);
+    }
+    out
+}
+
+/// Normalize a user-entered recovery code by uppercasing and removing spaces and dashes.
+pub fn normalize_recovery_code(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
+}
 
 /// One persisted session entry (stores only the SHA-256 hash of the session cookie token).
 #[derive(Clone, Debug, Eq, PartialEq)]

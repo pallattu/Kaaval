@@ -157,6 +157,7 @@ pub struct WebState {
     pub node_id: String,
     pub sessions: Mutex<SessionStore>,
     session_epoch: std::sync::atomic::AtomicU64,
+    recovery_failures: Mutex<(u32, i64)>,
     pub diagnostics: Mutex<DiagnosticsStore>,
     pub lists: Mutex<std::collections::BTreeMap<String, kaaval_policy::lists::ManagedList>>,
     pub clock: Arc<dyn Clock>,
@@ -341,6 +342,7 @@ impl WebState {
                     node_id: generated,
                     sessions: Mutex::new(SessionStore::new(session_ttl)),
                     session_epoch: std::sync::atomic::AtomicU64::new(initial_epoch),
+                    recovery_failures: Mutex::new((0, 0)),
                     diagnostics: Mutex::new(DiagnosticsStore::default()),
                     lists: Mutex::new(initial_lists),
                     clock,
@@ -366,6 +368,7 @@ impl WebState {
             node_id,
             sessions: Mutex::new(SessionStore::new(session_ttl)),
             session_epoch: std::sync::atomic::AtomicU64::new(initial_epoch),
+            recovery_failures: Mutex::new((0, 0)),
             diagnostics: Mutex::new(DiagnosticsStore::default()),
             lists: Mutex::new(initial_lists),
             clock,
@@ -730,6 +733,7 @@ pub fn build_router(state: Arc<WebState>) -> Router {
         .route("/assets/dashboard.css", get(serve_css))
         .route("/setup", get(setup_page).post(setup_submit))
         .route("/login", get(login_page).post(login_submit))
+        .route("/login/recover", post(recovery_code_reset_submit))
         .route("/logout", post(logout_submit))
         .route("/rules", get(rules_page).post(create_rule_submit))
         .route("/rewrites", post(routes_v2::add_rewrite_submit))
@@ -870,6 +874,11 @@ pub fn build_router(state: Arc<WebState>) -> Router {
         .route("/verify", get(routes_v2::verify_page))
         .route("/status", get(status_page))
         .route("/status/upstream", post(routes_v2::upstream_preset_submit))
+        .route("/status/recovery-code", post(recovery_code_generate_submit))
+        .route(
+            "/status/recovery-code/revoke",
+            post(recovery_code_revoke_submit),
+        )
         .route("/diagnostics", post(diagnostics_update_submit))
         .route("/diagnostics/delete", post(diagnostics_delete_submit))
         .route("/passkeys/revoke", post(passkey_revoke_submit))
@@ -1125,6 +1134,7 @@ struct StatusTemplate {
     passkey_host_eligible: bool,
     passkeys: Vec<PasskeyRow>,
     enrolled_devices: Vec<EnrolledDeviceRow>,
+    has_recovery_code: bool,
     in_desktop_app: bool,
     flash: Option<String>,
     error: Option<String>,
@@ -1495,6 +1505,164 @@ async fn logout_submit(
     state.remove_persisted_session(&session.id);
     let clear = clear_session_cookie_header(state.secure_cookies);
     ([(header::SET_COOKIE, clear)], Redirect::to("/login")).into_response()
+}
+
+#[derive(serde::Deserialize)]
+struct RecoveryResetForm {
+    recovery_code: String,
+    new_password: String,
+}
+
+async fn recovery_code_generate_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<CsrfForm>,
+) -> Response {
+    if let Err(resp) = validate_mutation(&state, &headers, &form.csrf_token) {
+        return resp;
+    }
+    let code = auth::generate_recovery_code();
+    let normalized = auth::normalize_recovery_code(&code);
+    let hash = match hash_password(&normalized) {
+        Ok(h) => h,
+        Err(err) => {
+            return Redirect::to(&format!(
+                "/status?error={}#recovery-code",
+                routes_v2::pct_encode(&format!("Could not generate recovery code: {err}"))
+            ))
+            .into_response();
+        }
+    };
+    if let Ok(mut store) = state.store.lock() {
+        if let Err(err) = store.set_setting(auth::RECOVERY_CODE_HASH_SETTING, &hash) {
+            return Redirect::to(&format!(
+                "/status?error={}#recovery-code",
+                routes_v2::pct_encode(&format!("Could not save recovery code: {err}"))
+            ))
+            .into_response();
+        }
+    }
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("localhost");
+    let Some(session) = current_session(&state, &headers) else {
+        return Redirect::to("/login").into_response();
+    };
+    render_status_page(
+        &state,
+        &session,
+        host,
+        is_desktop_app_request(&headers),
+        Some(format!(
+            "Save this one-time recovery code offline now (it will not be shown again): {code}"
+        )),
+        None,
+    )
+}
+
+async fn recovery_code_revoke_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<CsrfForm>,
+) -> Response {
+    if let Err(resp) = validate_mutation(&state, &headers, &form.csrf_token) {
+        return resp;
+    }
+    if let Ok(mut store) = state.store.lock() {
+        let _ = store.set_setting(auth::RECOVERY_CODE_HASH_SETTING, "");
+    }
+    Redirect::to("/status?flash=Recovery+code+revoked.#recovery-code").into_response()
+}
+
+async fn recovery_code_reset_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<RecoveryResetForm>,
+) -> Response {
+    let host = passkeys::strip_host_port(
+        headers
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("localhost"),
+    );
+    let now_unix = state.wall_clock.unix_secs();
+    if let Ok(guard) = state.recovery_failures.lock() {
+        if guard.0 >= auth::RECOVERY_MAX_FAILURES && now_unix < guard.1 {
+            return render_html(
+                LoginTemplate {
+                    title: "Sign in",
+                    authenticated: false,
+                    active_nav: "",
+                    csrf_token: String::new(),
+                    passkey_host_eligible: passkeys::is_passkey_rp_host_eligible(&host),
+                    error: Some(
+                        "Too many failed recovery attempts. Wait 15 minutes or use kaaval reset-password locally."
+                            .to_owned(),
+                    ),
+                },
+                StatusCode::TOO_MANY_REQUESTS,
+            );
+        }
+    }
+    let stored_hash = state
+        .store
+        .lock()
+        .ok()
+        .and_then(|s| {
+            s.get_setting(auth::RECOVERY_CODE_HASH_SETTING)
+                .ok()
+                .flatten()
+        })
+        .filter(|v| !v.trim().is_empty());
+    let normalized = auth::normalize_recovery_code(&form.recovery_code);
+    let ok = stored_hash
+        .as_deref()
+        .is_some_and(|h| verify_password(&normalized, h));
+    if !ok {
+        if let Ok(mut guard) = state.recovery_failures.lock() {
+            if now_unix >= guard.1 {
+                *guard = (1, now_unix.saturating_add(auth::RECOVERY_LOCKOUT_SECS));
+            } else {
+                guard.0 = guard.0.saturating_add(1);
+                if guard.0 >= auth::RECOVERY_MAX_FAILURES {
+                    guard.1 = now_unix.saturating_add(auth::RECOVERY_LOCKOUT_SECS);
+                }
+            }
+        }
+        return render_html(
+            LoginTemplate {
+                title: "Sign in",
+                authenticated: false,
+                active_nav: "",
+                csrf_token: String::new(),
+                passkey_host_eligible: passkeys::is_passkey_rp_host_eligible(&host),
+                error: Some("Invalid or already-used recovery code.".to_owned()),
+            },
+            StatusCode::UNAUTHORIZED,
+        );
+    }
+    if let Err(err) = state.reset_admin_password(&form.new_password) {
+        return render_html(
+            LoginTemplate {
+                title: "Sign in",
+                authenticated: false,
+                active_nav: "",
+                csrf_token: String::new(),
+                passkey_host_eligible: passkeys::is_passkey_rp_host_eligible(&host),
+                error: Some(format!("Password reset failed: {err}")),
+            },
+            StatusCode::BAD_REQUEST,
+        );
+    }
+    // Consume the one-time recovery code immediately and reset failure count.
+    if let Ok(mut store) = state.store.lock() {
+        let _ = store.set_setting(auth::RECOVERY_CODE_HASH_SETTING, "");
+    }
+    if let Ok(mut guard) = state.recovery_failures.lock() {
+        *guard = (0, 0);
+    }
+    Redirect::to("/login").into_response()
 }
 
 async fn rules_page(
@@ -2136,6 +2304,16 @@ fn render_status_page(
         state.wall_clock.unix_secs(),
         kaaval_dns::HEALTH_MAX_AGE_SECS,
     );
+    let has_recovery_code = state
+        .store
+        .lock()
+        .ok()
+        .and_then(|s| {
+            s.get_setting(auth::RECOVERY_CODE_HASH_SETTING)
+                .ok()
+                .flatten()
+        })
+        .is_some_and(|v| !v.trim().is_empty());
     render_html(
         StatusTemplate {
             title: "Resolver status",
@@ -2178,6 +2356,7 @@ fn render_status_page(
             passkey_host_eligible,
             passkeys: passkeys_list,
             enrolled_devices,
+            has_recovery_code,
             in_desktop_app,
             flash,
             error,
@@ -4630,5 +4809,192 @@ mod tests {
         let after = get_privacy().await;
         assert!(after.contains("1 active enrolled computer(s)"));
         assert!(after.contains("Enabled (opt-in, 24h max, requires peer token)"));
+    }
+
+    #[tokio::test]
+    async fn one_time_recovery_code_rotates_rate_limits_and_consumes_once() {
+        let tmp = std::env::temp_dir().join(format!(
+            "kaaval-recovery-code-{}.db",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let store = Store::open(&tmp).unwrap();
+        let state = Arc::new(WebState::new(store, DEFAULT_SESSION_TTL, false));
+        state.reset_admin_password("initial-password-1234").unwrap();
+        let session = state.sessions.lock().unwrap().create(state.clock.now());
+        state.persist_session(&session);
+        let cookie = format!("{}={}", auth::SESSION_COOKIE_NAME, session.id);
+        let csrf = session.csrf_token;
+        let app = build_router(Arc::clone(&state));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let post = |path: &str, body: String, use_cookie: bool| {
+            let p = path.to_owned();
+            let c = cookie.clone();
+            async move {
+                let c_hdr = if use_cookie {
+                    format!("Cookie: {c}\r\n")
+                } else {
+                    String::new()
+                };
+                raw_http(
+                    addr,
+                    &format!(
+                        "POST {p} HTTP/1.1\r\nHost: {addr}\r\n{c_hdr}Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    ),
+                )
+                .await
+            }
+        };
+
+        // Generate first code (shown once; stored only as Argon2id hash).
+        let gen1 = post("/status/recovery-code", format!("csrf_token={csrf}"), true).await;
+        assert!(gen1.starts_with("HTTP/1.1 200"));
+        let marker = "not be shown again): ";
+        let code1 = gen1
+            .split(marker)
+            .nth(1)
+            .unwrap()
+            .split('<')
+            .next()
+            .unwrap()
+            .trim()
+            .to_owned();
+        let stored1 = state
+            .store
+            .lock()
+            .unwrap()
+            .get_setting(auth::RECOVERY_CODE_HASH_SETTING)
+            .unwrap()
+            .unwrap();
+        assert!(!stored1.contains(&code1));
+
+        // Replace invalidates code1 and produces code2.
+        let gen2 = post("/status/recovery-code", format!("csrf_token={csrf}"), true).await;
+        let code2 = gen2
+            .split(marker)
+            .nth(1)
+            .unwrap()
+            .split('<')
+            .next()
+            .unwrap()
+            .trim()
+            .to_owned();
+        assert_ne!(code1, code2);
+
+        // Old code1 fails.
+        let bad1 = post(
+            "/login/recover",
+            format!("recovery_code={code1}&new_password=brand-new-pass-9999"),
+            false,
+        )
+        .await;
+        assert!(bad1.starts_with("HTTP/1.1 401"));
+
+        // 4 more failures trigger lockout (429).
+        for _ in 0..4 {
+            let _ = post(
+                "/login/recover",
+                "recovery_code=WRONG-CODE-0000&new_password=brand-new-pass-9999".to_owned(),
+                false,
+            )
+            .await;
+        }
+        let locked = post(
+            "/login/recover",
+            format!("recovery_code={code2}&new_password=brand-new-pass-9999"),
+            false,
+        )
+        .await;
+        assert!(locked.starts_with("HTTP/1.1 429"));
+
+        // Clear lockout for the consume-once verification.
+        *state.recovery_failures.lock().unwrap() = (0, 0);
+
+        // Valid code2 resets password, ends existing sessions, and consumes itself.
+        let ok = post(
+            "/login/recover",
+            format!("recovery_code={code2}&new_password=brand-new-pass-9999"),
+            false,
+        )
+        .await;
+        assert!(ok.starts_with("HTTP/1.1 303"));
+        let sess_check = raw_http(
+            addr,
+            &format!(
+                "GET / HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(sess_check.starts_with("HTTP/1.1 303") && sess_check.contains("/login"));
+
+        // Reusing code2 fails immediately and after reopening the SQLite database.
+        let reuse = post(
+            "/login/recover",
+            format!("recovery_code={code2}&new_password=another-pass-8888"),
+            false,
+        )
+        .await;
+        assert!(reuse.starts_with("HTTP/1.1 401"));
+        let reopened = Store::open(&tmp).unwrap();
+        assert!(reopened
+            .get_setting(auth::RECOVERY_CODE_HASH_SETTING)
+            .unwrap()
+            .unwrap_or_default()
+            .is_empty());
+
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[tokio::test]
+    async fn devices_filter_views_match_home_counts() {
+        let mut store = Store::open_in_memory().unwrap();
+        store
+            .upsert_device(&kaaval_storage::StoredDevice {
+                id: kaaval_devices::DeviceId::new("d-unv").unwrap(),
+                display_name: "Unverified Phone".to_owned(),
+                profile_id: None,
+                mac: None,
+                ip: "192.0.2.10".parse().unwrap(),
+            })
+            .unwrap();
+        let state = Arc::new(WebState::new(store, DEFAULT_SESSION_TTL, false));
+        state.reset_admin_password("correct-horse-battery").unwrap();
+        let session = state.sessions.lock().unwrap().create(state.clock.now());
+        let cookie = format!("{}={}", auth::SESSION_COOKIE_NAME, session.id);
+        let app = build_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let fetch = |path: &str| {
+            let p = path.to_owned();
+            let c = cookie.clone();
+            async move {
+                raw_http(
+                    addr,
+                    &format!("GET {p} HTTP/1.1\r\nHost: {addr}\r\nCookie: {c}\r\nConnection: close\r\n\r\n"),
+                )
+                .await
+            }
+        };
+        let home = fetch("/").await;
+        assert!(home.contains("/devices?filter=verified"));
+        assert!(home.contains("/devices?filter=unverified"));
+        let unv = fetch("/devices?filter=unverified").await;
+        assert!(unv.contains("Unverified Phone"));
+        let ver = fetch("/devices?filter=verified").await;
+        assert!(!ver.contains("Unverified Phone"));
+        let new_view = fetch("/devices?filter=new").await;
+        assert!(new_view.contains("0 shown"));
     }
 }

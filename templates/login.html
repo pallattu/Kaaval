@@ -16,6 +16,24 @@
     <button class="btn btn-primary" type="submit">Sign in</button>
   </form>
 
+  <details class="confirm-inline spacer-top">
+    <summary class="btn btn-secondary btn-sm">Forgot password? Use a one-time recovery code</summary>
+    <div class="confirm-box">
+      <form method="post" action="/login/recover">
+        <div class="field">
+          <label for="recovery_code">One-time recovery code</label>
+          <input id="recovery_code" name="recovery_code" type="text" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false" required>
+        </div>
+        <div class="field">
+          <label for="new_password">New administrator password (12+ characters)</label>
+          <input id="new_password" name="new_password" type="password" autocomplete="new-password" minlength="12" required>
+        </div>
+        <button class="btn btn-primary btn-sm" type="submit">Reset password</button>
+      </form>
+      <p class="hint spacer-top">No recovery code? On the computer running Kaaval, run <code>kaaval reset-password --config &lt;path&gt; --password-stdin</code> (see <code>docs/recovery.md</code>).</p>
+    </div>
+  </details>
+
   <p class="hint spacer-top">
     <strong>Device sign-in:</strong> In the macOS menu-bar app, use <strong>Unlock with Touch ID</strong> in the toolbar.
     {% if passkey_host_eligible %}

@@ -208,6 +208,7 @@
     <span class="hint">Filter:</span>
     <a class="btn btn-sm {% if active_filter.is_empty() %}btn-primary{% else %}btn-secondary{% endif %}" href="/devices">All</a>
     <a class="btn btn-sm {% if active_filter == "new" %}btn-primary{% else %}btn-secondary{% endif %}" href="/devices?filter=new">New via DNS ({{ seen_dns_devices.len() }})</a>
+    <a class="btn btn-sm {% if active_filter == "verified" %}btn-primary{% else %}btn-secondary{% endif %}" href="/devices?filter=verified">Verified</a>
     <a class="btn btn-sm {% if active_filter == "unverified" %}btn-primary{% else %}btn-secondary{% endif %}" href="/devices?filter=unverified">Needs verification</a>
   </div>
   <h2 class="spacer-top">Saved devices by profile ({% if active_filter == "new" %}0 shown{% else %}{{ devices.len() }}{% endif %})</h2>

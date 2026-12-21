@@ -1783,7 +1783,7 @@ pub(crate) async fn endpoint_quarantine_delete_submit(
     }
 }
 
-fn pct_encode(raw: &str) -> String {
+pub(crate) fn pct_encode(raw: &str) -> String {
     use std::fmt::Write;
     let mut out = String::with_capacity(raw.len());
     for b in raw.bytes() {
@@ -3488,7 +3488,7 @@ pub(crate) async fn devices_page(
         return Redirect::to("/login").into_response();
     };
     let filter = match query.filter.trim() {
-        "new" | "unverified" => query.filter.trim(),
+        "new" | "unverified" | "verified" => query.filter.trim(),
         _ => "",
     };
     render_devices_page_with_filter(&state, &session, filter, None, None, StatusCode::OK)
@@ -3780,6 +3780,9 @@ fn render_devices_page_with_filter(
         std::collections::BTreeMap::new();
     for r in &rows {
         if active_filter == "unverified" && r.verified {
+            continue;
+        }
+        if active_filter == "verified" && !r.verified {
             continue;
         }
         if active_filter == "new" {
@@ -7308,6 +7311,9 @@ pub(crate) async fn backup_restore_submit(
         .and_then(|mut s| s.restore_from(path).map_err(|e| e.to_string()));
     match res {
         Ok(_) => {
+            if let Ok(mut s) = state.store.lock() {
+                let _ = s.set_setting(crate::auth::RECOVERY_CODE_HASH_SETTING, "");
+            }
             state.clear_persisted_sessions();
             if let Ok(mut sessions) = state.sessions.lock() {
                 sessions.clear();
