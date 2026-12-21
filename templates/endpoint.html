@@ -20,8 +20,10 @@
     Scanner:
     {% if scan_in_progress %}
     <span class="badge badge-warn">Scanning</span>
-    {% else %}
+    {% else if signatures_revision.is_some() %}
     <span class="badge badge-allow">Ready</span>
+    {% else %}
+    <span class="badge badge-warn">Definitions needed</span>
     {% endif %}
     |
     Definitions:
@@ -107,12 +109,12 @@
     Scanned: <code>{{ last_scan_target }}</code> |
     Duration: <strong>{{ last_scan_elapsed_label }}</strong> |
     Status:
-    {% if last_scan_clean %}
-    <span class="badge badge-allow">Clean</span>
-    {% else if last_scan_incomplete %}
-    <span class="badge badge-warn">Incomplete</span>
+    {% if last_scan_badge_kind == "clean" %}
+    <span class="badge badge-allow">{{ last_scan_badge_label }}</span>
+    {% else if last_scan_badge_kind == "match" %}
+    <span class="badge badge-block">{{ last_scan_badge_label }}</span>
     {% else %}
-    <span class="badge badge-block">Needs review</span>
+    <span class="badge badge-warn">{{ last_scan_badge_label }}</span>
     {% endif %}
   </p>
   <div class="stats-grid spacer-top">
@@ -149,7 +151,7 @@
   </div>
   {% endif %}
   {% if last_scan_clean && last_scan_heuristics.is_empty() %}
-  <p class="notice notice-ok spacer-top" role="status">No threats found in the files scanned.</p>
+  <p class="notice notice-ok spacer-top" role="status">No threats found in the selected folder (this does not certify the entire device).</p>
   {% endif %}
   {% if !last_scan_matches.is_empty() %}
   <div class="spacer-top">

@@ -85,7 +85,8 @@ struct EndpointTemplate {
     last_scan_skipped_count: usize,
     last_scan_elapsed_label: String,
     last_scan_clean: bool,
-    last_scan_incomplete: bool,
+    last_scan_badge_kind: &'static str,
+    last_scan_badge_label: &'static str,
     last_scan_matches: Vec<EndpointMatchRow>,
     last_scan_heuristics: Vec<crate::EndpointHeuristicView>,
     last_scan_skipped: Vec<crate::EndpointSkippedView>,
@@ -204,6 +205,253 @@ fn format_skipped_reason(reason: &kaaval_scanner::SkippedReason) -> String {
     }
 }
 
+fn endpoint_readiness(state: &WebState) -> (Option<u64>, Option<usize>, bool, bool) {
+    let (installed_rev, installed_rules, rollback_available) = match endpoint_defs_path(state) {
+        Some(path) => {
+            let mut prev = path.as_os_str().to_os_string();
+            prev.push(".prev");
+            let loaded = kaaval_signatures::SignatureDb::load_file(&path).ok();
+            (
+                loaded.as_ref().map(|db| db.revision),
+                loaded.as_ref().map(|db| db.rule_count()),
+                std::path::Path::new(&prev).exists(),
+            )
+        }
+        None => (None, None, false),
+    };
+    let scan_in_progress = state
+        .endpoint_scan_in_progress
+        .load(std::sync::atomic::Ordering::Relaxed);
+    (
+        installed_rev,
+        installed_rules,
+        rollback_available,
+        scan_in_progress,
+    )
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub(crate) struct ScanClassification {
+    pub is_clean: bool,
+    pub badge_kind: &'static str,
+    pub badge_label: &'static str,
+}
+
+pub(crate) fn classify_endpoint_scan_status(
+    files_scanned: usize,
+    match_count: usize,
+    heuristic_count: usize,
+    skipped_count: usize,
+    incomplete: bool,
+    cancelled: bool,
+) -> ScanClassification {
+    if cancelled {
+        return ScanClassification {
+            is_clean: false,
+            badge_kind: "warn",
+            badge_label: "Cancelled",
+        };
+    }
+    if match_count > 0 {
+        return ScanClassification {
+            is_clean: false,
+            badge_kind: "match",
+            badge_label: if incomplete || skipped_count > 0 {
+                "Matches found (incomplete)"
+            } else {
+                "Matches found"
+            },
+        };
+    }
+    if incomplete || skipped_count > 0 {
+        return ScanClassification {
+            is_clean: false,
+            badge_kind: "warn",
+            badge_label: "Incomplete",
+        };
+    }
+    if heuristic_count > 0 {
+        return ScanClassification {
+            is_clean: false,
+            badge_kind: "warn",
+            badge_label: "Review needed",
+        };
+    }
+    if files_scanned == 0 {
+        return ScanClassification {
+            is_clean: false,
+            badge_kind: "warn",
+            badge_label: "Empty folder",
+        };
+    }
+    ScanClassification {
+        is_clean: true,
+        badge_kind: "clean",
+        badge_label: "Clean (folder)",
+    }
+}
+
+fn detect_on_battery() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("pmset")
+            .args(["-g", "batt"])
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .is_some_and(|s| s.contains("Battery Power"))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_dir("/sys/class/power_supply")
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|e| {
+                let name = e.file_name().to_string_lossy().to_ascii_uppercase();
+                name.starts_with("BAT")
+                    && std::fs::read_to_string(e.path().join("status"))
+                        .ok()
+                        .is_some_and(|st| st.trim().eq_ignore_ascii_case("discharging"))
+            })
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        false
+    }
+}
+
+const DEVICE_RECENCY_WINDOW_SECS: i64 = 24 * 60 * 60;
+const VERIFY_FRESH_WINDOW_SECS: i64 = 60 * 60;
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub(crate) struct DeviceCounts {
+    pub distinct_total: usize,
+    pub new_dns_unseen: usize,
+    pub active_recently: usize,
+    pub last_dns_ts: i64,
+}
+
+pub(crate) fn compute_device_counts(
+    saved_ips: &std::collections::BTreeSet<IpAddr>,
+    scanned_ips: &std::collections::BTreeSet<IpAddr>,
+    seen_dns_clients: &[(IpAddr, i64)],
+    now_unix: i64,
+    recency_window_secs: i64,
+) -> DeviceCounts {
+    let mut distinct: std::collections::BTreeSet<IpAddr> = saved_ips.clone();
+    distinct.extend(scanned_ips.iter().copied());
+    let mut active_recently_set: std::collections::BTreeSet<IpAddr> = scanned_ips.clone();
+    let mut new_unseen_set: std::collections::BTreeSet<IpAddr> = std::collections::BTreeSet::new();
+    let mut last_dns_ts = 0i64;
+    let cutoff = now_unix.saturating_sub(recency_window_secs);
+
+    for &(ip, ts) in seen_dns_clients {
+        if ts > last_dns_ts {
+            last_dns_ts = ts;
+        }
+        if ts >= cutoff {
+            distinct.insert(ip);
+            active_recently_set.insert(ip);
+            if !saved_ips.contains(&ip) {
+                new_unseen_set.insert(ip);
+            }
+        }
+    }
+
+    DeviceCounts {
+        distinct_total: distinct.len(),
+        new_dns_unseen: new_unseen_set.len(),
+        active_recently: active_recently_set.len(),
+        last_dns_ts,
+    }
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub(crate) struct VerificationOutcome {
+    pub verified: bool,
+    pub allowed_count: usize,
+    pub blocked_count: usize,
+    pub last_seen_ts: Option<i64>,
+    pub reason: String,
+}
+
+pub(crate) fn evaluate_device_verification(
+    is_gateway_proxy: bool,
+    activity_log_enabled: bool,
+    last_seen_ts: Option<i64>,
+    recent_allowed: usize,
+    recent_blocked: usize,
+    now_unix: i64,
+    fresh_window_secs: i64,
+) -> VerificationOutcome {
+    if is_gateway_proxy {
+        return VerificationOutcome {
+            verified: false,
+            allowed_count: recent_allowed,
+            blocked_count: recent_blocked,
+            last_seen_ts,
+            reason: "This IP is your router gateway. Shared router DNS proxies cannot prove individual device filtering.".to_owned(),
+        };
+    }
+    if !activity_log_enabled {
+        return VerificationOutcome {
+            verified: false,
+            allowed_count: 0,
+            blocked_count: 0,
+            last_seen_ts,
+            reason: "Activity logging is paused, so Kaaval cannot confirm fresh allowed and blocked test lookups for this device.".to_owned(),
+        };
+    }
+    let is_fresh = last_seen_ts.is_some_and(|ts| ts >= now_unix.saturating_sub(fresh_window_secs))
+        || (recent_allowed + recent_blocked > 0);
+    if !is_fresh {
+        return VerificationOutcome {
+            verified: false,
+            allowed_count: recent_allowed,
+            blocked_count: recent_blocked,
+            last_seen_ts,
+            reason: "No fresh DNS lookups were observed in the last hour. Refresh the test sites on this device and check again.".to_owned(),
+        };
+    }
+    if recent_allowed > 0 && recent_blocked > 0 {
+        return VerificationOutcome {
+            verified: true,
+            allowed_count: recent_allowed,
+            blocked_count: recent_blocked,
+            last_seen_ts,
+            reason: "Fresh allowed and blocked lookups were both confirmed for this device."
+                .to_owned(),
+        };
+    }
+    if recent_allowed > 0 {
+        return VerificationOutcome {
+            verified: false,
+            allowed_count: recent_allowed,
+            blocked_count: 0,
+            last_seen_ts,
+            reason: "Allowed traffic was seen, but no recent blocked test lookup has been confirmed yet. Visit a harmless test rule to verify blocking.".to_owned(),
+        };
+    }
+    if recent_blocked > 0 {
+        return VerificationOutcome {
+            verified: false,
+            allowed_count: 0,
+            blocked_count: recent_blocked,
+            last_seen_ts,
+            reason: "Blocked traffic was seen, but no recent allowed control lookup was confirmed yet. Open example.com from this device to confirm normal browsing.".to_owned(),
+        };
+    }
+    VerificationOutcome {
+        verified: false,
+        allowed_count: 0,
+        blocked_count: 0,
+        last_seen_ts,
+        reason: "DNS contact was observed, but neither an allowed control nor a blocked test lookup was confirmed in the last hour.".to_owned(),
+    }
+}
+
 pub(crate) async fn endpoint_page(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
@@ -222,19 +470,8 @@ pub(crate) async fn endpoint_page(
         .and_then(|s| s.get_setting(KAAVAL_ROLE_SETTING).ok().flatten())
         .unwrap_or_default();
     let endpoint_configured = state.endpoint_dir.is_some();
-    let (installed_rev, installed_rules, rollback_available) = match endpoint_defs_path(&state) {
-        Some(path) => {
-            let mut prev = path.as_os_str().to_os_string();
-            prev.push(".prev");
-            let loaded = kaaval_signatures::SignatureDb::load_file(&path).ok();
-            (
-                loaded.as_ref().map(|db| db.revision),
-                loaded.as_ref().map(|db| db.rule_count()),
-                std::path::Path::new(&prev).exists(),
-            )
-        }
-        None => (None, None, false),
-    };
+    let (installed_rev, installed_rules, rollback_available, scan_in_progress) =
+        endpoint_readiness(&state);
     let quarantine_items = match endpoint_quarantine_dir(&state) {
         Some(qdir) => kaaval_quarantine::QuarantineStore::open(&qdir)
             .ok()
@@ -251,7 +488,8 @@ pub(crate) async fn endpoint_page(
         None => Vec::new(),
     };
     let last_scan = state.last_endpoint_scan.lock().ok().and_then(|g| g.clone());
-    let signatures_revision = installed_rev.or_else(|| last_scan.as_ref().map(|s| s.db_revision));
+    // NK-1012: Always report live installed definition state, never a stale scan revision.
+    let signatures_revision = installed_rev;
     let signatures_rule_count = installed_rules;
     let last_scan_status = last_scan.as_ref().map(|s| s.status_label.clone());
     let last_scan_target = last_scan
@@ -284,12 +522,26 @@ pub(crate) async fn endpoint_page(
         .as_ref()
         .map(|p| p.current_path.clone())
         .unwrap_or_default();
-    let last_scan_incomplete = last_scan
+    let scan_class = last_scan
         .as_ref()
-        .is_some_and(|s| s.incomplete || s.cancelled);
-    let last_scan_clean = last_scan
-        .as_ref()
-        .is_some_and(|s| !s.incomplete && !s.cancelled && s.matches.is_empty());
+        .map(|s| {
+            classify_endpoint_scan_status(
+                s.files_scanned,
+                s.matches.len(),
+                s.heuristic_findings.len(),
+                s.skipped_count,
+                s.incomplete,
+                s.cancelled,
+            )
+        })
+        .unwrap_or(ScanClassification {
+            is_clean: false,
+            badge_kind: "warn",
+            badge_label: "Not scanned yet",
+        });
+    let last_scan_clean = scan_class.is_clean;
+    let last_scan_badge_kind = scan_class.badge_kind;
+    let last_scan_badge_label = scan_class.badge_label;
     let last_scan_matches = last_scan
         .as_ref()
         .map(|s| {
@@ -313,30 +565,20 @@ pub(crate) async fn endpoint_page(
         .iter()
         .any(|s| s.reason.contains("Full Disk Access") || s.reason.contains("not permitted"));
     let in_desktop_app = crate::is_desktop_app_request(&headers);
-    let scan_in_progress = state
-        .endpoint_scan_in_progress
-        .load(std::sync::atomic::Ordering::Relaxed);
     let quick_folders = discover_quick_scan_folders(state.endpoint_dir.as_deref());
     let schedule = load_endpoint_schedule(&state);
     let now_unix = state.wall_clock.unix_secs();
-    let schedule_status = match schedule.evaluate(now_unix, false) {
+    let on_battery = detect_on_battery();
+    let schedule_status = match schedule.evaluate(now_unix, on_battery) {
         kaaval_scanner::schedule::ScheduleDecision::Disabled => {
             "Scheduled scans are off.".to_owned()
         }
         kaaval_scanner::schedule::ScheduleDecision::DeferredBattery => {
-            "Paused while running on battery power.".to_owned()
+            "Inactive (saved; would defer while running on battery power).".to_owned()
         }
-        kaaval_scanner::schedule::ScheduleDecision::RunNow {
-            missed_after_sleep: true,
-        } => {
-            "A scheduled scan was missed while this computer slept and is ready to run.".to_owned()
-        }
-        kaaval_scanner::schedule::ScheduleDecision::RunNow {
-            missed_after_sleep: false,
-        } => "Ready to run its next scheduled scan.".to_owned(),
-        kaaval_scanner::schedule::ScheduleDecision::WaitUntil { next_run_unix } => {
-            let mins = next_run_unix.saturating_sub(now_unix).max(0) / 60;
-            format!("Next scheduled scan due in about {mins} minute(s).")
+        kaaval_scanner::schedule::ScheduleDecision::RunNow { .. }
+        | kaaval_scanner::schedule::ScheduleDecision::WaitUntil { .. } => {
+            "Inactive (schedule saved; automatic background scan timer is not yet active on this build).".to_owned()
         }
     };
     render_html(
@@ -365,7 +607,8 @@ pub(crate) async fn endpoint_page(
             last_scan_skipped_count,
             last_scan_elapsed_label,
             last_scan_clean,
-            last_scan_incomplete,
+            last_scan_badge_kind,
+            last_scan_badge_label,
             last_scan_matches,
             last_scan_heuristics,
             last_scan_skipped,
@@ -679,22 +922,26 @@ pub(crate) async fn endpoint_scan_submit(
             })
             .collect();
         let mut heuristic_findings = Vec::new();
-        collect_heuristics_bounded(
-            std::path::Path::new(&target_bg),
-            200,
-            64 * 1024,
-            &mut heuristic_findings,
-        );
-        let status_label = if report.cancelled {
+        let mut scan_cancelled = report.cancelled;
+        // NK-1013: Never run the heuristics pass after cancellation; share the cancel flag.
+        if !scan_cancelled {
+            let cancelled_in_heuristics = collect_heuristics_bounded(
+                std::path::Path::new(&target_bg),
+                200,
+                64 * 1024,
+                &cancel,
+                &mut heuristic_findings,
+            );
+            if cancelled_in_heuristics {
+                scan_cancelled = true;
+            }
+        }
+        let incomplete_final = report.incomplete || scan_cancelled;
+        let status_label = if scan_cancelled {
             format!(
                 "Cancelled ({} file(s), {} skipped; not clean)",
                 report.files_scanned,
                 report.skipped.len()
-            )
-        } else if report.is_clean() {
-            format!(
-                "Clean ({} file(s), rev {})",
-                report.files_scanned, report.db_revision
             )
         } else if !matches.is_empty() {
             format!(
@@ -704,11 +951,25 @@ pub(crate) async fn endpoint_scan_submit(
                 report.skipped.len(),
                 report.db_revision
             )
-        } else {
+        } else if incomplete_final {
             format!(
                 "Incomplete ({} file(s), {} skipped; not reported clean)",
                 report.files_scanned,
                 report.skipped.len()
+            )
+        } else if !heuristic_findings.is_empty() {
+            format!(
+                "Review needed: {} uncertain finding(s) ({} file(s), rev {})",
+                heuristic_findings.len(),
+                report.files_scanned,
+                report.db_revision
+            )
+        } else if report.files_scanned == 0 {
+            "No files scanned (empty folder)".to_owned()
+        } else {
+            format!(
+                "Clean folder ({} file(s), rev {})",
+                report.files_scanned, report.db_revision
             )
         };
         let summary = crate::EndpointScanSummary {
@@ -721,8 +982,8 @@ pub(crate) async fn endpoint_scan_submit(
             matches,
             match_entries,
             heuristic_findings,
-            incomplete: report.incomplete,
-            cancelled: report.cancelled,
+            incomplete: incomplete_final,
+            cancelled: scan_cancelled,
             status_label,
         };
         if let Ok(mut guard) = summary_arc.lock() {
@@ -745,12 +1006,16 @@ fn collect_heuristics_bounded(
     root: &std::path::Path,
     max_files: usize,
     sample_bytes: usize,
+    cancel: &std::sync::atomic::AtomicBool,
     out: &mut Vec<crate::EndpointHeuristicView>,
-) {
+) -> bool {
     use std::io::Read;
     let mut stack = vec![root.to_path_buf()];
     let mut seen = 0usize;
     while let Some(path) = stack.pop() {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return true;
+        }
         if seen >= max_files || out.len() >= 50 {
             break;
         }
@@ -796,6 +1061,7 @@ fn collect_heuristics_bounded(
             }
         }
     }
+    false
 }
 
 pub(crate) async fn endpoint_scan_cancel_submit(
@@ -1600,14 +1866,19 @@ struct HomeTemplate {
     unacked_alert_count: usize,
     resolved_alert_count: usize,
     total_alert_count: usize,
-    // Endpoint & Privacy cards (NK-947)
+    // Endpoint & Privacy cards (NK-947, NK-1012)
+    endpoint_defs_loaded: bool,
+    endpoint_scan_in_progress: bool,
+    endpoint_status_metric: String,
+    endpoint_defs_summary: String,
     upstream_encrypted: bool,
     tracker_pack_enabled: bool,
     // Recent activity (NK-720)
     activity_log_enabled: bool,
     recent_activity: Vec<HomeRecentRow>,
-    // Network health (NK-721)
+    // Network health (NK-721, NK-1009)
     healthy: bool,
+    health_idle: bool,
     dns_available: bool,
     backup_status_label: &'static str,
     backup_configured: bool,
@@ -1956,43 +2227,36 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
         .filter(|d| is_smart_home_hint(&d.display_name))
         .count();
 
-    let (dns_observed_ips, new_dns_device_count, last_dns_ts) = state
+    let seen_dns_clients: Vec<(IpAddr, i64)> = state
         .dns_handle
         .as_ref()
-        .map(|h| {
-            let clients = h.seen_clients();
-            let mut ips = std::collections::BTreeSet::new();
-            let mut max_ts = 0i64;
-            let mut new_cnt = 0usize;
-            for (ip, ts) in clients {
-                ips.insert(ip);
-                if ts > max_ts {
-                    max_ts = ts;
-                }
-                if !saved_ips.contains(&ip) {
-                    new_cnt += 1;
-                }
-            }
-            (ips, new_cnt, max_ts)
-        })
+        .map(|h| h.seen_clients())
         .unwrap_or_default();
-
-    let scan_count = state
+    let (scanned_ips, gateway_ip_opt) = state
         .last_scan
         .lock()
         .ok()
-        .and_then(|g| g.as_ref().map(|r| r.devices.len()))
-        .unwrap_or(0);
+        .and_then(|g| {
+            g.as_ref().map(|r| {
+                let ips: std::collections::BTreeSet<IpAddr> =
+                    r.devices.iter().map(|d| d.ip).collect();
+                (ips, r.overview.gateway_ip.map(IpAddr::V4))
+            })
+        })
+        .unwrap_or_default();
     let last_scan_ts = state
         .last_scan_unix
         .load(std::sync::atomic::Ordering::Relaxed);
-    let connected_count = device_count
-        .max(scan_count)
-        .saturating_add(new_dns_device_count);
-    let verified_count = dns_observed_ips.len();
-    let needs_attention_count = connected_count
-        .saturating_sub(verified_count)
-        .max(new_dns_device_count);
+    let dev_counts = compute_device_counts(
+        &saved_ips,
+        &scanned_ips,
+        &seen_dns_clients,
+        now_unix,
+        DEVICE_RECENCY_WINDOW_SECS,
+    );
+    let connected_count = dev_counts.distinct_total;
+    let new_dns_device_count = dev_counts.new_dns_unseen;
+    let last_dns_ts = dev_counts.last_dns_ts;
     let last_check_ts = last_dns_ts.max(last_scan_ts);
     let last_check_label = if last_check_ts > 0 {
         format_relative_age(last_check_ts, now_unix)
@@ -2071,6 +2335,38 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
         .as_ref()
         .map(|h| h.activity_log_enabled())
         .unwrap_or(activity_setting_on);
+    // NK-1011: Count only devices with fresh allowed AND blocked lookups (excluding gateway proxies).
+    let verified_count = if activity_log_enabled {
+        if let Some(ref handle) = state.dns_handle {
+            let cutoff = now_unix.saturating_sub(VERIFY_FRESH_WINDOW_SECS);
+            let mut allowed_by_ip: std::collections::BTreeMap<IpAddr, usize> =
+                std::collections::BTreeMap::new();
+            let mut blocked_by_ip: std::collections::BTreeMap<IpAddr, usize> =
+                std::collections::BTreeMap::new();
+            for e in handle.activity_log() {
+                if e.timestamp_unix >= cutoff {
+                    if e.action == Action::Block {
+                        *blocked_by_ip.entry(e.client_ip).or_default() += 1;
+                    } else {
+                        *allowed_by_ip.entry(e.client_ip).or_default() += 1;
+                    }
+                }
+            }
+            allowed_by_ip
+                .keys()
+                .filter(|ip| {
+                    gateway_ip_opt != Some(**ip) && blocked_by_ip.get(*ip).copied().unwrap_or(0) > 0
+                })
+                .count()
+        } else {
+            0
+        }
+    } else {
+        0
+    };
+    let needs_attention_count = connected_count
+        .saturating_sub(verified_count)
+        .max(new_dns_device_count);
     let device_name_map: std::collections::BTreeMap<IpAddr, String> = saved_devices
         .iter()
         .map(|d| (d.ip, d.display_name.clone()))
@@ -2139,10 +2435,37 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
         .ok()
         .is_some_and(|v| !v.trim().is_empty());
     let backup_status_label = if backup_configured {
-        "Token configured (peer API enabled)"
+        "Peer API enabled (unverified)"
     } else {
         "Not configured"
     };
+    let recent_health = metrics.recent_upstream_health();
+    let (ep_rev, ep_rules, _ep_rb, endpoint_scan_in_progress) = endpoint_readiness(&state);
+    let endpoint_defs_loaded = ep_rev.is_some();
+    let endpoint_defs_summary = match (ep_rev, ep_rules) {
+        (Some(rev), Some(rules)) => format!("Definitions: rev {rev} ({rules} rules)."),
+        (Some(rev), None) => format!("Definitions: rev {rev}."),
+        (None, _) => "Definitions: not installed.".to_owned(),
+    };
+    let endpoint_status_metric = state
+        .last_endpoint_scan
+        .lock()
+        .ok()
+        .and_then(|g| {
+            g.as_ref().map(|s| {
+                classify_endpoint_scan_status(
+                    s.files_scanned,
+                    s.matches.len(),
+                    s.heuristic_findings.len(),
+                    s.skipped_count,
+                    s.incomplete,
+                    s.cancelled,
+                )
+                .badge_label
+                .to_owned()
+            })
+        })
+        .unwrap_or_else(|| "Not scanned yet".to_owned());
 
     let setup_incomplete = !threat_protection_active || verified_count == 0;
     let recommendations = build_home_recommendations(
@@ -2207,11 +2530,16 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
             unacked_alert_count,
             resolved_alert_count,
             total_alert_count,
+            endpoint_defs_loaded,
+            endpoint_scan_in_progress,
+            endpoint_status_metric,
+            endpoint_defs_summary,
             upstream_encrypted,
             tracker_pack_enabled,
             activity_log_enabled,
             recent_activity,
-            healthy: metrics.upstream_failures == 0,
+            healthy: recent_health.unwrap_or(false),
+            health_idle: recent_health.is_none(),
             dns_available,
             backup_status_label,
             backup_configured,
@@ -3949,33 +4277,44 @@ pub(crate) async fn verify_page(
                 .into_iter()
                 .find(|(addr, _)| *addr == ip)
                 .map(|(_, ts)| ts);
-            for e in handle.activity_log() {
-                if e.client_ip == ip {
-                    if e.action == Action::Block {
-                        blocked_count += 1;
-                    } else {
-                        allowed_count += 1;
+            let is_gateway = state
+                .last_scan
+                .lock()
+                .ok()
+                .and_then(|g| g.clone())
+                .and_then(|r| r.overview.gateway_ip)
+                .map(IpAddr::V4)
+                == Some(ip);
+            let activity_on = handle.activity_log_enabled();
+            let cutoff = now_unix.saturating_sub(VERIFY_FRESH_WINDOW_SECS);
+            if activity_on {
+                for e in handle.activity_log() {
+                    if e.client_ip == ip && e.timestamp_unix >= cutoff {
+                        if e.action == Action::Block {
+                            blocked_count += 1;
+                        } else {
+                            allowed_count += 1;
+                        }
                     }
                 }
             }
-            if last_seen.is_some() || allowed_count + blocked_count > 0 {
-                verified = true;
-                last_seen_label = last_seen
-                    .map(|ts| format_relative_age(ts, now_unix))
-                    .unwrap_or_else(|| "Recently".to_owned());
-            } else {
-                let is_gateway = state
-                    .last_scan
-                    .lock()
-                    .ok()
-                    .and_then(|g| g.clone())
-                    .and_then(|r| r.overview.gateway_ip)
-                    .map(IpAddr::V4)
-                    == Some(ip);
-                if is_gateway {
-                    reason = "This IP is your router gateway. Shared router DNS proxies cannot prove individual device filtering.".to_owned();
-                }
-            }
+            let outcome = evaluate_device_verification(
+                is_gateway,
+                activity_on,
+                last_seen,
+                allowed_count,
+                blocked_count,
+                now_unix,
+                VERIFY_FRESH_WINDOW_SECS,
+            );
+            verified = outcome.verified;
+            allowed_count = outcome.allowed_count;
+            blocked_count = outcome.blocked_count;
+            last_seen_label = outcome
+                .last_seen_ts
+                .map(|ts| format_relative_age(ts, now_unix))
+                .unwrap_or_else(|| "Never".to_owned());
+            reason = outcome.reason;
         } else {
             reason = "DNS resolver is not attached in this session.".to_owned();
         }
@@ -4101,6 +4440,135 @@ mod guide_address_tests {
         assert!(direct_v4.has_copyable_ip);
         assert!(!direct_v4.is_wildcard_bind);
         assert_eq!(direct_v4.host_ip_label, "192.168.1.25");
+    }
+
+    #[test]
+    fn device_counts_deduplicate_overlapping_and_expire_stale_clients() {
+        use super::{compute_device_counts, DEVICE_RECENCY_WINDOW_SECS};
+        use std::collections::BTreeSet;
+        let saved: BTreeSet<IpAddr> = ["192.0.2.1".parse().unwrap(), "192.0.2.2".parse().unwrap()]
+            .into_iter()
+            .collect();
+        let scanned: BTreeSet<IpAddr> =
+            ["192.0.2.2".parse().unwrap(), "192.0.2.3".parse().unwrap()]
+                .into_iter()
+                .collect();
+        let seen = vec![
+            ("192.0.2.3".parse().unwrap(), 10_000), // overlaps scanned!
+            ("192.0.2.4".parse().unwrap(), 10_000), // fresh DNS only
+            (
+                "192.0.2.5".parse().unwrap(),
+                10_000 - DEVICE_RECENCY_WINDOW_SECS - 1,
+            ), // expired
+        ];
+        let c = compute_device_counts(&saved, &scanned, &seen, 10_000, DEVICE_RECENCY_WINDOW_SECS);
+        // Distinct: .1, .2, .3, .4 = 4 (NOT saved/scan max + unsaved!)
+        assert_eq!(c.distinct_total, 4);
+        assert_eq!(c.new_dns_unseen, 2); // .3 and .4
+        assert_eq!(c.active_recently, 3); // .2, .3, .4
+    }
+
+    #[test]
+    fn verification_checks_gateway_freshness_logging_and_both_directions() {
+        use super::{evaluate_device_verification, VERIFY_FRESH_WINDOW_SECS};
+        let now = 20_000;
+
+        assert!(
+            !evaluate_device_verification(
+                true,
+                true,
+                Some(now),
+                5,
+                5,
+                now,
+                VERIFY_FRESH_WINDOW_SECS
+            )
+            .verified
+        );
+        assert!(
+            !evaluate_device_verification(
+                false,
+                false,
+                Some(now),
+                5,
+                5,
+                now,
+                VERIFY_FRESH_WINDOW_SECS
+            )
+            .verified
+        );
+        assert!(
+            !evaluate_device_verification(
+                false,
+                true,
+                Some(now - VERIFY_FRESH_WINDOW_SECS - 10),
+                0,
+                0,
+                now,
+                VERIFY_FRESH_WINDOW_SECS
+            )
+            .verified
+        );
+        assert!(
+            !evaluate_device_verification(
+                false,
+                true,
+                Some(now),
+                3,
+                0,
+                now,
+                VERIFY_FRESH_WINDOW_SECS
+            )
+            .verified
+        );
+        assert!(
+            !evaluate_device_verification(
+                false,
+                true,
+                Some(now),
+                0,
+                2,
+                now,
+                VERIFY_FRESH_WINDOW_SECS
+            )
+            .verified
+        );
+        assert!(
+            evaluate_device_verification(
+                false,
+                true,
+                Some(now),
+                3,
+                2,
+                now,
+                VERIFY_FRESH_WINDOW_SECS
+            )
+            .verified
+        );
+    }
+
+    #[test]
+    fn scan_classification_separates_clean_heuristics_empty_cancelled_and_matches() {
+        use super::classify_endpoint_scan_status;
+        assert_eq!(
+            classify_endpoint_scan_status(0, 0, 0, 0, false, false).badge_label,
+            "Empty folder"
+        );
+        assert!(!classify_endpoint_scan_status(0, 0, 0, 0, false, false).is_clean);
+        assert_eq!(
+            classify_endpoint_scan_status(5, 0, 2, 0, false, false).badge_label,
+            "Review needed"
+        );
+        assert!(!classify_endpoint_scan_status(5, 0, 2, 0, false, false).is_clean);
+        assert_eq!(
+            classify_endpoint_scan_status(5, 0, 0, 0, true, true).badge_label,
+            "Cancelled"
+        );
+        assert_eq!(
+            classify_endpoint_scan_status(5, 1, 0, 2, true, false).badge_label,
+            "Matches found (incomplete)"
+        );
+        assert!(classify_endpoint_scan_status(5, 0, 0, 0, false, false).is_clean);
     }
 }
 

@@ -285,10 +285,24 @@ pub struct DnsMetricsSnapshot {
     pub cache_hits: u64,
     pub upstream_requests: u64,
     pub upstream_failures: u64,
+    pub last_upstream_ok_unix: i64,
+    pub last_upstream_err_unix: i64,
     pub malformed_queries: u64,
     pub loop_rejections: u64,
     pub tcp_fallbacks: u64,
     pub refused_clients: u64,
+}
+
+impl DnsMetricsSnapshot {
+    /// Returns `Some(true)` if the most recent upstream check succeeded,
+    /// `Some(false)` if the most recent upstream check failed, or `None` when idle.
+    pub fn recent_upstream_health(&self) -> Option<bool> {
+        if self.last_upstream_ok_unix == 0 && self.last_upstream_err_unix == 0 {
+            None
+        } else {
+            Some(self.last_upstream_ok_unix >= self.last_upstream_err_unix)
+        }
+    }
 }
 
 #[derive(Default)]
@@ -299,6 +313,8 @@ struct DnsMetrics {
     cache_hits: AtomicU64,
     upstream_requests: AtomicU64,
     upstream_failures: AtomicU64,
+    last_upstream_ok_unix: AtomicI64,
+    last_upstream_err_unix: AtomicI64,
     malformed_queries: AtomicU64,
     loop_rejections: AtomicU64,
     tcp_fallbacks: AtomicU64,
@@ -314,6 +330,8 @@ impl DnsMetrics {
             cache_hits: self.cache_hits.load(Ordering::Relaxed),
             upstream_requests: self.upstream_requests.load(Ordering::Relaxed),
             upstream_failures: self.upstream_failures.load(Ordering::Relaxed),
+            last_upstream_ok_unix: self.last_upstream_ok_unix.load(Ordering::Relaxed),
+            last_upstream_err_unix: self.last_upstream_err_unix.load(Ordering::Relaxed),
             malformed_queries: self.malformed_queries.load(Ordering::Relaxed),
             loop_rejections: self.loop_rejections.load(Ordering::Relaxed),
             tcp_fallbacks: self.tcp_fallbacks.load(Ordering::Relaxed),
@@ -1159,9 +1177,25 @@ async fn process_packet(
     let upstream_resp = match forward_to_upstreams(state, &request).await {
         Some(mut msg) => {
             msg.metadata.id = request.metadata.id;
-            if msg.metadata.response_code == ResponseCode::NoError && !msg.answers.is_empty() {
-                if let Ok(mut cache) = state.cache.lock() {
-                    cache.insert(cache_key, msg.answers.clone(), state.clock.now());
+            let now_unix = state.wall_clock.unix_secs();
+            if msg.metadata.response_code == ResponseCode::ServFail {
+                state
+                    .metrics
+                    .upstream_failures
+                    .fetch_add(1, Ordering::Relaxed);
+                state
+                    .metrics
+                    .last_upstream_err_unix
+                    .store(now_unix, Ordering::Relaxed);
+            } else {
+                state
+                    .metrics
+                    .last_upstream_ok_unix
+                    .store(now_unix, Ordering::Relaxed);
+                if msg.metadata.response_code == ResponseCode::NoError && !msg.answers.is_empty() {
+                    if let Ok(mut cache) = state.cache.lock() {
+                        cache.insert(cache_key, msg.answers.clone(), state.clock.now());
+                    }
                 }
             }
             msg
@@ -1171,6 +1205,10 @@ async fn process_packet(
                 .metrics
                 .upstream_failures
                 .fetch_add(1, Ordering::Relaxed);
+            state
+                .metrics
+                .last_upstream_err_unix
+                .store(state.wall_clock.unix_secs(), Ordering::Relaxed);
             build_error_response(request.metadata.id, Some(&query), ResponseCode::ServFail)
         }
     };
@@ -1188,6 +1226,7 @@ async fn forward_to_upstreams(state: &SharedState, request: &Message) -> Option<
 
     let attempts = usize::from(state.upstream.max_retries) + 1;
     let servers = &state.upstream.servers;
+    let mut servfail_fallback: Option<Message> = None;
 
     for attempt in 0..attempts {
         if attempt > 0 && !state.upstream.retry_backoff.is_zero() {
@@ -1217,6 +1256,12 @@ async fn forward_to_upstreams(state: &SharedState, request: &Message) -> Option<
                 )
                 .await
                 {
+                    Ok(resp) if resp.metadata.response_code == ResponseCode::ServFail => {
+                        if servfail_fallback.is_none() {
+                            servfail_fallback = Some(resp);
+                        }
+                        continue;
+                    }
                     Ok(resp) => return Some(resp),
                     Err(_) => continue,
                 }
@@ -1224,18 +1269,31 @@ async fn forward_to_upstreams(state: &SharedState, request: &Message) -> Option<
             match exchange_udp(server, tx_id, &wire, state.upstream.timeout).await {
                 Ok(resp) if resp.metadata.truncation => {
                     state.metrics.tcp_fallbacks.fetch_add(1, Ordering::Relaxed);
-                    if let Ok(tcp_resp) =
-                        exchange_tcp(server, tx_id, &wire, state.upstream.timeout).await
-                    {
-                        return Some(tcp_resp);
+                    match exchange_tcp(server, tx_id, &wire, state.upstream.timeout).await {
+                        Ok(tcp_resp)
+                            if tcp_resp.metadata.response_code == ResponseCode::ServFail =>
+                        {
+                            if servfail_fallback.is_none() {
+                                servfail_fallback = Some(tcp_resp);
+                            }
+                            continue;
+                        }
+                        Ok(tcp_resp) => return Some(tcp_resp),
+                        Err(_) => continue,
                     }
+                }
+                Ok(resp) if resp.metadata.response_code == ResponseCode::ServFail => {
+                    if servfail_fallback.is_none() {
+                        servfail_fallback = Some(resp);
+                    }
+                    continue;
                 }
                 Ok(resp) => return Some(resp),
                 Err(_) => continue,
             }
         }
     }
-    None
+    servfail_fallback
 }
 
 fn build_tls_connector(ca_cert_path: &Path) -> Result<TlsConnector, DnsError> {
@@ -1688,5 +1746,130 @@ mod tests {
 
         let err = build_tls_connector(Path::new("/nonexistent/ca.pem"));
         assert!(err.is_err());
+    }
+
+    #[test]
+    fn metrics_recent_health_recovers_and_distinguishes_idle() {
+        let mut snap = DnsMetricsSnapshot::default();
+        assert_eq!(snap.recent_upstream_health(), None);
+
+        snap.upstream_failures = 3;
+        snap.last_upstream_err_unix = 100;
+        snap.last_upstream_ok_unix = 90;
+        assert_eq!(snap.recent_upstream_health(), Some(false));
+
+        // After recovery, current health is true even though lifetime failures > 0.
+        snap.last_upstream_ok_unix = 120;
+        assert_eq!(snap.recent_upstream_health(), Some(true));
+        assert_eq!(snap.upstream_failures, 3);
+    }
+
+    #[tokio::test]
+    async fn retries_servfail_on_next_upstream_but_returns_nxdomain_immediately() {
+        let first_hits = Arc::new(AtomicU64::new(0));
+        let second_hits = Arc::new(AtomicU64::new(0));
+
+        // Fake upstream 1: returns SERVFAIL for retry.example, NXDOMAIN for missing.example.
+        let sock1 = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr1 = sock1.local_addr().unwrap();
+        let h1 = Arc::clone(&first_hits);
+        let task1 = tokio::spawn(async move {
+            let mut buf = [0u8; 512];
+            for _ in 0..4 {
+                if let Ok((len, peer)) = timeout(Duration::from_secs(2), sock1.recv_from(&mut buf))
+                    .await
+                    .unwrap_or(Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "done",
+                    )))
+                {
+                    h1.fetch_add(1, Ordering::Relaxed);
+                    let req = Message::from_bytes(&buf[..len]).unwrap();
+                    let q = req.queries[0].clone();
+                    let code = if q.name.to_ascii().contains("missing.example") {
+                        ResponseCode::NXDomain
+                    } else {
+                        ResponseCode::ServFail
+                    };
+                    let resp = build_error_response(req.metadata.id, Some(&q), code);
+                    let _ = sock1.send_to(&encode_message(&resp).unwrap(), peer).await;
+                } else {
+                    break;
+                }
+            }
+        });
+
+        // Fake upstream 2: returns NOERROR A 192.0.2.42.
+        let sock2 = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr2 = sock2.local_addr().unwrap();
+        let h2 = Arc::clone(&second_hits);
+        let task2 = tokio::spawn(async move {
+            let mut buf = [0u8; 512];
+            if let Ok(Ok((len, peer))) =
+                timeout(Duration::from_secs(2), sock2.recv_from(&mut buf)).await
+            {
+                h2.fetch_add(1, Ordering::Relaxed);
+                let req = Message::from_bytes(&buf[..len]).unwrap();
+                let q = req.queries[0].clone();
+                let resp =
+                    build_rewrite_response(&req, &q, IpAddr::V4(Ipv4Addr::new(192, 0, 2, 42)), 60);
+                let _ = sock2.send_to(&encode_message(&resp).unwrap(), peer).await;
+            }
+        });
+
+        let mut cfg = DnsConfig::loopback(0, vec![addr1, addr2]);
+        cfg.upstream.max_retries = 0;
+        let server = DnsServer::bind(cfg, PolicySnapshot::allow_all())
+            .await
+            .unwrap();
+        let handle = server.handle();
+        let srv_addr = handle.local_addr();
+        let srv_task = tokio::spawn(async move { server.serve().await });
+
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut buf = [0u8; 512];
+
+        // 1. SERVFAIL on upstream 1 retries upstream 2 and succeeds.
+        let mut q1 = Message::new(10, MessageType::Query, OpCode::Query);
+        q1.add_query(Query::query(
+            Name::from_ascii("retry.example.").unwrap(),
+            RecordType::A,
+        ));
+        client
+            .send_to(&encode_message(&q1).unwrap(), srv_addr)
+            .await
+            .unwrap();
+        let (n1, _) = timeout(Duration::from_secs(2), client.recv_from(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        let r1 = Message::from_bytes(&buf[..n1]).unwrap();
+        assert_eq!(r1.metadata.response_code, ResponseCode::NoError);
+        assert_eq!(r1.answers.len(), 1);
+        assert_eq!(second_hits.load(Ordering::Relaxed), 1);
+
+        // 2. NXDOMAIN on upstream 1 returns immediately without querying upstream 2.
+        let mut q2 = Message::new(11, MessageType::Query, OpCode::Query);
+        q2.add_query(Query::query(
+            Name::from_ascii("missing.example.").unwrap(),
+            RecordType::A,
+        ));
+        client
+            .send_to(&encode_message(&q2).unwrap(), srv_addr)
+            .await
+            .unwrap();
+        let (n2, _) = timeout(Duration::from_secs(2), client.recv_from(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        let r2 = Message::from_bytes(&buf[..n2]).unwrap();
+        assert_eq!(r2.metadata.response_code, ResponseCode::NXDomain);
+        assert_eq!(second_hits.load(Ordering::Relaxed), 1);
+        assert_eq!(first_hits.load(Ordering::Relaxed), 2);
+
+        handle.shutdown();
+        let _ = srv_task.await;
+        task1.abort();
+        task2.abort();
     }
 }

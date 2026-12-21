@@ -23,10 +23,12 @@
   <h2>Health</h2>
   <p>
     Status:
-    {% if healthy %}
+    {% if health_idle %}
+    <span class="badge badge-warn">Idle (no upstream checks yet)</span>
+    {% else if healthy %}
     <span class="badge badge-allow">Healthy</span>
     {% else %}
-    <span class="badge badge-warn">Degraded (upstream failures detected)</span>
+    <span class="badge badge-warn">Degraded (recent upstream failure)</span>
     {% endif %}
     | Policy revision: <strong>{{ revision }}</strong>
   </p>

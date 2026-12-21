@@ -127,12 +127,18 @@
   <section class="capability-card">
     <div class="capability-card-head">
       <h2>Antivirus &amp; Endpoint</h2>
+      {% if endpoint_scan_in_progress %}
+      <span class="badge badge-warn">Scanning</span>
+      {% else if endpoint_defs_loaded %}
+      <span class="badge badge-allow">Ready</span>
+      {% else %}
       <span class="badge badge-warn">Scanning unavailable</span>
+      {% endif %}
     </div>
-    <div class="capability-metric">Not scanned yet</div>
-    <p class="hint">Offline file scanning on this computer (separate from DNS). Definitions: not installed.</p>
+    <div class="capability-metric">{{ endpoint_status_metric }}</div>
+    <p class="hint">Offline file scanning on this computer (separate from DNS). {{ endpoint_defs_summary }}</p>
     <div class="capability-card-foot">
-      <a class="btn btn-secondary btn-sm" href="/endpoint">View status</a>
+      <a class="btn btn-secondary btn-sm" href="/endpoint">{% if endpoint_defs_loaded %}Open scanner{% else %}View status{% endif %}</a>
     </div>
   </section>
 
@@ -253,7 +259,9 @@
   <div class="health-grid">
     <div class="health-item">
       <span class="health-label">Upstream / internet</span>
-      {% if healthy %}
+      {% if health_idle %}
+      <span class="badge badge-warn">Idle</span>
+      {% else if healthy %}
       <span class="badge badge-allow">Healthy</span>
       {% else %}
       <span class="badge badge-warn">Degraded</span>

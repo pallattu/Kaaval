@@ -356,7 +356,14 @@ fn peer_status_with_expected(
         .and_then(|s| s.active_revision().ok())
         .unwrap_or(0);
     let metrics = state.metrics();
-    let dns_healthy = state.dns_handle.is_some() && metrics.upstream_failures == 0;
+    let recent_health = metrics.recent_upstream_health();
+    let health_state = match (state.dns_handle.is_some(), recent_health) {
+        (false, _) => "detached",
+        (true, Some(true)) => "healthy",
+        (true, Some(false)) => "degraded",
+        (true, None) => "idle",
+    };
+    let dns_healthy = state.dns_handle.is_some() && recent_health == Some(true);
     let security_lists = state
         .lists
         .lock()
@@ -379,8 +386,11 @@ fn peer_status_with_expected(
         .unwrap_or(0);
 
     let body = format!(
-        "{{\"revision\":{revision},\"dns_healthy\":{dns_healthy},\"security_lists\":{security_lists},\"allowed_queries\":{},\"blocked_queries\":{},\"security_blocks\":{}}}",
-        metrics.allowed_queries, metrics.blocked_queries, metrics.security_blocks
+        "{{\"revision\":{revision},\"dns_healthy\":{dns_healthy},\"health_state\":\"{health_state}\",\"security_lists\":{security_lists},\"allowed_queries\":{},\"blocked_queries\":{},\"security_blocks\":{},\"lifetime_upstream_failures\":{}}}",
+        metrics.allowed_queries,
+        metrics.blocked_queries,
+        metrics.security_blocks,
+        metrics.upstream_failures
     );
     (
         StatusCode::OK,

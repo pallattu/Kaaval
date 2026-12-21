@@ -96,6 +96,15 @@ where
 
     let mut stack: Vec<(PathBuf, usize)> = vec![(root.to_path_buf(), 0)];
 
+    const MAX_SKIPPED_DETAILS: usize = 500;
+    const MAX_QUEUE_LEN: usize = 50_000;
+    let push_skipped = |report: &mut ScanReport, path: PathBuf, reason: SkippedReason| {
+        if report.skipped.len() < MAX_SKIPPED_DETAILS {
+            report.skipped.push(SkippedEntry { path, reason });
+        }
+        report.incomplete = true;
+    };
+
     while let Some((path, depth)) = stack.pop() {
         if cancel.load(Ordering::Relaxed) {
             report.cancelled = true;
@@ -106,41 +115,33 @@ where
         let meta = match fs::symlink_metadata(&path) {
             Ok(m) => m,
             Err(err) => {
-                report.skipped.push(SkippedEntry {
+                push_skipped(
+                    &mut report,
                     path,
-                    reason: SkippedReason::Unreadable(err.to_string()),
-                });
-                report.incomplete = true;
+                    SkippedReason::Unreadable(err.to_string()),
+                );
                 continue;
             }
         };
 
         if meta.file_type().is_symlink() {
-            report.skipped.push(SkippedEntry {
-                path,
-                reason: SkippedReason::Symlink,
-            });
-            report.incomplete = true;
+            push_skipped(&mut report, path, SkippedReason::Symlink);
             continue;
         }
 
         if meta.is_dir() {
             if depth >= limits.max_depth {
-                report.skipped.push(SkippedEntry {
-                    path,
-                    reason: SkippedReason::DepthLimit,
-                });
-                report.incomplete = true;
+                push_skipped(&mut report, path, SkippedReason::DepthLimit);
                 continue;
             }
             let entries = match fs::read_dir(&path) {
                 Ok(iter) => iter,
                 Err(err) => {
-                    report.skipped.push(SkippedEntry {
+                    push_skipped(
+                        &mut report,
                         path,
-                        reason: SkippedReason::Unreadable(err.to_string()),
-                    });
-                    report.incomplete = true;
+                        SkippedReason::Unreadable(err.to_string()),
+                    );
                     continue;
                 }
             };
@@ -149,38 +150,34 @@ where
                 match entry {
                     Ok(e) => children.push(e.path()),
                     Err(err) => {
-                        report.skipped.push(SkippedEntry {
-                            path: path.clone(),
-                            reason: SkippedReason::Unreadable(err.to_string()),
-                        });
-                        report.incomplete = true;
+                        push_skipped(
+                            &mut report,
+                            path.clone(),
+                            SkippedReason::Unreadable(err.to_string()),
+                        );
                     }
                 }
             }
             // Deterministic traversal order.
             children.sort();
             for child in children.into_iter().rev() {
+                if stack.len() >= MAX_QUEUE_LEN {
+                    push_skipped(&mut report, child, SkippedReason::FileLimit);
+                    break;
+                }
                 stack.push((child, depth + 1));
             }
             continue;
         }
 
         if !meta.is_file() {
-            report.skipped.push(SkippedEntry {
-                path,
-                reason: SkippedReason::NotRegularFile,
-            });
-            report.incomplete = true;
+            push_skipped(&mut report, path, SkippedReason::NotRegularFile);
             continue;
         }
 
         if report.files_scanned >= limits.max_files {
-            report.skipped.push(SkippedEntry {
-                path,
-                reason: SkippedReason::FileLimit,
-            });
-            report.incomplete = true;
-            continue;
+            push_skipped(&mut report, path, SkippedReason::FileLimit);
+            break;
         }
 
         let size = meta.len();
@@ -335,6 +332,30 @@ mod tests {
             .skipped
             .iter()
             .any(|s| s.reason == SkippedReason::Symlink));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stops_promptly_at_file_limit_without_collecting_rest_of_tree() {
+        let dir = temp_dir("wide-limit");
+        for i in 0..20 {
+            fs::write(dir.join(format!("f{i:02}.txt")), b"benign").expect("write");
+        }
+        let db = test_db();
+        let limits = ScanLimits {
+            max_files: 3,
+            max_file_bytes: 1024,
+            max_depth: 4,
+        };
+        let cancel = AtomicBool::new(false);
+        let report = scan_path(&dir, &db, &limits, &cancel, |_| {});
+
+        assert_eq!(report.files_scanned, 3);
+        assert!(report.incomplete);
+        assert!(!report.is_clean());
+        assert_eq!(report.skipped.len(), 1);
+        assert_eq!(report.skipped[0].reason, SkippedReason::FileLimit);
 
         let _ = fs::remove_dir_all(&dir);
     }

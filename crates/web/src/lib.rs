@@ -839,6 +839,7 @@ struct StatusTemplate {
     active_nav: &'static str,
     csrf_token: String,
     healthy: bool,
+    health_idle: bool,
     revision: u64,
     allowed_queries: u64,
     blocked_queries: u64,
@@ -1711,13 +1712,15 @@ fn render_status_page(
         })
         .collect();
 
+    let recent_health = metrics.recent_upstream_health();
     render_html(
         StatusTemplate {
             title: "Resolver status",
             authenticated: true,
             active_nav: "status",
             csrf_token: session.csrf_token.clone(),
-            healthy: metrics.upstream_failures == 0,
+            healthy: recent_health.unwrap_or(false),
+            health_idle: recent_health.is_none(),
             revision,
             allowed_queries: metrics.allowed_queries,
             blocked_queries: metrics.blocked_queries,
@@ -3229,7 +3232,7 @@ mod tests {
         )
         .await;
         assert!(page_after_sched.contains("value=\"12\""));
-        assert!(page_after_sched.contains("Ready to run its next scheduled scan."));
+        assert!(page_after_sched.contains("Inactive ("));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
