@@ -20,6 +20,7 @@ cp -R "$REPO_ROOT/apps/macos/dist/Kaaval.app" "$STAGE_DIR/"
 cp "$REPO_ROOT/packaging/launchd/install-macos.sh" "$STAGE_DIR/helpers/"
 cp "$REPO_ROOT/packaging/launchd/uninstall-macos.sh" "$STAGE_DIR/helpers/"
 cp "$REPO_ROOT/packaging/helpers/host-dns.sh" "$STAGE_DIR/helpers/"
+cp "$REPO_ROOT/packaging/helpers/dns-watchdog.sh" "$STAGE_DIR/helpers/"
 ln -s /Applications "$STAGE_DIR/Applications"
 
 if [[ -n "${APPLE_SIGN_IDENTITY:-}" ]]; then
