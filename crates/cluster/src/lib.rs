@@ -2,6 +2,7 @@
 
 pub mod enrollment;
 pub mod pairing;
+pub mod qr;
 
 use std::collections::BTreeMap;
 use std::fmt;

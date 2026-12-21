@@ -385,7 +385,7 @@ These tasks support all household protection capabilities. DNS redundancy keeps 
 
 #### Phase 5 — Optional mobile administration
 
-- [ ] **NK-926** **P2 · Pair a phone by QR code.** Have an authenticated desktop administrator display a single-use, expiring invitation with the host identity. Verify that identity in the app before granting access. Use an encrypted local connection and revocable per-device credentials. Reject replay, changed identities and revoked phones. Require no public CA, shared private key or system-wide trust change. *(Pure `AdminPairingInvite` and revocable credential registry added and tested in `crates/cluster/src/pairing.rs`; QR rendering and mobile app transport remain pending.)*
+- [ ] **NK-926** **P2 · Pair a phone by QR code.** Have an authenticated desktop administrator display a single-use, expiring invitation with the host identity. Verify that identity in the app before granting access. Use an encrypted local connection and revocable per-device credentials. Reject replay, changed identities and revoked phones. Require no public CA, shared private key or system-wide trust change. *(Pure `AdminPairingInvite`, revocable credential registry, and pure-Rust ISO 18004 SVG QR encoder added and tested in `crates/cluster/src/{pairing,qr}.rs`; mobile app transport remains pending.)*
 - [ ] **NK-927** **P2 · Add iOS and Android companions.** Let a paired parent review coverage and alerts, manage profiles and schedules, and pause family restrictions on home Wi-Fi. Test reconnection, loss of Wi-Fi and removal of a lost phone from the desktop. Desktop administration and filtering must keep working without either mobile app.
 
 ### v0.1 — Local DNS filtering
