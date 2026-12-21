@@ -70,6 +70,8 @@ struct EndpointTemplate {
     endpoint_configured: bool,
     signatures_revision: Option<u64>,
     signatures_rule_count: Option<usize>,
+    signatures_age_label: String,
+    signatures_stale: bool,
     rollback_available: bool,
     scan_in_progress: bool,
     active_target_path: String,
@@ -208,26 +210,49 @@ fn format_skipped_reason(reason: &kaaval_scanner::SkippedReason) -> String {
     }
 }
 
-fn endpoint_readiness(state: &WebState) -> (Option<u64>, Option<usize>, bool, bool) {
-    let (installed_rev, installed_rules, rollback_available) = match endpoint_defs_path(state) {
-        Some(path) => {
-            let mut prev = path.as_os_str().to_os_string();
-            prev.push(".prev");
-            let loaded = kaaval_signatures::SignatureDb::load_file(&path).ok();
-            (
-                loaded.as_ref().map(|db| db.revision),
-                loaded.as_ref().map(|db| db.rule_count()),
-                std::path::Path::new(&prev).exists(),
-            )
-        }
-        None => (None, None, false),
+const ENDPOINT_DEFS_STALE_SECS: i64 = 7 * 24 * 60 * 60;
+
+fn format_defs_age(updated_unix: Option<i64>, now_unix: i64) -> (String, bool) {
+    let Some(ts) = updated_unix else {
+        return ("age unknown".to_owned(), false);
     };
+    let age_secs = now_unix.saturating_sub(ts).max(0);
+    let is_stale = age_secs > ENDPOINT_DEFS_STALE_SECS;
+    let age_word = if age_secs >= 86_400 {
+        format!("{}d ago", age_secs / 86_400)
+    } else {
+        format_relative_age(ts, now_unix)
+    };
+    if is_stale {
+        (format!("updated {age_word}, stale"), true)
+    } else {
+        (format!("updated {age_word}"), false)
+    }
+}
+
+fn endpoint_readiness(state: &WebState) -> (Option<u64>, Option<usize>, Option<i64>, bool, bool) {
+    let (installed_rev, installed_rules, updated_unix, rollback_available) =
+        match endpoint_defs_path(state) {
+            Some(path) => {
+                let mut prev = path.as_os_str().to_os_string();
+                prev.push(".prev");
+                let loaded = kaaval_signatures::SignatureDb::load_file(&path).ok();
+                (
+                    loaded.as_ref().map(|db| db.revision),
+                    loaded.as_ref().map(|db| db.rule_count()),
+                    loaded.as_ref().and_then(|db| db.updated_unix()),
+                    std::path::Path::new(&prev).exists(),
+                )
+            }
+            None => (None, None, None, false),
+        };
     let scan_in_progress = state
         .endpoint_scan_in_progress
         .load(std::sync::atomic::Ordering::Relaxed);
     (
         installed_rev,
         installed_rules,
+        updated_unix,
         rollback_available,
         scan_in_progress,
     )
@@ -509,8 +534,13 @@ pub(crate) async fn endpoint_page(
         .and_then(|s| s.get_setting(KAAVAL_ROLE_SETTING).ok().flatten())
         .unwrap_or_default();
     let endpoint_configured = state.endpoint_dir.is_some();
-    let (installed_rev, installed_rules, rollback_available, scan_in_progress) =
-        endpoint_readiness(&state);
+    let (
+        installed_rev,
+        installed_rules,
+        installed_updated_unix,
+        rollback_available,
+        scan_in_progress,
+    ) = endpoint_readiness(&state);
     let quarantine_items = match endpoint_quarantine_dir(&state) {
         Some(qdir) => kaaval_quarantine::QuarantineStore::open(&qdir)
             .ok()
@@ -609,6 +639,8 @@ pub(crate) async fn endpoint_page(
     let quick_folders = discover_quick_scan_folders(state.endpoint_dir.as_deref());
     let schedule = load_endpoint_schedule(&state);
     let now_unix = state.wall_clock.unix_secs();
+    let (signatures_age_label, signatures_stale) =
+        format_defs_age(installed_updated_unix, now_unix);
     let on_battery = detect_on_battery();
     let schedule_status = match schedule.evaluate(now_unix, on_battery) {
         kaaval_scanner::schedule::ScheduleDecision::Disabled => {
@@ -651,6 +683,8 @@ pub(crate) async fn endpoint_page(
             endpoint_configured,
             signatures_revision,
             signatures_rule_count,
+            signatures_age_label,
+            signatures_stale,
             rollback_available,
             scan_in_progress,
             active_target_path,
@@ -2755,11 +2789,15 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
     };
     let recent_health =
         metrics.recent_upstream_health_at(now_unix, kaaval_dns::HEALTH_MAX_AGE_SECS);
-    let (ep_rev, ep_rules, _ep_rb, endpoint_scan_in_progress) = endpoint_readiness(&state);
+    let (ep_rev, ep_rules, ep_updated_unix, _ep_rb, endpoint_scan_in_progress) =
+        endpoint_readiness(&state);
     let endpoint_defs_loaded = ep_rev.is_some();
+    let (ep_age_label, _ep_stale) = format_defs_age(ep_updated_unix, now_unix);
     let endpoint_defs_summary = match (ep_rev, ep_rules) {
-        (Some(rev), Some(rules)) => format!("Definitions: rev {rev} ({rules} rules)."),
-        (Some(rev), None) => format!("Definitions: rev {rev}."),
+        (Some(rev), Some(rules)) => {
+            format!("Definitions: rev {rev} ({rules} rules, {ep_age_label}).")
+        }
+        (Some(rev), None) => format!("Definitions: rev {rev} ({ep_age_label})."),
         (None, _) => "Definitions: not installed.".to_owned(),
     };
     let endpoint_status_metric = state
@@ -3593,13 +3631,18 @@ fn render_devices_page_with_filter(
         .map(|r| r.devices.into_iter().map(|d| (d.ip, d)).collect())
         .unwrap_or_default();
 
+    let last_scan_ts = state
+        .last_scan_unix
+        .load(std::sync::atomic::Ordering::Relaxed);
+    let now_unix = state.wall_clock.unix_secs();
+    let recency_cutoff = now_unix.saturating_sub(DEVICE_RECENCY_WINDOW_SECS);
     let seen_dns_devices: Vec<SeenDnsRow> = state
         .dns_handle
         .as_ref()
         .map(|h| {
             h.seen_clients()
                 .into_iter()
-                .filter(|(ip, _)| !saved_ips.contains(ip))
+                .filter(|(ip, ts)| !saved_ips.contains(ip) && *ts >= recency_cutoff)
                 .map(|(ip, _)| {
                     let suffix = match ip {
                         IpAddr::V4(v4) => format!(".{}", v4.octets()[3]),
@@ -3640,10 +3683,6 @@ fn render_devices_page_with_filter(
         .as_ref()
         .map(|h| h.seen_clients().into_iter().collect())
         .unwrap_or_default();
-    let last_scan_ts = state
-        .last_scan_unix
-        .load(std::sync::atomic::Ordering::Relaxed);
-    let now_unix = state.wall_clock.unix_secs();
     let (scan_ips, scan_gateway_ip): (std::collections::BTreeSet<IpAddr>, Option<IpAddr>) = state
         .last_scan
         .lock()

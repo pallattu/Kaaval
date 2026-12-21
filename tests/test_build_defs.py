@@ -37,6 +37,27 @@ class BuildDefsTests(unittest.TestCase):
         self.assertEqual(manifest["ruleCount"], 3)
         self.assertEqual(manifest["sha256"], hashlib.sha256(payload).hexdigest())
 
+    def test_excludes_unreviewed_and_retired_hashes_even_when_reviewed(self) -> None:
+        keep = "1" * 64
+        unreviewed = "2" * 64
+        retired_only = "3" * 64
+        retired_and_reviewed = "4" * 64
+
+        payload, manifest = build_defs.build_kvsig(
+            hashes=[keep, unreviewed, retired_only, retired_and_reviewed],
+            revision=4,
+            updated_iso="2026-12-21T00:00:00Z",
+            source_label="synthetic-review-test",
+            reviewed_hashes={keep, retired_and_reviewed},
+            retired_hashes={retired_only, retired_and_reviewed},
+        )
+        text = payload.decode("utf-8")
+        self.assertIn(f"h\t{keep}", text)
+        self.assertNotIn(f"h\t{unreviewed}", text)
+        self.assertNotIn(f"h\t{retired_only}", text)
+        self.assertNotIn(f"h\t{retired_and_reviewed}", text)
+        self.assertEqual(manifest["ruleCount"], 2)  # EICAR + keep only
+
 
 if __name__ == "__main__":
     unittest.main()

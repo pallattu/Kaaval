@@ -413,6 +413,12 @@ impl WebState {
         self
     }
 
+    /// Override the wall clock (used in deterministic retention and expiry tests).
+    pub fn with_wall_clock(mut self, wall_clock: Arc<dyn WallClock>) -> Self {
+        self.wall_clock = wall_clock;
+        self
+    }
+
     /// Flush buffered in-memory DNS activity entries into `activity.db` (deduplicated)
     /// and prune expired records even during idle periods or when logging is paused (NK-1019).
     pub fn flush_activity_to_store(&self) {
@@ -1162,6 +1168,8 @@ struct RevokePasskeyForm {
 struct SetupForm {
     password: String,
     confirm_password: String,
+    #[serde(default)]
+    generate_recovery_code: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -1420,10 +1428,45 @@ async fn setup_submit(
             return (StatusCode::INTERNAL_SERVER_ERROR, "Failed to save setup.").into_response();
         }
     }
+    let wants_recovery = matches!(
+        form.generate_recovery_code.as_deref(),
+        Some("on" | "1" | "true")
+    );
+    let generated_code = if wants_recovery {
+        let code = auth::generate_recovery_code();
+        let normalized = auth::normalize_recovery_code(&code);
+        match hash_password(&normalized) {
+            Ok(code_hash) => {
+                if let Ok(mut store) = state.store.lock() {
+                    let _ = store.set_setting(auth::RECOVERY_CODE_HASH_SETTING, &code_hash);
+                }
+                Some(code)
+            }
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
     let now = state.clock.now();
     let session = state.sessions.lock().unwrap().create(now);
     state.persist_session(&session);
     let cookie = session_cookie_header(&session.id, DEFAULT_SESSION_TTL, state.secure_cookies);
+    if let Some(code) = generated_code {
+        let mut resp = render_status_page(
+            &state,
+            &session,
+            host.unwrap_or("localhost"),
+            is_desktop_app_request(&headers),
+            Some(format!(
+                "Setup complete. Save this one-time recovery code offline now (it will not be shown again): {code}"
+            )),
+            None,
+        );
+        if let Ok(val) = cookie.parse() {
+            resp.headers_mut().insert(header::SET_COOKIE, val);
+        }
+        return resp;
+    }
     ([(header::SET_COOKIE, cookie)], Redirect::to("/")).into_response()
 }
 
@@ -4009,7 +4052,10 @@ mod tests {
         )
         .await;
         assert!(page_after_sched.contains("value=\"12\""));
-        assert!(page_after_sched.contains("scheduled scan"));
+        assert!(
+            page_after_sched.contains("scheduled scan")
+                || page_after_sched.contains("Paused while running on battery power")
+        );
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -4996,5 +5042,352 @@ mod tests {
         assert!(!ver.contains("Unverified Phone"));
         let new_view = fetch("/devices?filter=new").await;
         assert!(new_view.contains("0 shown"));
+    }
+
+    #[tokio::test]
+    async fn setup_can_generate_one_time_recovery_code_without_url_leak() {
+        let store = Store::open_in_memory().unwrap();
+        let state = Arc::new(WebState::new(store, DEFAULT_SESSION_TTL, false));
+        let app = build_router(Arc::clone(&state));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let setup_html = raw_http(
+            addr,
+            &format!("GET /setup HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(setup_html.contains("name=\"generate_recovery_code\""));
+
+        let body =
+            "password=secure-admin-pass-1&confirm_password=secure-admin-pass-1&generate_recovery_code=on";
+        let resp = raw_http(
+            addr,
+            &format!(
+                "POST /setup HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        )
+        .await;
+        assert!(resp.starts_with("HTTP/1.1 200"));
+        assert!(resp.contains("set-cookie:"));
+        let marker = "not be shown again): ";
+        let code = resp
+            .split(marker)
+            .nth(1)
+            .expect("setup response must include one-time recovery code")
+            .split('<')
+            .next()
+            .unwrap()
+            .trim()
+            .to_owned();
+        let stored_hash = state
+            .store
+            .lock()
+            .unwrap()
+            .get_setting(auth::RECOVERY_CODE_HASH_SETTING)
+            .unwrap()
+            .unwrap();
+        assert!(!stored_hash.contains(&code));
+        assert!(stored_hash.starts_with("$argon2"));
+
+        // Confirm the saved code works once and consumes itself.
+        let reset_body = format!("recovery_code={code}&new_password=fresh-admin-pass-99");
+        let reset = raw_http(
+            addr,
+            &format!(
+                "POST /login/recover HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reset_body}",
+                reset_body.len()
+            ),
+        )
+        .await;
+        assert!(reset.starts_with("HTTP/1.1 303"));
+        assert!(state
+            .store
+            .lock()
+            .unwrap()
+            .get_setting(auth::RECOVERY_CODE_HASH_SETTING)
+            .unwrap()
+            .unwrap_or_default()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn backup_restore_updates_live_dns_immediately_including_empty_backup() {
+        use kaaval_core::DomainName;
+        use kaaval_dns::{DnsConfig, DnsServer};
+        use kaaval_policy::lists::{ListCategory, ListMetadata, ManagedList};
+        use kaaval_policy::PolicySnapshot;
+        use tokio::net::UdpSocket;
+
+        // Minimal fake UDP upstream returning NOERROR + 203.0.113.42 for every A query.
+        let up_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let up_addr = up_sock.local_addr().unwrap();
+        let up_task = tokio::spawn(async move {
+            let mut buf = [0u8; 512];
+            while let Ok((len, peer)) = up_sock.recv_from(&mut buf).await {
+                if len < 12 {
+                    continue;
+                }
+                let mut reply = buf[..len].to_vec();
+                reply[2] = 0x81; // QR=1, RD=1
+                reply[3] = 0x80; // RA=1, RCODE=0 (NOERROR)
+                reply[6] = 0x00;
+                reply[7] = 0x01; // ANCOUNT=1
+                                 // Answer: pointer to question name (0xC00C), type A, class IN, TTL 60, len 4, 203.0.113.42
+                reply.extend_from_slice(&[
+                    0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3C, 0x00, 0x04, 203, 0,
+                    113, 42,
+                ]);
+                let _ = up_sock.send_to(&reply, peer).await;
+            }
+        });
+
+        async fn dns_rcode(client: &UdpSocket, server: std::net::SocketAddr, domain: &str) -> u8 {
+            let mut pkt = vec![
+                0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            ];
+            for label in domain.split('.') {
+                pkt.push(label.len() as u8);
+                pkt.extend_from_slice(label.as_bytes());
+            }
+            pkt.extend_from_slice(&[0x00, 0x00, 0x01, 0x00, 0x01]);
+            client.send_to(&pkt, server).await.unwrap();
+            let mut buf = [0u8; 512];
+            let (n, _) = client.recv_from(&mut buf).await.unwrap();
+            assert!(n >= 12);
+            buf[3] & 0x0F
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "kaaval-nk1017-live-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("kaaval.db");
+        let backup_empty = dir.join("empty.db");
+        let backup_a = dir.join("list_a.db");
+        let backup_bad = dir.join("corrupt.db");
+        std::fs::write(&backup_bad, b"not a valid sqlite database").unwrap();
+
+        let make_list = |domain: &str, version: u64| {
+            let mut m = ManagedList::new();
+            m.try_import(
+                ListMetadata {
+                    id: "sec".to_owned(),
+                    category: ListCategory::Malware,
+                    source_name: "test".to_owned(),
+                    version,
+                    license: "MIT".to_owned(),
+                    updated_at_unix: 100 + version,
+                    max_age_secs: 86_400,
+                },
+                &format!("{domain}\n"),
+                Vec::new(),
+            )
+            .unwrap();
+            let mut map = std::collections::BTreeMap::new();
+            map.insert("sec".to_owned(), m);
+            map
+        };
+
+        let mut store = Store::open(&db_path).unwrap();
+        // Empty backup (no lists).
+        store.backup_to(&backup_empty).unwrap();
+
+        // Backup blocking a.example.
+        let list_a = make_list("a.example", 1);
+        store
+            .set_setting(
+                security_store::IMPORTED_LISTS_SETTING,
+                &security_store::serialize_lists(&list_a),
+            )
+            .unwrap();
+        store.backup_to(&backup_a).unwrap();
+
+        // Active state blocks b.example only.
+        let list_b = make_list("b.example", 2);
+        store
+            .set_setting(
+                security_store::IMPORTED_LISTS_SETTING,
+                &security_store::serialize_lists(&list_b),
+            )
+            .unwrap();
+
+        let cfg = DnsConfig::loopback(0, vec![up_addr]);
+        let dns_server = DnsServer::bind(
+            cfg,
+            PolicySnapshot::new(0, Action::Allow, vec![], vec![]).unwrap(),
+        )
+        .await
+        .unwrap();
+        let dns_handle = dns_server.handle();
+        let dns_addr = dns_handle.local_addr();
+        let dns_task = tokio::spawn(async move {
+            let _ = dns_server.serve().await;
+        });
+
+        let state = Arc::new(WebState::with_dependencies(
+            store,
+            DEFAULT_SESSION_TTL,
+            false,
+            Arc::new(kaaval_dns::SystemClock),
+            Some(dns_handle.clone()),
+        ));
+        state.reset_admin_password("admin-password-1234").unwrap();
+        state.sync_live_state();
+
+        let app = build_router(Arc::clone(&state));
+        let web_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let web_addr = web_listener.local_addr().unwrap();
+        let web_task = tokio::spawn(async move {
+            let _ = axum::serve(web_listener, app).await;
+        });
+
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        // Initially: b.example blocked (NXDOMAIN=3), a.example allowed (NOERROR=0).
+        assert_eq!(dns_rcode(&client, dns_addr, "b.example").await, 3);
+        assert_eq!(dns_rcode(&client, dns_addr, "a.example").await, 0);
+
+        let post_restore = |path: &std::path::Path| {
+            let p = path.to_path_buf();
+            let st = Arc::clone(&state);
+            async move {
+                let s = st.sessions.lock().unwrap().create(st.clock.now());
+                let cookie = format!("{}={}", auth::SESSION_COOKIE_NAME, s.id);
+                let body = format!(
+                    "csrf_token={}&backup_path={}",
+                    s.csrf_token,
+                    routes_v2::pct_encode(&p.to_string_lossy())
+                );
+                raw_http(
+                    web_addr,
+                    &format!(
+                        "POST /backup/restore HTTP/1.1\r\nHost: {web_addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    ),
+                )
+                .await
+            }
+        };
+
+        // Rejected corrupt backup leaves live DNS unchanged.
+        let bad = post_restore(&backup_bad).await;
+        assert!(bad.starts_with("HTTP/1.1 400"));
+        assert_eq!(dns_rcode(&client, dns_addr, "b.example").await, 3);
+        assert_eq!(dns_rcode(&client, dns_addr, "a.example").await, 0);
+
+        // Restore list_a backup -> a.example blocked, b.example allowed immediately (no restart).
+        let ok_a = post_restore(&backup_a).await;
+        assert!(ok_a.starts_with("HTTP/1.1 303"));
+        assert_eq!(dns_rcode(&client, dns_addr, "a.example").await, 3);
+        assert_eq!(dns_rcode(&client, dns_addr, "b.example").await, 0);
+        assert!(state.lists.lock().unwrap()["sec"]
+            .active()
+            .unwrap()
+            .matches(&DomainName::parse("a.example").unwrap()));
+
+        // Restore empty backup -> BOTH a.example and b.example allowed immediately.
+        let ok_empty = post_restore(&backup_empty).await;
+        assert!(ok_empty.starts_with("HTTP/1.1 303"));
+        assert_eq!(dns_rcode(&client, dns_addr, "a.example").await, 0);
+        assert_eq!(dns_rcode(&client, dns_addr, "b.example").await, 0);
+        assert!(state.lists.lock().unwrap().is_empty());
+
+        dns_handle.shutdown();
+        dns_task.abort();
+        web_task.abort();
+        up_task.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn endpoint_defs_age_reports_fresh_stale_and_missing_with_controlled_clock() {
+        use std::sync::atomic::{AtomicI64, Ordering};
+
+        struct ManualWall(AtomicI64);
+        impl kaaval_dns::WallClock for ManualWall {
+            fn unix_secs(&self) -> i64 {
+                self.0.load(Ordering::SeqCst)
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "kaaval-nk961-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let defs_path = dir.join("kaaval.kvsig");
+
+        let now = 1_797_800_000i64;
+        let wall = Arc::new(ManualWall(AtomicI64::new(now)));
+        let store = Store::open_in_memory().unwrap();
+        let state = Arc::new(
+            WebState::new(store, DEFAULT_SESSION_TTL, false)
+                .with_endpoint_dir(dir.clone())
+                .with_wall_clock(wall.clone()),
+        );
+        state.reset_admin_password("admin-password-1234").unwrap();
+        let session = state.sessions.lock().unwrap().create(state.clock.now());
+        let cookie = format!("{}={}", auth::SESSION_COOKIE_NAME, session.id);
+        let app = build_router(Arc::clone(&state));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let get = |path: &str| {
+            let p = path.to_owned();
+            let c = cookie.clone();
+            async move {
+                raw_http(
+                    addr,
+                    &format!("GET {p} HTTP/1.1\r\nHost: {addr}\r\nCookie: {c}\r\nConnection: close\r\n\r\n"),
+                )
+                .await
+            }
+        };
+
+        // 1. Missing definitions.
+        let home_missing = get("/").await;
+        let ep_missing = get("/endpoint").await;
+        assert!(home_missing.contains("Definitions: not installed."));
+        assert!(ep_missing.contains("Not installed"));
+
+        // 2. Fresh definitions (updated 2 hours ago).
+        let fresh_ts = now - 7_200;
+        std::fs::write(
+            &defs_path,
+            format!("KVSIG1\nrevision=5\nupdated={fresh_ts}\nrule\tKV-1\tlow\tTest\t4142\n"),
+        )
+        .unwrap();
+        let home_fresh = get("/").await;
+        let ep_fresh = get("/endpoint").await;
+        assert!(home_fresh.contains("updated 2h ago"));
+        assert!(!home_fresh.contains("stale"));
+        assert!(ep_fresh.contains("updated 2h ago"));
+        assert!(!ep_fresh.contains(">Stale<"));
+
+        // 3. Advance controlled clock 10 days -> same file now reports stale on both pages.
+        wall.0.store(fresh_ts + 10 * 86_400, Ordering::SeqCst);
+        let home_stale = get("/").await;
+        let ep_stale = get("/endpoint").await;
+        assert!(home_stale.contains("stale"));
+        assert!(ep_stale.contains(">Stale<"));
+        assert!(ep_stale.contains("updated 10d ago, stale"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

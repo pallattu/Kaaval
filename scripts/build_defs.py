@@ -44,8 +44,27 @@ def build_kvsig(
     updated_iso: str,
     source_label: str,
     max_hashes: int = 50_000,
+    reviewed_hashes: set[str] | None = None,
+    retired_hashes: set[str] | None = None,
 ) -> tuple[bytes, dict]:
-    unique = sorted({h.strip().lower() for h in hashes if HEX64_RE.match(h.strip().lower())})
+    retired_norm = {h.strip().lower() for h in (retired_hashes or set()) if HEX64_RE.match(h.strip().lower())}
+    reviewed_norm = (
+        {h.strip().lower() for h in reviewed_hashes if HEX64_RE.match(h.strip().lower())}
+        if reviewed_hashes is not None
+        else None
+    )
+    unique = sorted(
+        {
+            h.strip().lower()
+            for h in hashes
+            if HEX64_RE.match(h.strip().lower())
+        }
+    )
+    unique = [
+        h
+        for h in unique
+        if h not in retired_norm and (reviewed_norm is None or h in reviewed_norm)
+    ]
     if EICAR_SHA256 in unique:
         unique.remove(EICAR_SHA256)
     selected = unique[:max_hashes]
@@ -88,6 +107,8 @@ def main() -> int:
     parser.add_argument("--live", action="store_true", help="Fetch MIT-licensed public SHA-256 hash lists.")
     parser.add_argument("--revision", type=int, default=1, help="Monotonic database revision number.")
     parser.add_argument("--max-hashes", type=int, default=50_000, help="Maximum feed hashes to embed.")
+    parser.add_argument("--reviewed", type=Path, help="Optional allowlist file of reviewed SHA-256 hashes (NK-965).")
+    parser.add_argument("--retired", type=Path, help="Optional file of retired/false-positive SHA-256 hashes (NK-965).")
     parser.add_argument("--out-db", type=Path, required=True, help="Output KVSIG1 file path.")
     parser.add_argument("--out-manifest", type=Path, required=True, help="Output JSON manifest path.")
     parser.add_argument("--now", default=None, help="Explicit UTC ISO-8601 timestamp.")
@@ -113,12 +134,24 @@ def main() -> int:
     else:
         parser.error("Pass --input <file> or --live")
 
+    reviewed_set = (
+        set(extract_sha256_lines(args.reviewed.read_text(encoding="utf-8", errors="ignore")))
+        if args.reviewed
+        else None
+    )
+    retired_set = (
+        set(extract_sha256_lines(args.retired.read_text(encoding="utf-8", errors="ignore")))
+        if args.retired
+        else None
+    )
     payload, manifest = build_kvsig(
         hashes=hashes,
         revision=args.revision,
         updated_iso=now_iso,
         source_label=source_label,
         max_hashes=args.max_hashes,
+        reviewed_hashes=reviewed_set,
+        retired_hashes=retired_set,
     )
     write_atomic(args.out_db, payload)
     write_atomic(args.out_manifest, (json.dumps(manifest, indent=2) + "\n").encode("utf-8"))

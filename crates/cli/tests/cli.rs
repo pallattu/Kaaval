@@ -465,3 +465,78 @@ fn firewall_preview_renders_atomic_table_and_rejects_bad_iface() {
     let bad = run(&["firewall-preview", "--wan", "eth0;drop", "--lan", "eth1"]);
     assert!(!bad.status.success());
 }
+
+#[test]
+fn reload_keeps_unknown_device_block_all_and_rejects_settings_read_failure() {
+    let dir = temp_dir("unk");
+    let cfg_path = dir.join("kaaval.conf");
+    let db_path = dir.join("kaaval.db");
+    let port = unused_loopback_port();
+    let upstream_port = unused_loopback_port();
+
+    let cfg = format!(
+        "listen = 127.0.0.1:{port}\nupstream = 127.0.0.1:{upstream_port}\ndb_path = kaaval.db\nstate_dir = state\n"
+    );
+    std::fs::write(&cfg_path, &cfg).unwrap();
+
+    let mut store = Store::open(&db_path).unwrap();
+    store
+        .set_setting("unknown_device_policy", "block_all")
+        .unwrap();
+    drop(store);
+
+    let mut child = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_kaaval"))
+            .args(["start", "--config", cfg_path.to_str().unwrap()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn kaaval start"),
+    );
+
+    let sock_path = dir.join("state").join("control.sock");
+    let mut ready = false;
+    for _ in 0..50 {
+        if sock_path.exists() {
+            let st = run(&["status", "--config", cfg_path.to_str().unwrap()]);
+            if st.status.success() {
+                ready = true;
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(ready, "daemon control socket did not become ready");
+
+    // Reload succeeds and keeps BlockAll loaded from SQLite.
+    let reload_ok = run(&["reload", "--config", cfg_path.to_str().unwrap()]);
+    assert!(reload_ok.status.success());
+
+    // Corrupt/drop the settings table so the next RELOAD cannot read unknown_device_policy.
+    // The daemon MUST reject reload and retain the last working policy.
+    let db_bytes_backup = std::fs::read(&db_path).unwrap();
+    {
+        let mut store = Store::open(&db_path).unwrap();
+        let _ = store.set_setting("unknown_device_policy", "block_all");
+    }
+    // Overwrite DB with an unreadable file to simulate a failed settings read on RELOAD.
+    std::fs::write(&db_path, b"corrupt-db-bytes").unwrap();
+    let reload_bad = run(&["reload", "--config", cfg_path.to_str().unwrap()]);
+    assert!(!reload_bad.status.success());
+    let stderr = String::from_utf8_lossy(&reload_bad.stderr);
+    assert!(
+        stderr.contains("rejected") || stderr.contains("failed") || stderr.contains("ERR"),
+        "expected reload rejection, got: {stderr}"
+    );
+
+    // Daemon stays alive on the previous working revision.
+    let st = run(&["status", "--config", cfg_path.to_str().unwrap()]);
+    assert!(st.status.success());
+
+    // Restore DB and stop cleanly.
+    std::fs::write(&db_path, &db_bytes_backup).unwrap();
+    let stopped = run(&["stop", "--config", cfg_path.to_str().unwrap()]);
+    assert!(stopped.status.success());
+    assert!(child.0.wait().unwrap().success());
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -177,9 +177,7 @@ impl Store {
     pub fn load_device_registry_with_policy(&self) -> Result<DeviceRegistry, StorageError> {
         let mut reg = self.load_device_registry()?;
         let block_all = self
-            .get_setting("unknown_device_policy")
-            .ok()
-            .flatten()
+            .get_setting("unknown_device_policy")?
             .is_some_and(|v| v.trim() == "block_all");
         if block_all {
             reg.set_unknown_policy(UnknownDevicePolicy::BlockAll);
@@ -531,5 +529,12 @@ mod policy_registry_tests {
                 .resolve_client("127.0.0.1".parse().unwrap())
                 .block_all
         );
+    }
+
+    #[test]
+    fn load_device_registry_with_policy_fails_on_settings_read_error() {
+        let store = Store::open_in_memory().unwrap();
+        store.conn.execute("DROP TABLE settings", []).unwrap();
+        assert!(store.load_device_registry_with_policy().is_err());
     }
 }

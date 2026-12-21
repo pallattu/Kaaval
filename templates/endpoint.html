@@ -28,7 +28,8 @@
     |
     Definitions:
     {% if let Some(rev) = signatures_revision %}
-    <strong>Loaded (rev {{ rev }}{% if let Some(cnt) = signatures_rule_count %}, {{ cnt }} rules{% endif %})</strong>
+    <strong>Loaded (rev {{ rev }}{% if let Some(cnt) = signatures_rule_count %}, {{ cnt }} rules{% endif %}, {{ signatures_age_label }})</strong>
+    {% if signatures_stale %}<span class="badge badge-warn">Stale</span>{% endif %}
     {% else %}
     <strong>Not installed</strong> <span class="badge badge-warn">Scanning unavailable</span>
     {% endif %}

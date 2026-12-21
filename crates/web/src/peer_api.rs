@@ -581,6 +581,17 @@ mod tests {
             })
             .unwrap();
 
+        // NK-1025: Store a recovery code hash in settings and confirm /api/peer/snapshot never leaks it.
+        state
+            .store
+            .lock()
+            .unwrap()
+            .set_setting(
+                crate::auth::RECOVERY_CODE_HASH_SETTING,
+                "$argon2id$v=19$m=19456,t=2,p=1$secret$hash",
+            )
+            .unwrap();
+
         // Snapshot exposes rules & revision without activity history or secrets.
         let snap =
             peer_snapshot_with_expected(state.clone(), headers.clone(), Some("cluster-tok-1"));
@@ -590,6 +601,8 @@ mod tests {
         assert!(snap_text.contains("\"blocked.example\""));
         assert!(!snap_text.contains("client_ip"));
         assert!(!snap_text.contains("password"));
+        assert!(!snap_text.contains("recovery_code"));
+        assert!(!snap_text.contains("$argon2"));
 
         // Laptop reconnects after missing update -> told to catch up.
         let ci = peer_checkin_with_expected(
@@ -620,5 +633,264 @@ mod tests {
             Some("cluster-tok-1"),
         );
         assert_eq!(revoked.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn activity_24h_cutoff_enforced_across_local_peer_idle_restart_pause_and_clear() {
+        use std::sync::atomic::{AtomicI64, Ordering};
+
+        struct ManualWall(AtomicI64);
+        impl kaaval_dns::WallClock for ManualWall {
+            fn unix_secs(&self) -> i64 {
+                self.0.load(Ordering::SeqCst)
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "kaaval-nk1019-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let act_path = dir.join("activity.db");
+
+        let t0: i64 = 1_700_000_000;
+        let ret = kaaval_storage::DEFAULT_ACTIVITY_RETENTION_SECS;
+        let wall = Arc::new(ManualWall(AtomicI64::new(t0)));
+
+        let mut act = kaaval_storage::ActivityStore::open(&act_path).unwrap();
+        let entry = |ts: i64, dom: &str| kaaval_storage::StoredActivityEntry {
+            node_id: "n1".to_owned(),
+            timestamp_unix: ts,
+            client_ip: "192.0.2.10".to_owned(),
+            profile_id: None,
+            domain: dom.to_owned(),
+            action: "allow".to_owned(),
+            reason: "Allowed".to_owned(),
+        };
+        act.record_batch(
+            &[
+                entry(t0 - ret - 1, "past.example"),
+                entry(t0 - ret, "edge.example"),
+                entry(t0 - ret + 1, "inside.example"),
+            ],
+            t0 - ret - 10,
+            ret * 2,
+            100,
+        )
+        .unwrap();
+
+        let mut store = Store::open_in_memory().unwrap();
+        store.set_setting(ACTIVITY_SYNC_SETTING, "true").unwrap();
+        let state = Arc::new(
+            WebState::new(store, Duration::from_secs(60), false)
+                .with_activity_store(act)
+                .with_wall_clock(wall.clone()),
+        );
+
+        let mut headers = HeaderMap::new();
+        headers.insert(header::AUTHORIZATION, "Bearer sync-tok".parse().unwrap());
+
+        // At t0: edge.example (exact cutoff) and inside.example visible; past.example gone.
+        let r1 = peer_activity_with_expected(
+            state.clone(),
+            headers.clone(),
+            ActivitySyncQuery {
+                since_unix: 0,
+                limit: 20,
+            },
+            Some("sync-tok"),
+        );
+        let b1 = String::from_utf8(to_bytes(r1.into_body(), 4096).await.unwrap().to_vec()).unwrap();
+        assert!(!b1.contains("past.example"));
+        assert!(b1.contains("edge.example"));
+        assert!(b1.contains("inside.example"));
+
+        let local1 = state
+            .activity_store
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .recent(t0, ret, 20)
+            .unwrap();
+        assert_eq!(local1.len(), 2);
+
+        // Advance clock by 2 seconds while completely idle (no new DNS traffic) and flush.
+        wall.0.store(t0 + 2, Ordering::SeqCst);
+        state.flush_activity_to_store();
+        drop(state);
+
+        // Reopen activity.db (restart) -> expired rows stay gone.
+        let mut reopened = kaaval_storage::ActivityStore::open(&act_path).unwrap();
+        let after_restart = reopened.recent(t0 + 2, ret, 20).unwrap();
+        assert!(after_restart.is_empty());
+        assert_eq!(reopened.count().unwrap(), 0);
+
+        // Record a fresh row, clear it, reopen -> stays gone.
+        reopened
+            .record_batch(&[entry(t0 + 2, "fresh.example")], t0 + 2, ret, 100)
+            .unwrap();
+        assert_eq!(reopened.count().unwrap(), 1);
+        reopened.clear().unwrap();
+        drop(reopened);
+
+        let reopened2 = kaaval_storage::ActivityStore::open(&act_path).unwrap();
+        assert_eq!(reopened2.count().unwrap(), 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn privacy_backup_and_peer_defaults_exclude_history_while_paused_blocking_continues() {
+        use kaaval_core::{Action, DomainPattern, Rule, RuleId, RuleScope};
+        use kaaval_dns::{DnsConfig, DnsServer, WallClock};
+        use tokio::net::UdpSocket;
+
+        let dir = std::env::temp_dir().join(format!(
+            "kaaval-nk863-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("kaaval.db");
+        let backup_path = dir.join("backup.db");
+
+        let mut store = Store::open(&db_path).unwrap();
+        store
+            .upsert_rule(Rule {
+                id: RuleId::new("blk-private").unwrap(),
+                scope: RuleScope::Household,
+                pattern: DomainPattern::parse("blocked-priv.example").unwrap(),
+                action: Action::Block,
+                note: None,
+            })
+            .unwrap();
+        let snap = store.load_effective_snapshot().unwrap();
+        let mut act = kaaval_storage::ActivityStore::open_in_memory().unwrap();
+        let now_unix = crate::SystemWallClock.unix_secs();
+        act.record_batch(
+            &[kaaval_storage::StoredActivityEntry {
+                node_id: "n1".to_owned(),
+                timestamp_unix: now_unix,
+                client_ip: "192.0.2.55".to_owned(),
+                profile_id: None,
+                domain: "private-browsing.example".to_owned(),
+                action: "allow".to_owned(),
+                reason: "Allowed".to_owned(),
+            }],
+            now_unix,
+            kaaval_storage::DEFAULT_ACTIVITY_RETENTION_SECS,
+            100,
+        )
+        .unwrap();
+        store.backup_to(&backup_path).unwrap();
+
+        // Policy backup must never contain activity.db browsing history.
+        let backup_bytes = std::fs::read(&backup_path).unwrap();
+        let backup_lossy = String::from_utf8_lossy(&backup_bytes);
+        assert!(!backup_lossy.contains("private-browsing.example"));
+
+        let up_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let up_addr = up_sock.local_addr().unwrap();
+        let dns_server = DnsServer::bind(DnsConfig::loopback(0, vec![up_addr]), snap)
+            .await
+            .unwrap();
+        let dns_handle = dns_server.handle();
+        let dns_addr = dns_handle.local_addr();
+        let dns_task = tokio::spawn(async move {
+            let _ = dns_server.serve().await;
+        });
+
+        let state = Arc::new(
+            WebState::with_dependencies(
+                store,
+                Duration::from_secs(60),
+                false,
+                Arc::new(kaaval_dns::SystemClock),
+                Some(dns_handle.clone()),
+            )
+            .with_activity_store(act),
+        );
+
+        let mut headers = HeaderMap::new();
+        headers.insert(header::AUTHORIZATION, "Bearer tok-863".parse().unwrap());
+
+        // Default peer status excludes browsing history; activity endpoint is 404 by default.
+        let st_resp = peer_status_with_expected(state.clone(), headers.clone(), Some("tok-863"));
+        assert_eq!(st_resp.status(), StatusCode::OK);
+        let st_body =
+            String::from_utf8(to_bytes(st_resp.into_body(), 4096).await.unwrap().to_vec()).unwrap();
+        assert!(!st_body.contains("private-browsing.example"));
+
+        let act_off = peer_activity_with_expected(
+            state.clone(),
+            headers.clone(),
+            ActivitySyncQuery {
+                since_unix: 0,
+                limit: 10,
+            },
+            Some("tok-863"),
+        );
+        assert_eq!(act_off.status(), StatusCode::NOT_FOUND);
+
+        // Wrong token rejected even if opt-in is turned on.
+        state
+            .store
+            .lock()
+            .unwrap()
+            .set_setting(ACTIVITY_SYNC_SETTING, "true")
+            .unwrap();
+        let bad_auth = peer_activity_with_expected(
+            state.clone(),
+            headers,
+            ActivitySyncQuery {
+                since_unix: 0,
+                limit: 10,
+            },
+            Some("different-token"),
+        );
+        assert_eq!(bad_auth.status(), StatusCode::UNAUTHORIZED);
+
+        // Pausing activity logging must NOT disable blocking, and must record zero new lookups.
+        dns_handle.set_activity_log_enabled(false);
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut pkt = vec![
+            0x33, 0x44, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+        for label in "blocked-priv.example".split('.') {
+            pkt.push(label.len() as u8);
+            pkt.extend_from_slice(label.as_bytes());
+        }
+        pkt.extend_from_slice(&[0x00, 0x00, 0x01, 0x00, 0x01]);
+        client.send_to(&pkt, dns_addr).await.unwrap();
+        let mut rbuf = [0u8; 512];
+        let (n, _) = client.recv_from(&mut rbuf).await.unwrap();
+        assert!(n >= 12);
+        assert_eq!(rbuf[3] & 0x0F, 3); // NXDOMAIN block still enforced!
+        assert!(dns_handle.activity_log().is_empty());
+
+        state.flush_activity_to_store();
+        assert_eq!(
+            state
+                .activity_store
+                .as_ref()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .count()
+                .unwrap(),
+            1
+        );
+
+        dns_handle.shutdown();
+        dns_task.abort();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

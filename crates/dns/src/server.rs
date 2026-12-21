@@ -1963,6 +1963,106 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn retries_truncated_udp_tcp_servfail_on_next_upstream() {
+        let tcp1_hits = Arc::new(AtomicU64::new(0));
+        let server2_hits = Arc::new(AtomicU64::new(0));
+
+        // Fake upstream 1: UDP replies with TC=1 (truncated), TCP replies with SERVFAIL.
+        let udp1 = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr1 = udp1.local_addr().unwrap();
+        let tcp1 = TcpListener::bind(addr1).await.unwrap();
+        let t1 = Arc::clone(&tcp1_hits);
+        let udp1_task = tokio::spawn(async move {
+            let mut buf = [0u8; 512];
+            if let Ok(Ok((len, peer))) =
+                timeout(Duration::from_secs(2), udp1.recv_from(&mut buf)).await
+            {
+                let req = Message::from_bytes(&buf[..len]).unwrap();
+                let mut resp = Message::response(req.metadata.id, OpCode::Query);
+                resp.metadata.truncation = true;
+                resp.metadata.recursion_desired = true;
+                resp.metadata.recursion_available = true;
+                resp.add_query(req.queries[0].clone());
+                let _ = udp1.send_to(&encode_message(&resp).unwrap(), peer).await;
+            }
+        });
+        let tcp1_task = tokio::spawn(async move {
+            if let Ok(Ok((mut stream, _))) = timeout(Duration::from_secs(2), tcp1.accept()).await {
+                let mut len_buf = [0u8; 2];
+                stream.read_exact(&mut len_buf).await.unwrap();
+                let mut qbuf = vec![0u8; u16::from_be_bytes(len_buf) as usize];
+                stream.read_exact(&mut qbuf).await.unwrap();
+                t1.fetch_add(1, Ordering::Relaxed);
+                let req = Message::from_bytes(&qbuf).unwrap();
+                let resp = build_error_response(
+                    req.metadata.id,
+                    req.queries.first(),
+                    ResponseCode::ServFail,
+                );
+                let wire = encode_message(&resp).unwrap();
+                let prefix = (wire.len() as u16).to_be_bytes();
+                let _ = stream.write_all(&prefix).await;
+                let _ = stream.write_all(&wire).await;
+            }
+        });
+
+        // Fake upstream 2: returns valid NOERROR A 192.0.2.77 over UDP.
+        let udp2 = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr2 = udp2.local_addr().unwrap();
+        let s2 = Arc::clone(&server2_hits);
+        let udp2_task = tokio::spawn(async move {
+            let mut buf = [0u8; 512];
+            if let Ok(Ok((len, peer))) =
+                timeout(Duration::from_secs(2), udp2.recv_from(&mut buf)).await
+            {
+                s2.fetch_add(1, Ordering::Relaxed);
+                let req = Message::from_bytes(&buf[..len]).unwrap();
+                let q = req.queries[0].clone();
+                let resp =
+                    build_rewrite_response(&req, &q, IpAddr::V4(Ipv4Addr::new(192, 0, 2, 77)), 60);
+                let _ = udp2.send_to(&encode_message(&resp).unwrap(), peer).await;
+            }
+        });
+
+        let mut cfg = DnsConfig::loopback(0, vec![addr1, addr2]);
+        cfg.upstream.max_retries = 0;
+        let server = DnsServer::bind(cfg, PolicySnapshot::allow_all())
+            .await
+            .unwrap();
+        let handle = server.handle();
+        let srv_addr = handle.local_addr();
+        let srv_task = tokio::spawn(async move { server.serve().await });
+
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut q = Message::new(42, MessageType::Query, OpCode::Query);
+        q.add_query(Query::query(
+            Name::from_ascii("tc-retry.example.").unwrap(),
+            RecordType::A,
+        ));
+        client
+            .send_to(&encode_message(&q).unwrap(), srv_addr)
+            .await
+            .unwrap();
+        let mut buf = [0u8; 512];
+        let (n, _) = timeout(Duration::from_secs(2), client.recv_from(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        let resp = Message::from_bytes(&buf[..n]).unwrap();
+        assert_eq!(resp.metadata.response_code, ResponseCode::NoError);
+        assert_eq!(resp.answers.len(), 1);
+        assert_eq!(tcp1_hits.load(Ordering::Relaxed), 1);
+        assert_eq!(server2_hits.load(Ordering::Relaxed), 1);
+        assert_eq!(handle.metrics().tcp_fallbacks, 1);
+
+        handle.shutdown();
+        let _ = srv_task.await;
+        udp1_task.abort();
+        tcp1_task.abort();
+        udp2_task.abort();
+    }
+
+    #[tokio::test]
     async fn allow_activity_recorded_only_after_non_empty_upstream_answer() {
         // Fake upstream: SERVFAIL for fail.example, empty NOERROR for empty.example,
         // NOERROR + A record for ok.example.

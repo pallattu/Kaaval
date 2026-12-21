@@ -83,6 +83,8 @@ impl std::error::Error for SignatureError {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignatureDb {
     pub revision: u64,
+    /// Optional `updated=` header value (RFC 3339 UTC timestamp or Unix seconds).
+    pub updated: Option<String>,
     pub rules: Vec<SignatureRule>,
     /// Exact SHA-256 file hashes mapped to metadata (`None` = compact feed entry).
     pub hashes: HashMap<[u8; 32], Option<HashRuleMeta>>,
@@ -92,9 +94,22 @@ impl SignatureDb {
     pub fn empty(revision: u64) -> Self {
         Self {
             revision,
+            updated: None,
             rules: Vec::new(),
             hashes: HashMap::new(),
         }
+    }
+
+    /// Parse the `updated=` header into Unix seconds, if present and valid.
+    pub fn updated_unix(&self) -> Option<i64> {
+        let raw = self.updated.as_deref()?.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        if let Ok(secs) = raw.parse::<i64>() {
+            return Some(secs);
+        }
+        parse_rfc3339_utc_secs(raw)
     }
 
     pub fn rule_count(&self) -> usize {
@@ -124,6 +139,7 @@ impl SignatureDb {
         }
 
         let mut revision: Option<u64> = None;
+        let mut updated: Option<String> = None;
         let mut rules = Vec::new();
         let mut hashes: HashMap<[u8; 32], Option<HashRuleMeta>> = HashMap::new();
 
@@ -140,7 +156,14 @@ impl SignatureDb {
                 revision = Some(parsed);
                 continue;
             }
-            if trimmed.starts_with("updated=") || trimmed.starts_with("source=") {
+            if let Some(val) = trimmed.strip_prefix("updated=") {
+                let v = val.trim();
+                if !v.is_empty() {
+                    updated = Some(v.to_owned());
+                }
+                continue;
+            }
+            if trimmed.starts_with("source=") {
                 continue;
             }
             if let Some(hex_digest) = trimmed.strip_prefix("h\t") {
@@ -222,6 +245,7 @@ impl SignatureDb {
             .ok_or_else(|| SignatureError::InvalidHeader("missing revision=<u64>".to_owned()))?;
         Ok(Self {
             revision,
+            updated,
             rules,
             hashes,
         })
@@ -400,6 +424,41 @@ pub fn sha256_hex(data: &[u8]) -> String {
     out
 }
 
+/// Parse strict `YYYY-MM-DDTHH:MM:SSZ` UTC timestamps into Unix seconds (zero dependencies).
+fn parse_rfc3339_utc_secs(s: &str) -> Option<i64> {
+    let bytes = s.as_bytes();
+    if bytes.len() < 20 || bytes[4] != b'-' || bytes[7] != b'-' || bytes[10] != b'T' {
+        return None;
+    }
+    if bytes[13] != b':' || bytes[16] != b':' || !s.ends_with('Z') {
+        return None;
+    }
+    let year: i64 = s[0..4].parse().ok()?;
+    let month: u32 = s[5..7].parse().ok()?;
+    let day: u32 = s[8..10].parse().ok()?;
+    let hour: i64 = s[11..13].parse().ok()?;
+    let min: i64 = s[14..16].parse().ok()?;
+    let sec: i64 = s[17..19].parse().ok()?;
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&min)
+        || !(0..=59).contains(&sec)
+    {
+        return None;
+    }
+    // Howard Hinnant's days_from_civil algorithm.
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let m = i64::from(month);
+    let d = i64::from(day);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + hour * 3_600 + min * 60 + sec)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -466,5 +525,17 @@ mod tests {
     fn missing_database_reports_missing_error() {
         let err = SignatureDb::load_file(Path::new("/nonexistent/kaaval-missing.kvsig"));
         assert_eq!(err, Err(SignatureError::Missing));
+    }
+
+    #[test]
+    fn parses_updated_header_rfc3339_and_unix_secs() {
+        let db_iso = SignatureDb::parse("KVSIG1\nrevision=1\nupdated=2026-12-20T00:00:00Z\n")
+            .expect("valid iso db");
+        assert_eq!(db_iso.updated_unix(), Some(1_797_724_800));
+        let db_unix =
+            SignatureDb::parse("KVSIG1\nrevision=2\nupdated=1700000000\n").expect("valid unix db");
+        assert_eq!(db_unix.updated_unix(), Some(1_700_000_000));
+        let db_none = SignatureDb::parse("KVSIG1\nrevision=3\n").expect("no updated header");
+        assert_eq!(db_none.updated_unix(), None);
     }
 }
