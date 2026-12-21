@@ -5848,4 +5848,71 @@ mod tests {
         dns_handle.shutdown();
         dns_task.abort();
     }
+
+    #[tokio::test]
+    async fn wizard_resumes_at_saved_step_and_guide_guards_loopback() {
+        use kaaval_dns::{DnsConfig, DnsServer};
+        use kaaval_policy::PolicySnapshot;
+        use tokio::net::UdpSocket;
+
+        let up_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let up_addr = up_sock.local_addr().unwrap();
+        let dns_server = DnsServer::bind(
+            DnsConfig::loopback(0, vec![up_addr]),
+            PolicySnapshot::new(0, Action::Allow, vec![], vec![]).unwrap(),
+        )
+        .await
+        .unwrap();
+        let dns_handle = dns_server.handle();
+        let dns_task = tokio::spawn(async move {
+            let _ = dns_server.serve().await;
+        });
+
+        let store = Store::open_in_memory().unwrap();
+        let state = Arc::new(WebState::with_dependencies(
+            store,
+            DEFAULT_SESSION_TTL,
+            false,
+            Arc::new(kaaval_dns::SystemClock),
+            Some(dns_handle.clone()),
+        ));
+        state.reset_admin_password("admin-password-1234").unwrap();
+        let session = state.sessions.lock().unwrap().create(state.clock.now());
+        let cookie = format!("{}={}", auth::SESSION_COOKIE_NAME, session.id);
+        let app = build_router(Arc::clone(&state));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let get = |path: &str| {
+            let p = path.to_owned();
+            let c = cookie.clone();
+            async move {
+                raw_http(
+                    addr,
+                    &format!("GET {p} HTTP/1.1\r\nHost: {addr}\r\nCookie: {c}\r\nConnection: close\r\n\r\n"),
+                )
+                .await
+            }
+        };
+
+        // NK-902: Visiting step 3 persists the step; reopening /wizard resumes at step 3.
+        let s3 = get("/wizard?step=3").await;
+        assert!(s3.starts_with("HTTP/1.1 200"));
+        assert!(s3.contains("Step 3 of 4"));
+        let resumed = get("/wizard").await;
+        assert!(resumed.starts_with("HTTP/1.1 200"));
+        assert!(resumed.contains("Step 3 of 4"));
+
+        // NK-1005: Loopback-only DNS shows warning on /guide and never offers 0.0.0.0/127.0.0.1 for other devices.
+        let guide = get("/guide").await;
+        assert!(guide.starts_with("HTTP/1.1 200"));
+        assert!(guide.contains("Local-only mode active"));
+        assert!(guide.contains("Not reachable from other devices"));
+
+        dns_handle.shutdown();
+        dns_task.abort();
+    }
 }

@@ -26,6 +26,7 @@ pub const SAFE_SEARCH_SETTING: &str = "safe_search_profiles";
 pub const LOCAL_REWRITES_SETTING: &str = "local_dns_rewrites";
 pub const UNKNOWN_DEVICE_POLICY_SETTING: &str = "unknown_device_policy";
 pub const KAAVAL_ROLE_SETTING: &str = "kaaval_role_v1";
+pub const WIZARD_STEP_SETTING: &str = "wizard_step_v1";
 pub const ENDPOINT_SCHEDULE_SETTING: &str = "endpoint_scan_schedule_v1";
 pub const UPSTREAM_PRESET_SETTING: &str = "upstream_preset_v1";
 pub const ENDPOINT_DEFS_LAST_UPDATE_SETTING: &str = "endpoint_defs_last_update_unix";
@@ -4621,7 +4622,22 @@ pub(crate) async fn wizard_page(
     let Some(session) = current_session(&state, &headers) else {
         return Redirect::to("/login").into_response();
     };
-    let step = query.step.clamp(1, 4);
+    let step = if query.step == 0 {
+        state
+            .store
+            .lock()
+            .ok()
+            .and_then(|s| s.get_setting(WIZARD_STEP_SETTING).ok().flatten())
+            .and_then(|v| v.parse::<u8>().ok())
+            .map(|s| s.clamp(1, 4))
+            .unwrap_or(1)
+    } else {
+        let s = query.step.clamp(1, 4);
+        if let Ok(mut store) = state.store.lock() {
+            let _ = store.set_setting(WIZARD_STEP_SETTING, &s.to_string());
+        }
+        s
+    };
     let mode = match query.mode.trim() {
         "host" | "one-device" | "whole-home" => query.mode.trim().to_owned(),
         _ => "whole-home".to_owned(),

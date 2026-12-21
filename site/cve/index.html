@@ -127,6 +127,18 @@
               <option value="all">Include withdrawn</option>
             </select>
           </div>
+          <div class="filter-field">
+            <label for="f-version">Affected version</label>
+            <input id="f-version" name="version" type="text" placeholder="e.g. 1.2.0">
+          </div>
+          <div class="filter-field">
+            <label for="f-from">Updated from</label>
+            <input id="f-from" name="from" type="date">
+          </div>
+          <div class="filter-field">
+            <label for="f-to">Updated to</label>
+            <input id="f-to" name="to" type="date">
+          </div>
           <div class="filter-actions">
             <button type="submit" class="btn btn-primary">Search</button>
             <button type="button" class="btn btn-secondary" data-reset-filters>Reset</button>

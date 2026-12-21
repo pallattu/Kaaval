@@ -167,11 +167,28 @@
     const root = document.querySelector("[data-radar-overview]");
     if (!root) return;
 
+    const WINDOW_DAYS = 365;
+    const refMs = Date.parse(data.generatedAt || "") || Date.now();
+    const cutoffIso = new Date(refMs - WINDOW_DAYS * 86400 * 1000).toISOString().slice(0, 10);
+    const inWindow = (adv) => {
+      const dateStr = String(adv.updated || adv.published || "").slice(0, 10);
+      if (!dateStr) return true;
+      return dateStr >= cutoffIso;
+    };
     const active = data.advisories.filter((a) => a.status === "active");
-    const critical = active.filter((a) => a.severity === "critical" && a.kind === "vulnerability").length;
-    const kev = active.filter((a) => a.kev === true).length;
-    const malicious = active.filter((a) => a.kind === "malicious_package").length;
-    const ai = active.filter((a) => a.kind === "ai_alert").length;
+    const windowed = active.filter(inWindow);
+    const sources = Array.isArray(data.sources) ? data.sources : [];
+    const sourceUnavailable = (id) => {
+      const s = sources.find((x) => x.id === id);
+      return s && (s.status === "unavailable" || s.status === "error");
+    };
+
+    const critical = windowed.filter((a) => a.severity === "critical" && a.kind === "vulnerability").length;
+    const kev = sourceUnavailable("kev") ? "Unavailable" : windowed.filter((a) => a.kev === true).length;
+    const malicious = sourceUnavailable("osv") && sourceUnavailable("openssf-mal")
+      ? "Unavailable"
+      : windowed.filter((a) => a.kind === "malicious_package").length;
+    const ai = windowed.filter((a) => a.kind === "ai_alert").length;
     const withdrawn = data.advisories.filter((a) => a.status === "withdrawn").length;
 
     const setMetric = (name, val) => {
@@ -186,7 +203,7 @@
     const summary = root.querySelector("[data-radar-summary]");
     if (summary) {
       const modeLabel = data.catalogMode === "live" ? "live public" : "sample";
-      summary.textContent = `Showing ${active.length} active deduplicated ${modeLabel} records${withdrawn ? ` (${withdrawn} withdrawn record excluded from active counts)` : ""}. Generated ${data.generatedAt}.`;
+      summary.textContent = `Showing ${windowed.length} active deduplicated ${modeLabel} records in the last ${WINDOW_DAYS} days (${active.length} total active${withdrawn ? `, ${withdrawn} withdrawn excluded` : ""}). Generated ${data.generatedAt}.`;
     }
 
     renderStaleBanner(document.querySelector("[data-stale-banner]"), data.sources);
@@ -219,6 +236,9 @@
       kev: form.elements.namedItem("kev"),
       fix: form.elements.namedItem("fix"),
       status: form.elements.namedItem("status"),
+      version: form.elements.namedItem("version"),
+      from: form.elements.namedItem("from"),
+      to: form.elements.namedItem("to"),
     };
 
     const params = new URLSearchParams(window.location.search);
@@ -233,6 +253,9 @@
       const kev = fields.kev?.value || "";
       const fix = fields.fix?.value || "";
       const status = fields.status?.value || "active";
+      const version = (fields.version?.value || "").trim();
+      const fromDate = (fields.from?.value || "").trim();
+      const toDate = (fields.to?.value || "").trim();
 
       if (syncUrl) {
         const next = new URLSearchParams();
@@ -242,6 +265,9 @@
         if (kev) next.set("kev", kev);
         if (fix) next.set("fix", fix);
         if (status && status !== "active") next.set("status", status);
+        if (version) next.set("version", version);
+        if (fromDate) next.set("from", fromDate);
+        if (toDate) next.set("to", toDate);
         const qs = next.toString();
         window.history.replaceState(null, "", qs ? `?${qs}` : window.location.pathname);
       }
@@ -254,6 +280,10 @@
         if (kev === "false" && adv.kev) return false;
         if (fix === "true" && !adv.fixAvailable) return false;
         if (fix === "false" && adv.fixAvailable) return false;
+        const advDate = String(adv.updated || adv.published || "").slice(0, 10);
+        if (fromDate && (!advDate || advDate < fromDate)) return false;
+        if (toDate && (!advDate || advDate > toDate)) return false;
+        if (version && versionMatchesAdvisory(adv, version) !== "affected") return false;
         if (q) {
           const hay = [
             adv.id,
