@@ -13,7 +13,7 @@ NetKaaval protects a household through its network. A Mac or Linux computer can 
 | Capability | What a household administrator can do | Start here |
 | --- | --- | --- |
 | [Unified Kaaval app](#unified-kaaval-app) | Choose which protection modules to run and manage the household from one app. | NK-943 through NK-948 |
-| [Antivirus and endpoint protection](#antivirus-and-endpoint-protection) | Scan local files, review detections and restore quarantined files. | NK-949 through NK-956 |
+| [Antivirus and endpoint protection](#antivirus-and-endpoint-protection) | Build the [native Rust antivirus engine](#native-rust-antivirus-engine), scan files and review detections. | NK-949 through NK-956 and NK-960 through NK-971 |
 | [Privacy protection](#privacy-protection) | Control trackers, encrypted DNS and activity retention. | NK-957 through NK-959 |
 | [Home Dashboard and Capability-Based Navigation](#home-dashboard-and-capability-based-navigation) | Check household coverage and act on security, family rules, devices and alerts. | NK-714 through NK-724 |
 | [Network security](#network-security) | Block known malicious destinations for the whole household. | NK-801 through NK-805 |
@@ -61,16 +61,42 @@ Repeat with a family allow rule for `threat.example`. The security decision must
 
 - [x] **NK-943** **P0 · Extend the existing apps.** Package one Kaaval app per supported OS using NK-916 through NK-927. Integrate the current Mac and Ubuntu windows, tray or menu controls and dashboard. A family should never need a separate app for each module. Publish a platform support table before offering Windows or mobile features. *(Unified apps + `docs/platform-support.md` published.)*
 - [x] **NK-944** **P0 · Add role selection to the wizard.** Extend NK-902 with the four choices above. Preview required permissions and network effects, allow changes later and retain current settings. Test that personal and console-only installs leave household DNS untouched. *(4-role selector persisted under `kaaval_role_v1` via `POST /wizard/role` on `/wizard?step=1`.)*
-- [x] **NK-945** **P0 · Separate services inside the monorepo.** Share Rust policy, storage, threat intelligence and reporting across independently managed network, antivirus, detection and synchronization components. Keep privileged work outside the UI. Test service startup, stop, restart, update and rollback independently. An antivirus failure or closed window must leave DNS filtering available. *(Recorded in ADR 0007 and `docs/platform-support.md`: external scanning runs strictly out-of-process from DNS.)*
+- [x] **NK-945** **P0 · Separate services inside the monorepo.** Share Rust policy, storage, threat intelligence and reporting across independently managed network, antivirus, detection and synchronization components. Keep privileged work outside the UI. Test service startup, stop, restart, update and rollback independently. An antivirus failure or closed window must leave DNS filtering available. *(Retain service isolation when NK-960 supersedes the external scanner decision in ADR 0007.)*
 - [ ] **NK-946** **P1 · Manage enrolled computers centrally.** Extend NK-923 and NK-924 with authenticated enrollment, least-privilege roles, revocation, policy synchronization and last-known-good offline settings. Show device health, software versions, applied policy and last check-in. Require separate authorization for administration and backup DNS. Test a managed laptop that reconnects after missing an update.
 - [x] **NK-947** **P0 · Expand Home to six capabilities.** Extend NK-714 through NK-724 with **Network Security**, **Antivirus & Endpoint Protection**, **Parental Controls**, **Device Management**, **Threat Detection & Response** and **Privacy Protection**. Match cards to navigation and retain Activity & Reports and Settings. Show last scan and **Run scan** on Antivirus, plus tracker protection and **Manage privacy** on Privacy. Label unsupported, disabled, stale and unverified states clearly. *(Implemented 6-card Home, `/endpoint`, `/privacy`, and matching sidebar nav.)*
 - [ ] **NK-948** **P0 · Verify coverage by device.** Show network filtering, installed endpoint protection and management access separately. Test a household with an always-on Ubuntu server, a Mac administrator, a managed laptop and a TV using only DNS. Confirm that the TV never shows a file scan, the laptop cannot change household rules and the Mac can manage the server without running a second resolver.
 
 ## Antivirus and endpoint protection
 
+### Native Rust antivirus engine
+
+**Product direction.** Kaaval owns the scanning engine, detection logic and malware definition database. Implement them independently in the existing Rust workspace. Scans must work offline with local definitions. Do not copy ClamAV code, bundle or invoke an external antivirus engine, require third-party signatures or send files to a scanning service. Keep endpoint scanning isolated from DNS filtering (NK-945).
+
+- [ ] **NK-949** **P0 · Build Kaaval’s own Rust scanner.** Reopen the completed engine evaluation for the new direction. Deliver a working scan of a selected folder from the desktop app on macOS and Ubuntu with no external scanner installed. Verify a harmless test match, a benign file, an unreadable file and cancellation. Report incomplete coverage accurately and keep DNS available throughout.
+
+#### Architecture and dependencies
+
+- [ ] **NK-960** **P0 · Supersede [ADR 0007](specs/adr/0007-endpoint-scanning-engine.md).** Record the native Rust decision, mark the external adapter decision superseded and retain its history. Describe service isolation, permissions, local data handling, update ownership and supported platforms. Align the platform support table and contributor guidance.
+- [ ] **NK-961** **P0 · Remove ClamAV setup and detection.** Remove checks for `clamscan`, `clamd` and `freshclam`, external scanner adapters and install prompts from code, packages, setup and current user guides. Show native engine readiness, definition freshness and last completed scan on Home and `/endpoint`. Until implemented, display “Scanning unavailable”. Test clean installs and upgrades without changing other installed antivirus software.
+- [ ] **NK-962** **P0 · Require dependency approval.** Start with the Rust standard library, existing approved libraries and platform APIs. Require explicit maintainer approval before introducing any new third-party dependency. Document purpose, alternatives, license, security, maintenance, platform support and transitive impact in the review. Check manifest and lockfile changes in CI. Keep detection logic first-party even when a foundational library is approved.
+
+#### Native modules
+
+- [ ] **NK-963** **P0 · `kaaval-scanner`** — Implement bounded file and directory scans for NK-950 and NK-951. Return progress, cancellation and per-file outcomes. Test large files, inaccessible paths and link cycles without executing file contents.
+- [ ] **NK-964** **P0 · `kaaval-signatures`** — Define Kaaval’s versioned local signature format and matching engine. Return the matching rule ID and database revision. Test deterministic matches, near misses, invalid definitions and missing databases with harmless fixtures.
+- [ ] **NK-965** **P0 · `kaaval-intelligence`** — Maintain Kaaval’s own reviewed definitions and rules. Track authorship, provenance, revision, confidence and retirement. Require review and regression tests before publication. Provide a correction process for false positives.
+- [ ] **NK-966** **P1 · `kaaval-updater`** — Implement NK-952 for Kaaval’s signed definition releases. Verify authenticity and compatibility before atomic activation. Reject tampered or incomplete updates and retain a working database through outages and restarts.
+- [ ] **NK-967** **P1 · `kaaval-quarantine`** — Implement NK-953 with restricted local storage, authorized restore and deletion, and an audit trail. Verify recovery of a harmless test file without overwriting a newer file or changing device network access.
+- [ ] **NK-968** **P1 · `kaaval-heuristics`** — Flag suspicious file characteristics with explainable reasons and confidence. Distinguish an uncertain finding from a confirmed signature match. Test benign edge cases and require review before acting on uncertain findings.
+- [ ] **NK-969** **P2 · `kaaval-monitor`** — Use supported OS file events to request scans for NK-955. Test permission loss, event bursts, service restarts and missed events. Show degraded coverage when live monitoring is unavailable.
+- [ ] **NK-970** **P2 · `kaaval-behavior`** — Correlate local application and file events for NK-956. Use synthetic ransomware-like activity and routine bulk edits to test alert quality. Explain the evidence, group repeated alerts and require authorization for containment.
+
+#### Validation and release
+
+- [ ] **NK-971** **P1 · Measure detection quality and performance.** Maintain versioned benign and harmless synthetic test sets. Report matches, misses, false positives, skipped files, scan throughput, peak memory, CPU usage and DNS latency during scans on macOS and Ubuntu. Set release thresholds and test update rollback. Publish limitations and distinguish synthetic test results from real-world detection effectiveness.
+
 ### Initial file scanning
 
-- [x] **NK-949** **P0 · Evaluate an existing scanning engine.** Compare ClamAV and supported OS integrations before choosing an engine. Document licensing, distribution, platform coverage, privileges, update sources, resource use and coexistence with installed antivirus. Test with harmless fixtures. Record the decision before adding dependencies. *(Recorded in `specs/adr/0007-endpoint-scanning-engine.md`: optional external `clamscan` subprocess, no GPL linking.)*
 - [ ] **NK-950** **P1 · Add on-demand scans.** Offer file, folder, downloads, removable drive and full scans where permitted. Show progress, cancellation, detections, skipped files and reasons. A partial or failed scan must never report a clean device.
 - [ ] **NK-951** **P1 · Schedule scans.** Support recurring scans, missed runs after sleep, battery and resource limits, and a visible next run. Test that scanning does not interrupt DNS service.
 - [ ] **NK-952** **P1 · Update malware signatures automatically.** Verify updates before activation, retain the last good database, and surface version, freshness and retry controls. Test offline operation, interrupted downloads and rollback separately from DNS feed updates.
