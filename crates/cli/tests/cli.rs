@@ -134,6 +134,32 @@ fn scan_command_reports_missing_db_match_and_clean() {
     assert!(out.contains("KVL-CLI-1"));
     assert!(out.contains("STATUS: MATCHES_FOUND (1)"));
 
+    // NK-1014: empty folder returns EMPTY_FOLDER (exit 5), heuristic-only returns REVIEW_NEEDED (exit 4).
+    let empty_dir = dir.join("empty");
+    std::fs::create_dir_all(&empty_dir).unwrap();
+    let empty = run(&[
+        "scan",
+        "--path",
+        empty_dir.to_str().unwrap(),
+        "--signatures",
+        sig_path.to_str().unwrap(),
+    ]);
+    assert_eq!(empty.status.code(), Some(5));
+    assert!(String::from_utf8_lossy(&empty.stdout).contains("STATUS: EMPTY_FOLDER"));
+
+    let heur_dir = dir.join("heur");
+    std::fs::create_dir_all(&heur_dir).unwrap();
+    std::fs::write(heur_dir.join("invoice.pdf.exe"), b"harmless text").unwrap();
+    let heur = run(&[
+        "scan",
+        "--path",
+        heur_dir.to_str().unwrap(),
+        "--signatures",
+        sig_path.to_str().unwrap(),
+    ]);
+    assert_eq!(heur.status.code(), Some(4));
+    assert!(String::from_utf8_lossy(&heur.stdout).contains("STATUS: REVIEW_NEEDED"));
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -158,6 +184,36 @@ fn check_validates_good_config_and_rejects_bad_configs() {
     )
     .unwrap();
     let ok = run(&["check", "--config", cfg_path.to_str().unwrap()]);
+    assert!(ok.status.success());
+
+    // NK-1007: outage_policy accepts strict/recover and rejects invalid values.
+    std::fs::write(
+        &cfg_path,
+        format!(
+            "listen = 127.0.0.1:{port}\nupstream = 127.0.0.1:{upstream_port}\noutage_policy = strict\n"
+        ),
+    )
+    .unwrap();
+    assert!(run(&["check", "--config", cfg_path.to_str().unwrap()])
+        .status
+        .success());
+    std::fs::write(
+        &cfg_path,
+        format!(
+            "listen = 127.0.0.1:{port}\nupstream = 127.0.0.1:{upstream_port}\noutage_policy = strcit\n"
+        ),
+    )
+    .unwrap();
+    assert!(!run(&["check", "--config", cfg_path.to_str().unwrap()])
+        .status
+        .success());
+    std::fs::write(
+        &cfg_path,
+        format!(
+            "# synthetic test config\nlisten = 127.0.0.1:{port}\nupstream = 127.0.0.1:{upstream_port}\nblock_mode = nxdomain\n"
+        ),
+    )
+    .unwrap();
     assert!(
         ok.status.success(),
         "stderr: {}",

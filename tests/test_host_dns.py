@@ -399,6 +399,81 @@ class HostDnsRegressionTests(unittest.TestCase):
             self.assertEqual(env.load()["macos_services"]["Wi-Fi"], ["127.0.0.1"])
             self.assertTrue(backup.exists())
 
+            # Invalid outage_policy value must be rejected (exit 2), never silently default to recover.
+            bad_cfg = tmp / "bad.conf"
+            bad_cfg.write_text("upstream = 9.9.9.9:53\noutage_policy = strcit\n", encoding="utf-8")
+            wd_bad = env.run_watchdog("--service", "Wi-Fi", "--backup-file", str(backup), "--config", str(bad_cfg), "--auto-recover")
+            self.assertEqual(wd_bad.returncode, 2)
+            self.assertEqual(env.load()["macos_services"]["Wi-Fi"], ["127.0.0.1"])
+
+    def test_nk1003_uncertain_ownership_unknown_user_and_mixed_servers(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            env = FakeDnsEnv(tmp, "Darwin")
+            _write_exec(env.bin_dir / "launchctl", f"#!/usr/bin/env bash\necho \"launchctl $*\" >> '{env.calls_file}'\nexit 0\n")
+            _write_exec(env.bin_dir / "dscl", "#!/usr/bin/env bash\nexit 1\n")
+
+            app_dir = tmp / "app"
+            app_dir.mkdir()
+            plist = tmp / "dev.pallattu.kaaval.plist"
+            watchdog_plist = tmp / "dev.pallattu.kaaval-watchdog.plist"
+            bin_dest = tmp / "kaaval-bin"
+            plist.write_text("plist", encoding="utf-8")
+            bin_dest.write_text("bin", encoding="utf-8")
+            backup = app_dir / "dns-backup.json"
+            self.assertEqual(env.run_helper("apply", "--service", "Wi-Fi", "--dns", "127.0.0.1", "--backup-file", str(backup)).returncode, 0)
+
+            base_env = env.env()
+            base_env.update({
+                "KAAVAL_APP_DIR": str(app_dir),
+                "KAAVAL_PLIST_DEST": str(plist),
+                "KAAVAL_WATCHDOG_PLIST": str(watchdog_plist),
+                "KAAVAL_BIN_DEST": str(bin_dest),
+                "KAAVAL_HOST_DNS_HELPER": str(HOST_DNS),
+            })
+
+            # 1. Read DNS failure -> uninstall aborts and keeps service & backup intact.
+            env.update(read_fail=True)
+            rf = subprocess.run(["bash", str(UNINSTALL_MACOS)], env=base_env, text=True, capture_output=True, check=False)
+            self.assertNotEqual(rf.returncode, 0)
+            self.assertTrue(plist.exists())
+            self.assertTrue(backup.exists())
+
+            # 2. Legacy backup without ownership metadata -> uncertain -> uninstall aborts.
+            env.update(read_fail=False)
+            legacy = app_dir / "dns-backup.json"
+            legacy_txt = app_dir / "dns-backup.txt"
+            backup.unlink()
+            legacy_txt.write_text("192.0.2.53\n", encoding="utf-8")
+            lf = subprocess.run(["bash", str(UNINSTALL_MACOS)], env=base_env, text=True, capture_output=True, check=False)
+            self.assertNotEqual(lf.returncode, 0)
+            self.assertTrue(plist.exists())
+            self.assertTrue(legacy_txt.exists())
+            legacy_txt.unlink()
+
+            # 3. Unknown invoking user (no KAAVAL_APP_DIR / SUDO_USER / KAAVAL_USER) -> aborts safely.
+            nouser_env = env.env()
+            nouser_env.pop("SUDO_USER", None)
+            nouser_env.pop("KAAVAL_USER", None)
+            nouser_env.pop("KAAVAL_APP_DIR", None)
+            nouser_env.update({
+                "KAAVAL_PLIST_DEST": str(plist),
+                "KAAVAL_WATCHDOG_PLIST": str(watchdog_plist),
+                "KAAVAL_BIN_DEST": str(bin_dest),
+                "KAAVAL_HOST_DNS_HELPER": str(HOST_DNS),
+            })
+            nf = subprocess.run(["bash", str(UNINSTALL_MACOS)], env=nouser_env, text=True, capture_output=True, check=False)
+            self.assertNotEqual(nf.returncode, 0)
+            self.assertTrue(plist.exists())
+
+            # 4. Mixed server list preserves any extra DNS server the user added.
+            env.update(macos_services={"Wi-Fi": ["192.0.2.53"]})
+            self.assertEqual(env.run_helper("apply", "--service", "Wi-Fi", "--dns", "127.0.0.1", "--backup-file", str(legacy)).returncode, 0)
+            env.update(macos_services={"Wi-Fi": ["127.0.0.1", "198.51.100.77"]})
+            mf = subprocess.run(["bash", str(UNINSTALL_MACOS)], env=base_env, text=True, capture_output=True, check=False)
+            self.assertEqual(mf.returncode, 0, mf.stderr)
+            self.assertEqual(env.load()["macos_services"]["Wi-Fi"], ["192.0.2.53", "198.51.100.77"])
+
     def test_nk1003_uninstall_restores_before_unload_and_aborts_on_restore_failure(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)

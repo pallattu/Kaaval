@@ -32,6 +32,7 @@ pub struct AppConfig {
     pub state_dir: PathBuf,
     pub cache_max_entries: usize,
     pub cache_max_ttl_secs: u64,
+    pub outage_policy: String,
 }
 
 impl AppConfig {
@@ -68,6 +69,7 @@ impl AppConfig {
         let mut state_dir: Option<PathBuf> = None;
         let mut cache_max_entries: usize = 1024;
         let mut cache_max_ttl_secs: u64 = 3600;
+        let mut outage_policy: String = "recover".to_owned();
         let mut seen = BTreeSet::new();
 
         for (idx, line) in raw.lines().enumerate() {
@@ -241,6 +243,22 @@ impl AppConfig {
                         ))
                     })?;
                 }
+                "outage_policy" => {
+                    let lower = value.to_ascii_lowercase();
+                    match lower.as_str() {
+                        "recover" | "fail_open" | "auto_restore" => {
+                            outage_policy = "recover".to_owned();
+                        }
+                        "strict" | "fail_closed" | "keep_filtering" => {
+                            outage_policy = "strict".to_owned();
+                        }
+                        _ => {
+                            return Err(ConfigError::new(format!(
+                                "line {line_no}: outage_policy must be 'recover' or 'strict'"
+                            )));
+                        }
+                    }
+                }
                 unknown => {
                     return Err(ConfigError::new(format!(
                         "line {line_no}: unknown setting '{unknown}'"
@@ -287,6 +305,7 @@ impl AppConfig {
             state_dir: state_dir.unwrap_or_else(|| base_dir.join("state")),
             cache_max_entries,
             cache_max_ttl_secs,
+            outage_policy,
         };
         cfg.to_dns_config()
             .validate()

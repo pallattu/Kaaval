@@ -17,5 +17,6 @@ pub use server::{
     classify_protective_upstream, ActivityEntry, BlockResponseMode, ClientMapProfileResolver,
     DnsConfig, DnsError, DnsHandle, DnsMetricsSnapshot, DnsServer, ProfileResolver,
     StaticProfileResolver, UpstreamConfig, UpstreamSummary, UpstreamTlsConfig,
-    DEFAULT_ACTIVITY_RETENTION_SECS, DEFAULT_LOOPBACK_PORT, MAX_ACTIVITY_LOG_ENTRIES,
+    DEFAULT_ACTIVITY_RETENTION_SECS, DEFAULT_LOOPBACK_PORT, HEALTH_MAX_AGE_SECS,
+    MAX_ACTIVITY_LOG_ENTRIES,
 };

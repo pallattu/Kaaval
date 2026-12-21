@@ -394,13 +394,13 @@ check_ownership() {
   applied="$(echo "$parsed" | awk -F'\t' '$1=="APPLIED"{print $2}')"
   local target_svc="${saved_svc:-$fallback_svc}"
   if [[ -z "$target_svc" || -z "$applied" ]]; then
-    echo "not-owned"
-    return 10
+    echo "uncertain"
+    return 1
   fi
   local cur_json
   if ! cur_json="$(read_structured_dns "$target_svc" 2>/dev/null)"; then
-    echo "not-owned"
-    return 10
+    echo "uncertain"
+    return 1
   fi
   if python3 - "$cur_json" "$applied" <<'PY'
 import json, sys
@@ -443,6 +443,9 @@ do_restore() {
   fi
   validate_service "$target_svc"
 
+  local target_mode="$saved_mode"
+  local target_servers_json="$saved_servers_json"
+
   if [[ "$require_owned" -eq 1 ]]; then
     local own_rc=0
     check_ownership "$target_svc" "$backup" >/dev/null || own_rc=$?
@@ -450,17 +453,40 @@ do_restore() {
       echo "Kaaval no longer owns active DNS for '$target_svc'; leaving current manual settings untouched."
       return 0
     elif [[ "$own_rc" -eq 1 ]]; then
+      echo "Ownership of active DNS for '$target_svc' is uncertain; keeping service and backup intact." >&2
       return 1
+    fi
+    # Preserve any extra DNS servers the user added alongside applied_dns.
+    if [[ -n "$applied" ]]; then
+      local cur_json merged
+      if cur_json="$(read_structured_dns "$target_svc" 2>/dev/null)"; then
+        merged="$(python3 - "$cur_json" "$applied" "$saved_mode" "$saved_servers_json" <<'PY'
+import json, sys
+cur = json.loads(sys.argv[1])
+applied = sys.argv[2]
+saved_mode = sys.argv[3]
+saved_servers = json.loads(sys.argv[4])
+extras = [s for s in cur.get("servers", []) if s != applied and s not in saved_servers]
+if extras:
+    combined = list(saved_servers) + extras if saved_mode == "manual" else extras
+    print(json.dumps({"mode": "manual", "servers": combined}))
+else:
+    print(json.dumps({"mode": saved_mode, "servers": saved_servers}))
+PY
+)"
+        target_mode="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["mode"])' "$merged")"
+        target_servers_json="$(python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1])["servers"]))' "$merged")"
+      fi
     fi
   fi
 
   local servers=()
   while IFS= read -r ip_line; do
     [[ -n "$ip_line" ]] && servers+=("$ip_line")
-  done < <(python3 -c 'import json,sys; print("\n".join(json.loads(sys.argv[1])))' "$saved_servers_json")
+  done < <(python3 -c 'import json,sys; print("\n".join(json.loads(sys.argv[1])))' "$target_servers_json")
 
   local label="AUTO"
-  if [[ "$saved_mode" == "manual" ]]; then
+  if [[ "$target_mode" == "manual" ]]; then
     label="${servers[*]}"
   fi
 
@@ -479,13 +505,13 @@ do_restore() {
     return 1
   fi
 
-  if [[ "$saved_mode" == "auto" ]]; then
+  if [[ "$target_mode" == "auto" ]]; then
     apply_structured_dns "$target_svc" "auto" || return 1
   else
     apply_structured_dns "$target_svc" "manual" "${servers[@]}" || return 1
   fi
 
-  if ! verify_state_matches "$target_svc" "$saved_mode" "$saved_servers_json"; then
+  if ! verify_state_matches "$target_svc" "$target_mode" "$target_servers_json"; then
     echo "Rollback state verification failed for '$target_svc'; keeping backup at '$backup'." >&2
     return 1
   fi

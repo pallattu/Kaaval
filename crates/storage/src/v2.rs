@@ -173,6 +173,22 @@ impl Store {
         Ok(reg)
     }
 
+    /// Build a live [`DeviceRegistry`] including the saved `unknown_device_policy` (NK-1016).
+    pub fn load_device_registry_with_policy(&self) -> Result<DeviceRegistry, StorageError> {
+        let mut reg = self.load_device_registry()?;
+        let block_all = self
+            .get_setting("unknown_device_policy")
+            .ok()
+            .flatten()
+            .is_some_and(|v| v.trim() == "block_all");
+        if block_all {
+            reg.set_unknown_policy(UnknownDevicePolicy::BlockAll);
+        } else {
+            reg.set_unknown_policy(UnknownDevicePolicy::UseHouseholdDefault);
+        }
+        Ok(reg)
+    }
+
     /// Enable or clear a built-in service group toggle (e.g., `youtube`, `tiktok`, `roblox`).
     pub fn set_service_group(
         &mut self,

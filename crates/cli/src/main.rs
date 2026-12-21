@@ -179,33 +179,74 @@ fn run_scan(target: &Path, signatures_path: &Path) -> ExitCode {
             m.path.display()
         );
     }
-    if target.is_file() {
-        if let Ok(bytes) = std::fs::read(target) {
-            for h in kaaval_heuristics::inspect(target, &bytes) {
-                println!(
-                    "HEURISTIC (uncertain) code={} confidence={:?} reason={}",
-                    h.code, h.confidence, h.reason
-                );
+    let mut heuristic_count = 0usize;
+    if !report.cancelled {
+        let mut h_stack = vec![target.to_path_buf()];
+        let mut h_seen = 0usize;
+        while let Some(h_path) = h_stack.pop() {
+            if h_seen >= 200 || heuristic_count >= 50 {
+                break;
+            }
+            let Ok(meta) = std::fs::symlink_metadata(&h_path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                if let Ok(entries) = std::fs::read_dir(&h_path) {
+                    for e in entries.flatten() {
+                        if h_stack.len() >= 1_000 {
+                            break;
+                        }
+                        h_stack.push(e.path());
+                    }
+                }
+                continue;
+            }
+            if !meta.is_file() {
+                continue;
+            }
+            h_seen += 1;
+            if let Ok(bytes) = std::fs::read(&h_path) {
+                for h in kaaval_heuristics::inspect(&h_path, &bytes) {
+                    heuristic_count += 1;
+                    println!(
+                        "HEURISTIC (uncertain) code={} confidence={:?} path={} reason={}",
+                        h.code,
+                        h.confidence,
+                        h_path.display(),
+                        h.reason
+                    );
+                    if heuristic_count >= 50 {
+                        break;
+                    }
+                }
             }
         }
     }
     for s in &report.skipped {
         println!("SKIPPED path={} reason={:?}", s.path.display(), s.reason);
     }
-    if report.is_clean() {
-        println!("STATUS: CLEAN");
-        ExitCode::SUCCESS
-    } else if !report.matches.is_empty() {
-        println!("STATUS: MATCHES_FOUND ({})", report.matches.len());
-        ExitCode::from(2)
-    } else {
-        println!(
+    let status = kaaval_scanner::classify_scan_status(
+        report.files_scanned,
+        report.matches.len(),
+        heuristic_count,
+        report.skipped.len(),
+        report.incomplete,
+        report.cancelled,
+    );
+    match status.cli_label {
+        "MATCHES_FOUND" => println!("STATUS: MATCHES_FOUND ({})", report.matches.len()),
+        "REVIEW_NEEDED" => println!("STATUS: REVIEW_NEEDED (heuristics={heuristic_count})"),
+        "INCOMPLETE" => println!(
             "STATUS: INCOMPLETE (skipped={}, cancelled={})",
             report.skipped.len(),
             report.cancelled
-        );
-        ExitCode::from(3)
+        ),
+        other => println!("STATUS: {other}"),
     }
+    ExitCode::from(status.cli_exit_code)
 }
 
 fn run_update_defs(
@@ -552,7 +593,7 @@ fn run_start(config_path: &Path) -> ExitCode {
         overrides: store.load_overrides().unwrap_or_default(),
         utc_offset_secs: initial_utc_offset,
     };
-    let initial_registry = store.load_device_registry().ok();
+    let initial_registry = store.load_device_registry_with_policy().ok();
     let initial_rev = snapshot.revision();
     let socket_path = cfg.control_socket_path();
     let db_path = cfg.db_path.clone();

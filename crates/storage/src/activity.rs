@@ -158,6 +158,34 @@ impl ActivityStore {
         Ok(rows)
     }
 
+    /// Delete activity rows older than `retention_secs` relative to `now_unix` (NK-1019).
+    pub fn prune_expired(
+        &mut self,
+        now_unix: i64,
+        retention_secs: i64,
+    ) -> Result<usize, StorageError> {
+        let cutoff = now_unix.saturating_sub(retention_secs);
+        let removed = self.conn.execute(
+            "DELETE FROM activity_entries WHERE timestamp_unix < ?1",
+            params![cutoff],
+        )?;
+        Ok(removed)
+    }
+
+    /// Return entries with `timestamp_unix >= max(since_unix, now_unix - retention_secs)`
+    /// ordered oldest first for incremental peer sync, pruning expired rows first (NK-1019).
+    pub fn since_retained(
+        &mut self,
+        since_unix: i64,
+        now_unix: i64,
+        retention_secs: i64,
+        limit: usize,
+    ) -> Result<Vec<StoredActivityEntry>, StorageError> {
+        self.prune_expired(now_unix, retention_secs)?;
+        let effective_since = since_unix.max(now_unix.saturating_sub(retention_secs));
+        self.since(effective_since, limit)
+    }
+
     /// Return entries with `timestamp_unix >= since_unix` ordered oldest first for incremental peer sync.
     pub fn since(
         &mut self,
@@ -240,6 +268,11 @@ mod tests {
         let delta = store.since(5_050, 10).unwrap();
         assert_eq!(delta.len(), 1);
         assert_eq!(delta[0].domain, "b.example");
+
+        // NK-1019: Idle prune and retained peer reads enforce cutoff even for since_unix=0.
+        let retained = store.since_retained(0, 100_000, 86_400, 50).unwrap();
+        assert!(retained.is_empty());
+        assert_eq!(store.count().unwrap(), 0);
 
         store.clear().unwrap();
         assert_eq!(store.count().unwrap(), 0);

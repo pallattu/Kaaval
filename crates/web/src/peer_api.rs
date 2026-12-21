@@ -291,10 +291,19 @@ fn peer_activity_with_expected(
         )
             .into_response();
     };
+    let now_unix = state.wall_clock.unix_secs();
     let entries = act_store
         .lock()
         .ok()
-        .and_then(|mut s| s.since(query.since_unix, query.limit).ok())
+        .and_then(|mut s| {
+            s.since_retained(
+                query.since_unix,
+                now_unix,
+                kaaval_storage::DEFAULT_ACTIVITY_RETENTION_SECS,
+                query.limit,
+            )
+            .ok()
+        })
         .unwrap_or_default();
     let mut json = String::from("{\"entries\":[");
     for (idx, e) in entries.iter().enumerate() {
@@ -356,7 +365,10 @@ fn peer_status_with_expected(
         .and_then(|s| s.active_revision().ok())
         .unwrap_or(0);
     let metrics = state.metrics();
-    let recent_health = metrics.recent_upstream_health();
+    let recent_health = metrics.recent_upstream_health_at(
+        state.wall_clock.unix_secs(),
+        kaaval_dns::HEALTH_MAX_AGE_SECS,
+    );
     let health_state = match (state.dns_handle.is_some(), recent_health) {
         (false, _) => "detached",
         (true, Some(true)) => "healthy",
@@ -439,18 +451,32 @@ mod tests {
     async fn peer_activity_requires_both_token_and_opt_in_setting() {
         let store = Store::open_in_memory().unwrap();
         let mut act = kaaval_storage::ActivityStore::open_in_memory().unwrap();
+        let now = kaaval_dns::WallClock::unix_secs(&kaaval_dns::SystemWallClock);
+        let fresh_ts = now - 60;
+        let stale_ts = now - kaaval_storage::DEFAULT_ACTIVITY_RETENTION_SECS - 60;
         act.record_batch(
-            &[kaaval_storage::StoredActivityEntry {
-                node_id: "node-1".to_owned(),
-                timestamp_unix: 100,
-                client_ip: "192.0.2.5".to_owned(),
-                profile_id: Some("kids".to_owned()),
-                domain: "example.com".to_owned(),
-                action: "allow".to_owned(),
-                reason: "rule".to_owned(),
-            }],
-            100,
-            86_400,
+            &[
+                kaaval_storage::StoredActivityEntry {
+                    node_id: "node-1".to_owned(),
+                    timestamp_unix: stale_ts,
+                    client_ip: "192.0.2.5".to_owned(),
+                    profile_id: Some("kids".to_owned()),
+                    domain: "stale.example".to_owned(),
+                    action: "allow".to_owned(),
+                    reason: "rule".to_owned(),
+                },
+                kaaval_storage::StoredActivityEntry {
+                    node_id: "node-1".to_owned(),
+                    timestamp_unix: fresh_ts,
+                    client_ip: "192.0.2.5".to_owned(),
+                    profile_id: Some("kids".to_owned()),
+                    domain: "example.com".to_owned(),
+                    action: "allow".to_owned(),
+                    reason: "rule".to_owned(),
+                },
+            ],
+            fresh_ts,
+            kaaval_storage::DEFAULT_ACTIVITY_RETENTION_SECS * 2,
             100,
         )
         .unwrap();
@@ -485,7 +511,7 @@ mod tests {
             state_off,
             headers,
             ActivitySyncQuery {
-                since_unix: 50,
+                since_unix: 0,
                 limit: 10,
             },
             Some("test-secret-peer-tok"),
@@ -495,6 +521,7 @@ mod tests {
         let text = String::from_utf8(body.to_vec()).unwrap();
         assert!(text.contains("\"node_id\":\"node-1\""));
         assert!(text.contains("\"domain\":\"example.com\""));
+        assert!(!text.contains("stale.example"));
     }
 
     #[tokio::test]

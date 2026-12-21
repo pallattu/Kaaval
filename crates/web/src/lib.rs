@@ -278,20 +278,36 @@ impl WebState {
         self
     }
 
-    /// Flush buffered in-memory DNS activity entries into `activity.db` (deduplicated).
+    /// Flush buffered in-memory DNS activity entries into `activity.db` (deduplicated)
+    /// and prune expired records even during idle periods or when logging is paused (NK-1019).
     pub fn flush_activity_to_store(&self) {
-        let (Some(ref act_store), Some(ref handle)) = (&self.activity_store, &self.dns_handle)
-        else {
+        let Some(ref act_store) = self.activity_store else {
             return;
         };
-        if !handle.activity_log_enabled() {
-            return;
-        }
-        let entries = handle.activity_log();
-        if entries.is_empty() {
-            return;
-        }
         let now_unix = self.wall_clock.unix_secs();
+        let logging_enabled = self
+            .dns_handle
+            .as_ref()
+            .is_some_and(|h| h.activity_log_enabled());
+        if !logging_enabled {
+            if let Ok(mut guard) = act_store.lock() {
+                let _ =
+                    guard.prune_expired(now_unix, kaaval_storage::DEFAULT_ACTIVITY_RETENTION_SECS);
+            }
+            return;
+        }
+        let entries = self
+            .dns_handle
+            .as_ref()
+            .map(|h| h.activity_log())
+            .unwrap_or_default();
+        if entries.is_empty() {
+            if let Ok(mut guard) = act_store.lock() {
+                let _ =
+                    guard.prune_expired(now_unix, kaaval_storage::DEFAULT_ACTIVITY_RETENTION_SECS);
+            }
+            return;
+        }
         let rows: Vec<kaaval_storage::StoredActivityEntry> = entries
             .into_iter()
             .map(|e| kaaval_storage::StoredActivityEntry {
@@ -418,6 +434,24 @@ impl WebState {
 
     /// Push effective policy snapshot (rules + service groups), schedules/overrides,
     /// and live device registry atomically to the attached DNS server.
+    /// Reload persisted imported lists from SQLite into memory (used after backup restore, NK-1017).
+    pub fn reload_lists_from_store(&self) {
+        let reloaded = self
+            .store
+            .lock()
+            .ok()
+            .and_then(|s| {
+                s.get_setting(security_store::IMPORTED_LISTS_SETTING)
+                    .ok()
+                    .flatten()
+            })
+            .map(|raw| security_store::deserialize_lists(&raw))
+            .unwrap_or_default();
+        if let Ok(mut map) = self.lists.lock() {
+            *map = reloaded;
+        }
+    }
+
     pub fn sync_live_state(&self) {
         let Ok(store) = self.store.lock() else {
             return;
@@ -485,19 +519,7 @@ impl WebState {
             handle.update_blocklist_domains(blocked_domains);
         }
         if let Some(ref resolver) = self.profile_resolver {
-            if let Ok(mut reg) = store.load_device_registry() {
-                let block_all = store
-                    .get_setting(routes_v2::UNKNOWN_DEVICE_POLICY_SETTING)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|v| v.trim() == "block_all");
-                if block_all {
-                    reg.set_unknown_policy(kaaval_devices::UnknownDevicePolicy::BlockAll);
-                } else {
-                    reg.set_unknown_policy(
-                        kaaval_devices::UnknownDevicePolicy::UseHouseholdDefault,
-                    );
-                }
+            if let Ok(reg) = store.load_device_registry_with_policy() {
                 resolver.update(reg);
             }
         }
@@ -1712,7 +1734,10 @@ fn render_status_page(
         })
         .collect();
 
-    let recent_health = metrics.recent_upstream_health();
+    let recent_health = metrics.recent_upstream_health_at(
+        state.wall_clock.unix_secs(),
+        kaaval_dns::HEALTH_MAX_AGE_SECS,
+    );
     render_html(
         StatusTemplate {
             title: "Resolver status",

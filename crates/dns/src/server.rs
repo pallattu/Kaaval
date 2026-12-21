@@ -276,6 +276,9 @@ impl From<std::io::Error> for DnsError {
     }
 }
 
+/// Default freshness window for recent upstream health checks (5 minutes, NK-1009).
+pub const HEALTH_MAX_AGE_SECS: i64 = 300;
+
 /// Aggregate operational counters (no raw query domains or client histories).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct DnsMetricsSnapshot {
@@ -287,6 +290,8 @@ pub struct DnsMetricsSnapshot {
     pub upstream_failures: u64,
     pub last_upstream_ok_unix: i64,
     pub last_upstream_err_unix: i64,
+    pub last_upstream_seq: u64,
+    pub last_upstream_ok: bool,
     pub malformed_queries: u64,
     pub loop_rejections: u64,
     pub tcp_fallbacks: u64,
@@ -294,14 +299,33 @@ pub struct DnsMetricsSnapshot {
 }
 
 impl DnsMetricsSnapshot {
-    /// Returns `Some(true)` if the most recent upstream check succeeded,
-    /// `Some(false)` if the most recent upstream check failed, or `None` when idle.
-    pub fn recent_upstream_health(&self) -> Option<bool> {
-        if self.last_upstream_ok_unix == 0 && self.last_upstream_err_unix == 0 {
-            None
-        } else {
-            Some(self.last_upstream_ok_unix >= self.last_upstream_err_unix)
+    /// Returns `Some(true)` if the latest completed upstream check succeeded within
+    /// `max_age_secs`, `Some(false)` if it failed within `max_age_secs`, or `None` when
+    /// idle or expired (NK-1009).
+    pub fn recent_upstream_health_at(&self, now_unix: i64, max_age_secs: i64) -> Option<bool> {
+        if self.last_upstream_seq == 0 {
+            return None;
         }
+        let last_ts = if self.last_upstream_ok {
+            self.last_upstream_ok_unix
+        } else {
+            self.last_upstream_err_unix
+        };
+        if last_ts <= 0 || now_unix.saturating_sub(last_ts) > max_age_secs {
+            return None;
+        }
+        Some(self.last_upstream_ok)
+    }
+
+    /// Returns the most recent upstream health without expiry (prefer `recent_upstream_health_at`).
+    pub fn recent_upstream_health(&self) -> Option<bool> {
+        if self.last_upstream_seq == 0 {
+            if self.last_upstream_ok_unix == 0 && self.last_upstream_err_unix == 0 {
+                return None;
+            }
+            return Some(self.last_upstream_ok_unix >= self.last_upstream_err_unix);
+        }
+        Some(self.last_upstream_ok)
     }
 }
 
@@ -315,6 +339,8 @@ struct DnsMetrics {
     upstream_failures: AtomicU64,
     last_upstream_ok_unix: AtomicI64,
     last_upstream_err_unix: AtomicI64,
+    last_upstream_seq: AtomicU64,
+    last_upstream_ok: AtomicBool,
     malformed_queries: AtomicU64,
     loop_rejections: AtomicU64,
     tcp_fallbacks: AtomicU64,
@@ -322,7 +348,21 @@ struct DnsMetrics {
 }
 
 impl DnsMetrics {
+    fn record_upstream_outcome(&self, ok: bool, now_unix: i64) {
+        if ok {
+            self.last_upstream_ok_unix
+                .store(now_unix, Ordering::Relaxed);
+        } else {
+            self.upstream_failures.fetch_add(1, Ordering::Relaxed);
+            self.last_upstream_err_unix
+                .store(now_unix, Ordering::Relaxed);
+        }
+        self.last_upstream_ok.store(ok, Ordering::Relaxed);
+        self.last_upstream_seq.fetch_add(1, Ordering::Release);
+    }
+
     fn snapshot(&self) -> DnsMetricsSnapshot {
+        let seq = self.last_upstream_seq.load(Ordering::Acquire);
         DnsMetricsSnapshot {
             allowed_queries: self.allowed_queries.load(Ordering::Relaxed),
             blocked_queries: self.blocked_queries.load(Ordering::Relaxed),
@@ -332,6 +372,8 @@ impl DnsMetrics {
             upstream_failures: self.upstream_failures.load(Ordering::Relaxed),
             last_upstream_ok_unix: self.last_upstream_ok_unix.load(Ordering::Relaxed),
             last_upstream_err_unix: self.last_upstream_err_unix.load(Ordering::Relaxed),
+            last_upstream_seq: seq,
+            last_upstream_ok: self.last_upstream_ok.load(Ordering::Relaxed),
             malformed_queries: self.malformed_queries.load(Ordering::Relaxed),
             loop_rejections: self.loop_rejections.load(Ordering::Relaxed),
             tcp_fallbacks: self.tcp_fallbacks.load(Ordering::Relaxed),
@@ -1179,19 +1221,9 @@ async fn process_packet(
             msg.metadata.id = request.metadata.id;
             let now_unix = state.wall_clock.unix_secs();
             if msg.metadata.response_code == ResponseCode::ServFail {
-                state
-                    .metrics
-                    .upstream_failures
-                    .fetch_add(1, Ordering::Relaxed);
-                state
-                    .metrics
-                    .last_upstream_err_unix
-                    .store(now_unix, Ordering::Relaxed);
+                state.metrics.record_upstream_outcome(false, now_unix);
             } else {
-                state
-                    .metrics
-                    .last_upstream_ok_unix
-                    .store(now_unix, Ordering::Relaxed);
+                state.metrics.record_upstream_outcome(true, now_unix);
                 if msg.metadata.response_code == ResponseCode::NoError && !msg.answers.is_empty() {
                     if let Ok(mut cache) = state.cache.lock() {
                         cache.insert(cache_key, msg.answers.clone(), state.clock.now());
@@ -1203,12 +1235,7 @@ async fn process_packet(
         None => {
             state
                 .metrics
-                .upstream_failures
-                .fetch_add(1, Ordering::Relaxed);
-            state
-                .metrics
-                .last_upstream_err_unix
-                .store(state.wall_clock.unix_secs(), Ordering::Relaxed);
+                .record_upstream_outcome(false, state.wall_clock.unix_secs());
             build_error_response(request.metadata.id, Some(&query), ResponseCode::ServFail)
         }
     };
@@ -1750,18 +1777,37 @@ mod tests {
 
     #[test]
     fn metrics_recent_health_recovers_and_distinguishes_idle() {
-        let mut snap = DnsMetricsSnapshot::default();
-        assert_eq!(snap.recent_upstream_health(), None);
+        let m = DnsMetrics::default();
+        assert_eq!(
+            m.snapshot()
+                .recent_upstream_health_at(100, HEALTH_MAX_AGE_SECS),
+            None
+        );
 
-        snap.upstream_failures = 3;
-        snap.last_upstream_err_unix = 100;
-        snap.last_upstream_ok_unix = 90;
-        assert_eq!(snap.recent_upstream_health(), Some(false));
+        // Same-second completion order: ok then err -> degraded.
+        m.record_upstream_outcome(true, 100);
+        m.record_upstream_outcome(false, 100);
+        let s1 = m.snapshot();
+        assert_eq!(
+            s1.recent_upstream_health_at(100, HEALTH_MAX_AGE_SECS),
+            Some(false)
+        );
+        assert_eq!(s1.upstream_failures, 1);
 
-        // After recovery, current health is true even though lifetime failures > 0.
-        snap.last_upstream_ok_unix = 120;
-        assert_eq!(snap.recent_upstream_health(), Some(true));
-        assert_eq!(snap.upstream_failures, 3);
+        // Same-second completion order: err then ok -> healthy (lifetime error retained).
+        m.record_upstream_outcome(true, 100);
+        let s2 = m.snapshot();
+        assert_eq!(
+            s2.recent_upstream_health_at(100, HEALTH_MAX_AGE_SECS),
+            Some(true)
+        );
+        assert_eq!(s2.upstream_failures, 1);
+
+        // After TTL expires with no new traffic, status returns None (idle/stale).
+        assert_eq!(
+            s2.recent_upstream_health_at(100 + HEALTH_MAX_AGE_SECS + 1, HEALTH_MAX_AGE_SECS),
+            None
+        );
     }
 
     #[tokio::test]

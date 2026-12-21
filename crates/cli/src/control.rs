@@ -146,7 +146,7 @@ fn handle_command(state: &ControlState, command: &str) -> (String, bool) {
                 overrides: store.load_overrides().unwrap_or_default(),
                 utc_offset_secs,
             });
-            if let Ok(reg) = store.load_device_registry() {
+            if let Ok(reg) = store.load_device_registry_with_policy() {
                 state.profile_resolver.update(reg);
             }
             state.active_revision.store(new_rev, Ordering::Relaxed);

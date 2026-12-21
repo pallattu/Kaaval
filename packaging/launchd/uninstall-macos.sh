@@ -32,6 +32,12 @@ if [[ -z "$APP_DIR" && -n "$TARGET_USER" ]]; then
     APP_DIR="$TARGET_HOME/Library/Application Support/Kaaval"
   fi
 fi
+if [[ -z "$APP_DIR" ]]; then
+  echo "Cannot determine invoking user's Kaaval directory (SUDO_USER/KAAVAL_USER is empty)." >&2
+  echo "Keeping Kaaval running so this computer does not lose internet access." >&2
+  echo "Re-run with: sudo KAAVAL_USER=<short-username> $0" >&2
+  exit 1
+fi
 BACKUP_FILE=""
 if [[ -n "$APP_DIR" ]]; then
   if [[ -f "$APP_DIR/dns-backup.json" ]]; then
@@ -62,7 +68,7 @@ if [[ -n "$BACKUP_FILE" ]]; then
   elif [[ "$own_rc" -eq 10 ]]; then
     echo "Saved DNS backup exists, but active DNS no longer points to Kaaval; leaving current DNS untouched."
   elif [[ "$own_rc" -ne 11 ]]; then
-    echo "Unable to verify DNS ownership for '$BACKUP_FILE'; keeping Kaaval running for safety." >&2
+    echo "Unable to verify DNS ownership for '$BACKUP_FILE' (DNS read failed or backup lacks ownership metadata); keeping Kaaval running and backup intact." >&2
     exit 1
   fi
 fi

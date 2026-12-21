@@ -43,7 +43,7 @@ fi
 UPSTREAM_IP=""
 OUTAGE_POLICY="recover"
 if [[ -n "$CONFIG_PATH" && -f "$CONFIG_PATH" ]]; then
-  read -r UPSTREAM_IP OUTAGE_POLICY <<< "$(python3 - "$CONFIG_PATH" <<'PY'
+  PARSED="$(python3 - "$CONFIG_PATH" <<'PY'
 import ipaddress, sys
 path = sys.argv[1]
 upstream = "-"
@@ -68,9 +68,13 @@ with open(path, "r", encoding="utf-8") as fh:
                 policy = "strict"
             elif val in ("recover", "fail_open", "auto_restore"):
                 policy = "recover"
+            else:
+                sys.stderr.write(f"Invalid outage_policy value '{v}'; expected 'recover' or 'strict'.\n")
+                sys.exit(2)
 print(f"{upstream} {policy}")
 PY
 )"
+  read -r UPSTREAM_IP OUTAGE_POLICY <<< "$PARSED"
   if [[ "$UPSTREAM_IP" == "-" ]]; then
     UPSTREAM_IP=""
   fi

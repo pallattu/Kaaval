@@ -230,13 +230,6 @@ fn endpoint_readiness(state: &WebState) -> (Option<u64>, Option<usize>, bool, bo
     )
 }
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub(crate) struct ScanClassification {
-    pub is_clean: bool,
-    pub badge_kind: &'static str,
-    pub badge_label: &'static str,
-}
-
 pub(crate) fn classify_endpoint_scan_status(
     files_scanned: usize,
     match_count: usize,
@@ -244,51 +237,15 @@ pub(crate) fn classify_endpoint_scan_status(
     skipped_count: usize,
     incomplete: bool,
     cancelled: bool,
-) -> ScanClassification {
-    if cancelled {
-        return ScanClassification {
-            is_clean: false,
-            badge_kind: "warn",
-            badge_label: "Cancelled",
-        };
-    }
-    if match_count > 0 {
-        return ScanClassification {
-            is_clean: false,
-            badge_kind: "match",
-            badge_label: if incomplete || skipped_count > 0 {
-                "Matches found (incomplete)"
-            } else {
-                "Matches found"
-            },
-        };
-    }
-    if incomplete || skipped_count > 0 {
-        return ScanClassification {
-            is_clean: false,
-            badge_kind: "warn",
-            badge_label: "Incomplete",
-        };
-    }
-    if heuristic_count > 0 {
-        return ScanClassification {
-            is_clean: false,
-            badge_kind: "warn",
-            badge_label: "Review needed",
-        };
-    }
-    if files_scanned == 0 {
-        return ScanClassification {
-            is_clean: false,
-            badge_kind: "warn",
-            badge_label: "Empty folder",
-        };
-    }
-    ScanClassification {
-        is_clean: true,
-        badge_kind: "clean",
-        badge_label: "Clean (folder)",
-    }
+) -> kaaval_scanner::ScanStatus {
+    kaaval_scanner::classify_scan_status(
+        files_scanned,
+        match_count,
+        heuristic_count,
+        skipped_count,
+        incomplete,
+        cancelled,
+    )
 }
 
 fn detect_on_battery() -> bool {
@@ -534,10 +491,12 @@ pub(crate) async fn endpoint_page(
                 s.cancelled,
             )
         })
-        .unwrap_or(ScanClassification {
+        .unwrap_or(kaaval_scanner::ScanStatus {
             is_clean: false,
             badge_kind: "warn",
             badge_label: "Not scanned yet",
+            cli_label: "NOT_SCANNED",
+            cli_exit_code: 3,
         });
     let last_scan_clean = scan_class.is_clean;
     let last_scan_badge_kind = scan_class.badge_kind;
@@ -1028,6 +987,12 @@ fn collect_heuristics_bounded(
         if meta.is_dir() {
             if let Ok(entries) = std::fs::read_dir(&path) {
                 for entry in entries.flatten() {
+                    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                        return true;
+                    }
+                    if stack.len() >= 1_000 {
+                        break;
+                    }
                     stack.push(entry.path());
                 }
             }
@@ -2254,7 +2219,8 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
         now_unix,
         DEVICE_RECENCY_WINDOW_SECS,
     );
-    let connected_count = dev_counts.distinct_total;
+    // NK-1010: Show distinct recently active devices on Home (saved offline devices stay counted separately).
+    let connected_count = dev_counts.active_recently;
     let new_dns_device_count = dev_counts.new_dns_unseen;
     let last_dns_ts = dev_counts.last_dns_ts;
     let last_check_ts = last_dns_ts.max(last_scan_ts);
@@ -2439,7 +2405,8 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
     } else {
         "Not configured"
     };
-    let recent_health = metrics.recent_upstream_health();
+    let recent_health =
+        metrics.recent_upstream_health_at(now_unix, kaaval_dns::HEALTH_MAX_AGE_SECS);
     let (ep_rev, ep_rules, _ep_rb, endpoint_scan_in_progress) = endpoint_readiness(&state);
     let endpoint_defs_loaded = ep_rev.is_some();
     let endpoint_defs_summary = match (ep_rev, ep_rules) {
@@ -6419,6 +6386,7 @@ pub(crate) async fn backup_restore_submit(
         .and_then(|mut s| s.restore_from(path).map_err(|e| e.to_string()));
     match res {
         Ok(_) => {
+            state.reload_lists_from_store();
             state.sync_live_state();
             Redirect::to("/status").into_response()
         }

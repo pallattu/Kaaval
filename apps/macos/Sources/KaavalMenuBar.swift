@@ -738,7 +738,11 @@ final class DaemonController: ObservableObject {
     }
 
     func uninstallBackgroundService() {
-        runBundledHelperWithAdmin(scriptName: "uninstall-macos.sh")
+        let user = NSUserName().replacingOccurrences(of: "'", with: "")
+        runBundledHelperWithAdmin(
+            scriptName: "uninstall-macos.sh",
+            envPrefix: "KAAVAL_USER='\(user)' "
+        )
     }
 }
 

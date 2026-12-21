@@ -48,3 +48,6 @@ jobs:
       - name: Check dependency licenses and generate CycloneDX SBOM (NK-501)
         shell: bash
         run: python3 scripts/generate_sbom.py --check-licenses --out target/kaaval-sbom.cdx.json
+      - name: Run simulated DNS recovery tests (NK-1023)
+        shell: bash
+        run: python3 -m unittest tests/test_host_dns.py -v

@@ -146,7 +146,19 @@ where
                 }
             };
             let mut children = Vec::new();
+            let remaining_queue = MAX_QUEUE_LEN.saturating_sub(stack.len());
+            let mut truncated_dir = false;
             for entry in entries {
+                if cancel.load(Ordering::Relaxed) {
+                    report.cancelled = true;
+                    report.incomplete = true;
+                    break;
+                }
+                if children.len() >= remaining_queue {
+                    push_skipped(&mut report, path.clone(), SkippedReason::FileLimit);
+                    truncated_dir = true;
+                    break;
+                }
                 match entry {
                     Ok(e) => children.push(e.path()),
                     Err(err) => {
@@ -158,14 +170,16 @@ where
                     }
                 }
             }
-            // Deterministic traversal order.
+            if report.cancelled {
+                break;
+            }
+            // Deterministic traversal order over the bounded slice.
             children.sort();
             for child in children.into_iter().rev() {
-                if stack.len() >= MAX_QUEUE_LEN {
-                    push_skipped(&mut report, child, SkippedReason::FileLimit);
-                    break;
-                }
                 stack.push((child, depth + 1));
+            }
+            if truncated_dir && stack.len() >= MAX_QUEUE_LEN {
+                continue;
             }
             continue;
         }
@@ -217,6 +231,83 @@ where
     }
 
     report
+}
+
+/// Shared outcome classification for CLI, Home, and Endpoint UI (NK-1014).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ScanStatus {
+    pub is_clean: bool,
+    pub badge_kind: &'static str,
+    pub badge_label: &'static str,
+    pub cli_label: &'static str,
+    pub cli_exit_code: u8,
+}
+
+/// Classify a completed or interrupted scan consistently across all surfaces.
+pub fn classify_scan_status(
+    files_scanned: usize,
+    match_count: usize,
+    heuristic_count: usize,
+    skipped_count: usize,
+    incomplete: bool,
+    cancelled: bool,
+) -> ScanStatus {
+    if cancelled {
+        return ScanStatus {
+            is_clean: false,
+            badge_kind: "warn",
+            badge_label: "Cancelled",
+            cli_label: "CANCELLED",
+            cli_exit_code: 3,
+        };
+    }
+    if match_count > 0 {
+        return ScanStatus {
+            is_clean: false,
+            badge_kind: "match",
+            badge_label: if incomplete || skipped_count > 0 {
+                "Matches found (incomplete)"
+            } else {
+                "Matches found"
+            },
+            cli_label: "MATCHES_FOUND",
+            cli_exit_code: 2,
+        };
+    }
+    if incomplete || skipped_count > 0 {
+        return ScanStatus {
+            is_clean: false,
+            badge_kind: "warn",
+            badge_label: "Incomplete",
+            cli_label: "INCOMPLETE",
+            cli_exit_code: 3,
+        };
+    }
+    if heuristic_count > 0 {
+        return ScanStatus {
+            is_clean: false,
+            badge_kind: "warn",
+            badge_label: "Review needed",
+            cli_label: "REVIEW_NEEDED",
+            cli_exit_code: 4,
+        };
+    }
+    if files_scanned == 0 {
+        return ScanStatus {
+            is_clean: false,
+            badge_kind: "warn",
+            badge_label: "Empty folder",
+            cli_label: "EMPTY_FOLDER",
+            cli_exit_code: 5,
+        };
+    }
+    ScanStatus {
+        is_clean: true,
+        badge_kind: "clean",
+        badge_label: "Clean (folder)",
+        cli_label: "CLEAN",
+        cli_exit_code: 0,
+    }
 }
 
 #[cfg(test)]
