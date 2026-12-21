@@ -293,16 +293,21 @@ pub(crate) struct DeviceCounts {
 pub(crate) fn compute_device_counts(
     saved_ips: &std::collections::BTreeSet<IpAddr>,
     scanned_ips: &std::collections::BTreeSet<IpAddr>,
+    last_scan_ts: i64,
     seen_dns_clients: &[(IpAddr, i64)],
     now_unix: i64,
     recency_window_secs: i64,
 ) -> DeviceCounts {
+    let cutoff = now_unix.saturating_sub(recency_window_secs);
     let mut distinct: std::collections::BTreeSet<IpAddr> = saved_ips.clone();
-    distinct.extend(scanned_ips.iter().copied());
-    let mut active_recently_set: std::collections::BTreeSet<IpAddr> = scanned_ips.clone();
+    let mut active_recently_set: std::collections::BTreeSet<IpAddr> =
+        std::collections::BTreeSet::new();
+    if last_scan_ts > 0 && last_scan_ts >= cutoff {
+        distinct.extend(scanned_ips.iter().copied());
+        active_recently_set.extend(scanned_ips.iter().copied());
+    }
     let mut new_unseen_set: std::collections::BTreeSet<IpAddr> = std::collections::BTreeSet::new();
     let mut last_dns_ts = 0i64;
-    let cutoff = now_unix.saturating_sub(recency_window_secs);
 
     for &(ip, ts) in seen_dns_clients {
         if ts > last_dns_ts {
@@ -2215,6 +2220,7 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
     let dev_counts = compute_device_counts(
         &saved_ips,
         &scanned_ips,
+        last_scan_ts,
         &seen_dns_clients,
         now_unix,
         DEVICE_RECENCY_WINDOW_SECS,
@@ -4209,11 +4215,26 @@ pub(crate) async fn verify_page(
         return Redirect::to("/login").into_response();
     };
     let selected_ip = query.device.trim().to_owned();
-    let dns_listen_label = state
-        .dns_handle
-        .as_ref()
-        .map(|h| h.local_addr().to_string())
-        .unwrap_or_else(|| "Not attached".to_owned());
+    let listen_addr = state.dns_handle.as_ref().map(|h| h.local_addr());
+    let scan_local_ip = state
+        .last_scan
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().and_then(|r| r.overview.local_ip))
+        .map(IpAddr::V4);
+    let detected_lan_ip = scan_local_ip.or_else(|| {
+        listen_addr
+            .filter(|a| a.ip().is_unspecified())
+            .and_then(|_| kaaval_devices::detect_primary_lan_ipv4().map(IpAddr::V4))
+    });
+    let sel = select_guide_dns_address(listen_addr, detected_lan_ip);
+    let dns_listen_label = if sel.has_copyable_ip && sel.port_ready {
+        sel.host_ip_label
+    } else if sel.has_copyable_ip {
+        format!("{}:{}", sel.host_ip_label, sel.listen_port)
+    } else {
+        sel.host_ip_label
+    };
     let known_devices: Vec<VerifyDeviceChoice> = state
         .store
         .lock()
@@ -4428,11 +4449,30 @@ mod guide_address_tests {
                 10_000 - DEVICE_RECENCY_WINDOW_SECS - 1,
             ), // expired
         ];
-        let c = compute_device_counts(&saved, &scanned, &seen, 10_000, DEVICE_RECENCY_WINDOW_SECS);
+        let c = compute_device_counts(
+            &saved,
+            &scanned,
+            10_000,
+            &seen,
+            10_000,
+            DEVICE_RECENCY_WINDOW_SECS,
+        );
         // Distinct: .1, .2, .3, .4 = 4 (NOT saved/scan max + unsaved!)
         assert_eq!(c.distinct_total, 4);
         assert_eq!(c.new_dns_unseen, 2); // .3 and .4
         assert_eq!(c.active_recently, 3); // .2, .3, .4
+
+        // NK-1010: Stale scan (>24h old) no longer keeps scanned devices active.
+        let stale = compute_device_counts(
+            &saved,
+            &scanned,
+            10_000 - DEVICE_RECENCY_WINDOW_SECS - 1,
+            &seen,
+            10_000,
+            DEVICE_RECENCY_WINDOW_SECS,
+        );
+        assert_eq!(stale.active_recently, 2); // .3 and .4 from recent DNS only
+        assert_eq!(stale.distinct_total, 4); // saved .1, .2 still counted as saved
     }
 
     #[test]
@@ -5461,7 +5501,11 @@ pub(crate) async fn toggle_catalog_pack_submit(
     let enable = matches!(form.enabled.trim(), "true" | "1" | "on");
     let ca_opt = {
         let trimmed = form.ca_cert_path.trim();
-        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        if !trimmed.is_empty() {
+            Some(trimmed.to_owned())
+        } else {
+            crate::https_feed::default_system_ca_bundle().map(|p| p.display().to_string())
+        }
     };
     let res = state
         .store
@@ -5482,13 +5526,23 @@ pub(crate) async fn toggle_catalog_pack_submit(
                 crate::security_store::THREAT_FEEDS_SETTING,
                 &crate::security_store::serialize_feed_sources(&sources),
             )
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+            if !enable {
+                if let Ok(mut map) = state.lists.lock() {
+                    map.remove(pack.id);
+                    let encoded = crate::security_store::serialize_lists(&map);
+                    s.set_setting(crate::security_store::IMPORTED_LISTS_SETTING, &encoded)
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+            Ok(())
         });
     match res {
         Ok(()) if enable => {
             if ca_opt.is_some() {
                 refresh_due_feeds_once_async(&state).await;
             }
+            state.sync_live_state();
             let msg = if ca_opt.is_some() {
                 format!("Enabled '{}' and started refresh.", pack.display_name)
             } else {
@@ -5499,14 +5553,20 @@ pub(crate) async fn toggle_catalog_pack_submit(
             };
             render_lists_page(&state, &session, "", Some(msg), None, StatusCode::OK)
         }
-        Ok(()) => render_lists_page(
-            &state,
-            &session,
-            "",
-            Some(format!("Disabled '{}'.", pack.display_name)),
-            None,
-            StatusCode::OK,
-        ),
+        Ok(()) => {
+            state.sync_live_state();
+            render_lists_page(
+                &state,
+                &session,
+                "",
+                Some(format!(
+                    "Disabled '{}' and removed its active list.",
+                    pack.display_name
+                )),
+                None,
+                StatusCode::OK,
+            )
+        }
         Err(err) => render_lists_page(
             &state,
             &session,
@@ -5871,14 +5931,17 @@ pub(crate) async fn add_security_exception_submit(
         RuleScope::Profile(pid)
     };
     let minutes = match form.minutes {
-        15 | 60 | 1440 | 10080 => form.minutes,
+        15 | 30 | 60 | 1440 | 10080 => form.minutes,
         _ => {
             return render_lists_page(
                 &state,
                 &session,
                 domain.as_str(),
                 None,
-                Some("Expiry must be 15 minutes, 1 hour, 24 hours, or 7 days.".to_owned()),
+                Some(
+                    "Expiry must be 15 minutes, 30 minutes, 1 hour, 24 hours, or 7 days."
+                        .to_owned(),
+                ),
                 StatusCode::BAD_REQUEST,
             );
         }

@@ -180,6 +180,7 @@ fn run_scan(target: &Path, signatures_path: &Path) -> ExitCode {
         );
     }
     let mut heuristic_count = 0usize;
+    let scan_limits = kaaval_scanner::ScanLimits::default();
     if !report.cancelled {
         let mut h_stack = vec![target.to_path_buf()];
         let mut h_seen = 0usize;
@@ -204,7 +205,7 @@ fn run_scan(target: &Path, signatures_path: &Path) -> ExitCode {
                 }
                 continue;
             }
-            if !meta.is_file() {
+            if !meta.is_file() || meta.len() > scan_limits.max_file_bytes {
                 continue;
             }
             h_seen += 1;
