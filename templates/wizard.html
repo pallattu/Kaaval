@@ -17,22 +17,44 @@
 
 {% if step == 1 %}
 <section class="panel">
-  <h2>What would you like to protect?</h2>
+  <h2>How should Kaaval run on this computer?</h2>
+  <p class="hint">You can change your role later. Personal and connect-only choices leave household DNS untouched.</p>
   <div class="device-grid">
     <div class="device-card">
       <div class="device-card-title">Protect this computer</div>
-      <p class="hint">Lowest risk trial. Point only this Mac or Linux host at Kaaval DNS.</p>
-      <a class="btn btn-primary btn-sm" href="/wizard?step=2&amp;mode=host">Choose this mode</a>
+      <p class="hint">Local antivirus and endpoint monitoring only. Leaves home router DNS unchanged.</p>
+      <form class="inline-form" method="post" action="/wizard/role">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="role" value="endpoint">
+        <button class="btn btn-primary btn-sm" type="submit">Choose this role</button>
+      </form>
     </div>
     <div class="device-card">
-      <div class="device-card-title">Try one device</div>
-      <p class="hint">Connect one phone, tablet, or laptop without changing your router.</p>
-      <a class="btn btn-primary btn-sm" href="/wizard?step=2&amp;mode=one-device">Choose this mode</a>
+      <div class="device-card-title">Protect my entire home network</div>
+      <p class="hint">Runs DNS filtering and household policy service for every device on your Wi-Fi.</p>
+      <form class="inline-form" method="post" action="/wizard/role">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="role" value="network">
+        <button class="btn btn-primary btn-sm" type="submit">Choose this role</button>
+      </form>
     </div>
     <div class="device-card">
-      <div class="device-card-title">Protect my whole home</div>
-      <p class="hint">Configure your router DHCP DNS (for example Deco in router or AP mode) so every device uses Kaaval.</p>
-      <a class="btn btn-primary btn-sm" href="/wizard?step=2&amp;mode=whole-home">Choose this mode</a>
+      <div class="device-card-title">Protect this computer and my home network</div>
+      <p class="hint">Runs both local endpoint checks and household DNS filtering together.</p>
+      <form class="inline-form" method="post" action="/wizard/role">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="role" value="both">
+        <button class="btn btn-primary btn-sm" type="submit">Choose this role</button>
+      </form>
+    </div>
+    <div class="device-card">
+      <div class="device-card-title">Connect to an existing Kaaval household</div>
+      <p class="hint">Managed endpoint or management console only. Never starts a second resolver.</p>
+      <form class="inline-form" method="post" action="/wizard/role">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="role" value="connect">
+        <button class="btn btn-primary btn-sm" type="submit">Choose this role</button>
+      </form>
     </div>
   </div>
   <div class="btn-row spacer-top">

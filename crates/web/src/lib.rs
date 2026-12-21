@@ -548,7 +548,10 @@ pub fn build_router(state: Arc<WebState>) -> Router {
             post(routes_v2::delete_schedule_submit),
         )
         .route("/guide", get(routes_v2::guide_page))
+        .route("/endpoint", get(routes_v2::endpoint_page))
+        .route("/privacy", get(routes_v2::privacy_page))
         .route("/wizard", get(routes_v2::wizard_page))
+        .route("/wizard/role", post(routes_v2::wizard_role_submit))
         .route("/verify", get(routes_v2::verify_page))
         .route("/status", get(status_page))
         .route("/diagnostics", post(diagnostics_update_submit))
@@ -2722,8 +2725,42 @@ mod tests {
         assert!(home_resp.contains("Device Management"));
         assert!(home_resp.contains("Threat Detection"));
         assert!(home_resp.contains("Automatically stops known malware, phishing, and scam sites"));
-        assert!(home_resp.contains("Activity &amp; Reports"));
-        assert!(home_resp.contains("Network health"));
+        assert!(home_resp.contains("Antivirus &amp; Endpoint"));
+        assert!(home_resp.contains("Privacy Protection"));
         assert!(home_resp.contains("Not configured"));
+
+        // NK-944/947/949/959: /endpoint, /privacy, and wizard 4-role persistence.
+        let role_body = format!("csrf_token={csrf}&role=endpoint");
+        let role_resp = raw_http(
+            addr,
+            &format!(
+                "POST /wizard/role HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{role_body}",
+                role_body.len()
+            ),
+        )
+        .await;
+        assert!(role_resp.starts_with("HTTP/1.1 303"));
+
+        let endpoint_resp = raw_http(
+            addr,
+            &format!(
+                "GET /endpoint HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(endpoint_resp.starts_with("HTTP/1.1 200"));
+        assert!(endpoint_resp.contains("Protect this computer (endpoint only)"));
+        assert!(endpoint_resp.contains("Not scanned yet"));
+
+        let privacy_resp = raw_http(
+            addr,
+            &format!(
+                "GET /privacy HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(privacy_resp.starts_with("HTTP/1.1 200"));
+        assert!(privacy_resp.contains("Household privacy review"));
+        assert!(privacy_resp.contains("Disabled by default"));
     }
 }

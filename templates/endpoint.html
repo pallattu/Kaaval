@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block content %}
+<h1 id="main-content" tabindex="-1">Antivirus &amp; Endpoint</h1>
+<p class="lead">Optional local file scanning isolated from DNS filtering so a scan failure never interrupts your home network.</p>
+
+<section class="panel">
+  <h2>Scanner readiness</h2>
+  <p>
+    Current role: <strong>{{ role_label }}</strong> |
+    External engine (<code>clamscan</code>):
+    {% if clamscan_available %}
+    <span class="badge badge-allow">Detected</span>
+    {% else %}
+    <span class="badge badge-warn">Not installed</span>
+    {% endif %}
+  </p>
+  <p>
+    Last scan: <strong>Not scanned yet</strong>
+    <span class="badge badge-warn">Unverified</span>
+  </p>
+  <p class="hint">Kaaval never reports a device as "clean" unless a full scan finishes cleanly. Devices using DNS only (such as smart TVs or consoles) do not have file scanning.</p>
+</section>
+
+<section class="panel">
+  <h2>Architecture &amp; next steps</h2>
+  <p class="hint">Per <code>specs/adr/0007-endpoint-scanning-engine.md</code>, file scanning uses an optional, isolated external engine (such as ClamAV) so no GPL code is linked into the core DNS service and DNS stays up even if scanning stops.</p>
+  {% if !clamscan_available %}
+  <details class="confirm-inline">
+    <summary class="btn btn-secondary btn-sm">How to install ClamAV (optional)</summary>
+    <div class="confirm-box">
+      <p><strong>macOS (Homebrew):</strong> <code>brew install clamav</code></p>
+      <p><strong>Ubuntu / Debian:</strong> <code>sudo apt install clamav</code></p>
+    </div>
+  </details>
+  {% endif %}
+  <div class="btn-row spacer-top">
+    <a class="btn btn-secondary" href="/devices">Check Device Management</a>
+    <a class="btn btn-secondary" href="/wizard?step=1">Change Kaaval role</a>
+  </div>
+</section>
+{% endblock %}

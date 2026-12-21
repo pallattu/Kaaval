@@ -123,6 +123,38 @@
       <a class="btn btn-secondary btn-sm" href="/alerts">Review threats</a>
     </div>
   </section>
+
+  <section class="capability-card">
+    <div class="capability-card-head">
+      <h2>Antivirus &amp; Endpoint</h2>
+      {% if clamscan_available %}
+      <span class="badge badge-allow">Engine detected</span>
+      {% else %}
+      <span class="badge badge-warn">Not configured</span>
+      {% endif %}
+    </div>
+    <div class="capability-metric">Not scanned yet</div>
+    <p class="hint">Optional local file scanning runs in a separate process so DNS stays up. Last scan: never.</p>
+    <div class="capability-card-foot">
+      <a class="btn btn-secondary btn-sm" href="/endpoint">Run scan / setup</a>
+    </div>
+  </section>
+
+  <section class="capability-card">
+    <div class="capability-card-head">
+      <h2>Privacy Protection</h2>
+      {% if upstream_encrypted %}
+      <span class="badge badge-allow">Encrypted DNS</span>
+      {% else %}
+      <span class="badge badge-warn">Plaintext DNS</span>
+      {% endif %}
+    </div>
+    <div class="capability-metric">{% if tracker_pack_enabled %}Trackers on{% else %}Trackers optional{% endif %}</div>
+    <p class="hint">Activity log: {% if activity_log_enabled %}24h local (no backups){% else %}paused{% endif %}. No cloud account or telemetry.</p>
+    <div class="capability-card-foot">
+      <a class="btn btn-secondary btn-sm" href="/privacy">Manage privacy</a>
+    </div>
+  </section>
 </div>
 
 <section class="panel">

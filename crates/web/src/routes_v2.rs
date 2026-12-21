@@ -25,6 +25,206 @@ pub const GLOBAL_PAUSE_SETTING: &str = "filtering_paused_until_unix";
 pub const SAFE_SEARCH_SETTING: &str = "safe_search_profiles";
 pub const LOCAL_REWRITES_SETTING: &str = "local_dns_rewrites";
 pub const UNKNOWN_DEVICE_POLICY_SETTING: &str = "unknown_device_policy";
+pub const KAAVAL_ROLE_SETTING: &str = "kaaval_role_v1";
+
+pub(crate) fn role_display_label(role: &str) -> &'static str {
+    match role {
+        "endpoint" => "Protect this computer (endpoint only)",
+        "network" => "Protect my entire home network",
+        "both" => "Protect this computer and my home network",
+        "connect" => "Connect to an existing Kaaval household",
+        _ => "Not selected yet",
+    }
+}
+
+fn detect_clamscan_installed() -> bool {
+    std::env::var_os("PATH").is_some_and(|paths| {
+        std::env::split_paths(&paths).any(|dir| {
+            let cand = dir.join("clamscan");
+            cand.is_file()
+        })
+    })
+}
+
+#[derive(Template)]
+#[template(path = "endpoint.html")]
+struct EndpointTemplate {
+    title: &'static str,
+    authenticated: bool,
+    active_nav: &'static str,
+    csrf_token: String,
+    role_label: &'static str,
+    clamscan_available: bool,
+}
+
+#[derive(Template)]
+#[template(path = "privacy.html")]
+struct PrivacyTemplate {
+    title: &'static str,
+    authenticated: bool,
+    active_nav: &'static str,
+    csrf_token: String,
+    upstream_encrypted: bool,
+    upstream_transport_label: String,
+    upstream_servers_label: String,
+    active_list_count: usize,
+    tracker_pack_enabled: bool,
+    activity_log_enabled: bool,
+    diagnostics_enabled: bool,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct WizardRoleForm {
+    csrf_token: String,
+    role: String,
+}
+
+pub(crate) async fn endpoint_page(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !state.is_configured() {
+        return Redirect::to("/setup").into_response();
+    }
+    let Some(session) = current_session(&state, &headers) else {
+        return Redirect::to("/login").into_response();
+    };
+    let role = state
+        .store
+        .lock()
+        .ok()
+        .and_then(|s| s.get_setting(KAAVAL_ROLE_SETTING).ok().flatten())
+        .unwrap_or_default();
+    render_html(
+        EndpointTemplate {
+            title: "Antivirus & Endpoint",
+            authenticated: true,
+            active_nav: "endpoint",
+            csrf_token: session.csrf_token,
+            role_label: role_display_label(role.trim()),
+            clamscan_available: detect_clamscan_installed(),
+        },
+        StatusCode::OK,
+    )
+}
+
+pub(crate) async fn privacy_page(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !state.is_configured() {
+        return Redirect::to("/setup").into_response();
+    }
+    let Some(session) = current_session(&state, &headers) else {
+        return Redirect::to("/login").into_response();
+    };
+    let (upstream_encrypted, upstream_transport_label, upstream_servers_label) = state
+        .dns_handle
+        .as_ref()
+        .map(|h| {
+            let s = h.upstream_summary();
+            let servers = if s.servers.is_empty() {
+                "None configured".to_owned()
+            } else {
+                s.servers
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            match s.tls_server_name {
+                Some(host) => (true, format!("Encrypted DNS-over-TLS ({host})"), servers),
+                None => (false, "Plaintext UDP/TCP".to_owned(), servers),
+            }
+        })
+        .unwrap_or_else(|| {
+            (
+                false,
+                "DNS resolver not attached".to_owned(),
+                "Not attached".to_owned(),
+            )
+        });
+    let active_list_count = state
+        .lists
+        .lock()
+        .ok()
+        .map(|map| map.values().filter_map(|m| m.active()).count())
+        .unwrap_or(0);
+    let (tracker_pack_enabled, activity_setting_on) = state
+        .store
+        .lock()
+        .ok()
+        .map(|s| {
+            let tracker = s
+                .get_setting(crate::security_store::THREAT_FEEDS_SETTING)
+                .ok()
+                .flatten()
+                .map(|r| {
+                    crate::security_store::deserialize_feed_sources(&r)
+                        .into_iter()
+                        .any(|f| f.id == "ads-stevenblack" && f.enabled)
+                })
+                .unwrap_or(false);
+            let act_on = s
+                .get_setting(ACTIVITY_LOG_SETTING)
+                .ok()
+                .flatten()
+                .map(|v| v != "false")
+                .unwrap_or(true);
+            (tracker, act_on)
+        })
+        .unwrap_or((false, true));
+    let activity_log_enabled = state
+        .dns_handle
+        .as_ref()
+        .map(|h| h.activity_log_enabled())
+        .unwrap_or(activity_setting_on);
+    let diagnostics_enabled = state
+        .diagnostics
+        .lock()
+        .map(|d| d.diagnostics_enabled)
+        .unwrap_or(false);
+
+    render_html(
+        PrivacyTemplate {
+            title: "Privacy Protection",
+            authenticated: true,
+            active_nav: "privacy",
+            csrf_token: session.csrf_token,
+            upstream_encrypted,
+            upstream_transport_label,
+            upstream_servers_label,
+            active_list_count,
+            tracker_pack_enabled,
+            activity_log_enabled,
+            diagnostics_enabled,
+        },
+        StatusCode::OK,
+    )
+}
+
+pub(crate) async fn wizard_role_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<WizardRoleForm>,
+) -> Response {
+    if let Err(resp) = validate_mutation(&state, &headers, &form.csrf_token) {
+        return resp;
+    }
+    let role = match form.role.trim() {
+        "endpoint" | "network" | "both" | "connect" => form.role.trim(),
+        _ => "network",
+    };
+    if let Ok(mut s) = state.store.lock() {
+        let _ = s.set_setting(KAAVAL_ROLE_SETTING, role);
+    }
+    let next_mode = match role {
+        "endpoint" => "host",
+        "connect" => "one-device",
+        _ => "whole-home",
+    };
+    Redirect::to(&format!("/wizard?step=2&mode={next_mode}")).into_response()
+}
 
 pub(crate) struct RewriteRow {
     pub domain: String,
@@ -252,10 +452,14 @@ struct HomeTemplate {
     device_count: usize,
     new_dns_device_count: usize,
     smart_home_count: usize,
-    // Threat Detection & Response card (NK-718)
+    // Threat Detection card (NK-718)
     unacked_alert_count: usize,
     resolved_alert_count: usize,
     total_alert_count: usize,
+    // Endpoint & Privacy cards (NK-947)
+    clamscan_available: bool,
+    upstream_encrypted: bool,
+    tracker_pack_enabled: bool,
     // Recent activity (NK-720)
     activity_log_enabled: bool,
     recent_activity: Vec<HomeRecentRow>,
@@ -739,6 +943,26 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
         .saturating_mul(100)
         .checked_div(total_queries)
         .unwrap_or(0);
+    let clamscan_available = detect_clamscan_installed();
+    let upstream_encrypted = state
+        .dns_handle
+        .as_ref()
+        .is_some_and(|h| h.upstream_summary().tls_server_name.is_some());
+    let tracker_pack_enabled = state
+        .store
+        .lock()
+        .ok()
+        .and_then(|s| {
+            s.get_setting(crate::security_store::THREAT_FEEDS_SETTING)
+                .ok()
+                .flatten()
+        })
+        .map(|r| {
+            crate::security_store::deserialize_feed_sources(&r)
+                .into_iter()
+                .any(|f| f.id == "ads-stevenblack" && f.enabled)
+        })
+        .unwrap_or(false);
     let global_pause_remaining = load_global_pause_remaining(&state, now_unix);
     render_html(
         HomeTemplate {
@@ -766,6 +990,9 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
             unacked_alert_count,
             resolved_alert_count,
             total_alert_count,
+            clamscan_available,
+            upstream_encrypted,
+            tracker_pack_enabled,
             activity_log_enabled,
             recent_activity,
             healthy: metrics.upstream_failures == 0,

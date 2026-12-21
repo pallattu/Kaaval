@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block content %}
+<h1 id="main-content" tabindex="-1">Privacy Protection</h1>
+<p class="lead">Control tracker blocking, verify encrypted DNS, and review what data stays on your home computer.</p>
+
+<section class="panel">
+  <h2>Encrypted DNS status</h2>
+  <p>
+    Upstream transport:
+    {% if upstream_encrypted %}
+    <span class="badge badge-allow">{{ upstream_transport_label }}</span>
+    {% else %}
+    <span class="badge badge-warn">{{ upstream_transport_label }}</span>
+    {% endif %}
+  </p>
+  <p class="hint">DNS-over-TLS encrypts lookups between Kaaval and your upstream DNS provider (<code>{{ upstream_servers_label }}</code>). Devices on your home Wi-Fi talk to Kaaval locally; full end-to-end encryption requires encrypted client DNS or a trusted local path.</p>
+  <a class="btn btn-secondary btn-sm" href="/status#protective-dns">View upstream details &amp; DoT settings</a>
+</section>
+
+<section class="panel">
+  <h2>Tracker &amp; ad blocking</h2>
+  <p>
+    Active security &amp; tracker lists: <strong>{{ active_list_count }}</strong>
+    {% if tracker_pack_enabled %}
+    <span class="badge badge-allow">Light Ads &amp; Trackers enabled</span>
+    {% else %}
+    <span class="badge badge-warn">Light Ads &amp; Trackers not enabled</span>
+    {% endif %}
+  </p>
+  <p class="hint">Enable or disable curated tracker lists with one click, and recover any broken site using a temporary exception while threat blocking stays active.</p>
+  <a class="btn btn-secondary btn-sm" href="/lists#protection-packs">Manage Protection Packs</a>
+</section>
+
+<section class="panel">
+  <h2>Household privacy review</h2>
+  <ul>
+    <li><strong>Cloud account required:</strong> No (local administration only)</li>
+    <li><strong>Mandatory telemetry:</strong> None</li>
+    <li><strong>Local activity log (<code>activity.db</code>):</strong>
+      {% if activity_log_enabled %}
+      <span class="badge badge-allow">Recording (24h max, excluded from backups)</span>
+      {% else %}
+      <span class="badge badge-warn">Paused</span>
+      {% endif %}
+    </li>
+    <li><strong>Resolver diagnostics:</strong>
+      {% if diagnostics_enabled %}
+      <span class="badge badge-warn">Enabled (opt-in)</span>
+      {% else %}
+      <span class="badge badge-allow">Disabled by default</span>
+      {% endif %}
+    </li>
+    <li><strong>External DNS provider:</strong> <code>{{ upstream_servers_label }}</code></li>
+  </ul>
+  <div class="btn-row spacer-top">
+    <a class="btn btn-secondary btn-sm" href="/activity">Review, pause, or clear activity</a>
+    <a class="btn btn-secondary btn-sm" href="/status#privacy-heading">Privacy &amp; backup settings</a>
+  </div>
+</section>
+{% endblock %}
