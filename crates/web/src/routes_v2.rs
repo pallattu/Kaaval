@@ -340,6 +340,80 @@ pub(crate) struct VerificationOutcome {
     pub reason: String,
 }
 
+pub(crate) const VERIFY_CONTROL_DOMAIN: &str = "example.com";
+pub(crate) const VERIFY_TEST_BLOCK_DOMAIN: &str = "test-block.example";
+
+fn domains_match_exact(entry_domain: &str, expected: &str) -> bool {
+    entry_domain
+        .trim_end_matches('.')
+        .eq_ignore_ascii_case(expected.trim_end_matches('.'))
+}
+
+/// Evaluate per-device verification against designated allowed control and blocked test domains.
+/// Unrelated background traffic alone can never pass verification (NK-909, NK-910).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compute_device_verification_from_log(
+    ip: IpAddr,
+    is_gateway_proxy: bool,
+    activity_log_enabled: bool,
+    last_seen_ts: Option<i64>,
+    entries: &[kaaval_dns::ActivityEntry],
+    control_domain: &str,
+    test_block_domain: &str,
+    now_unix: i64,
+    fresh_window_secs: i64,
+) -> VerificationOutcome {
+    let cutoff = now_unix.saturating_sub(fresh_window_secs);
+    let mut allowed_control = 0usize;
+    let mut blocked_test = 0usize;
+    let mut total_allowed = 0usize;
+    let mut total_blocked = 0usize;
+    if activity_log_enabled {
+        for e in entries {
+            if e.client_ip == ip && e.timestamp_unix >= cutoff {
+                if e.action == Action::Block {
+                    total_blocked += 1;
+                    if domains_match_exact(&e.domain, test_block_domain) {
+                        blocked_test += 1;
+                    }
+                } else {
+                    total_allowed += 1;
+                    if domains_match_exact(&e.domain, control_domain) {
+                        allowed_control += 1;
+                    }
+                }
+            }
+        }
+    }
+    let mut out = evaluate_device_verification(
+        is_gateway_proxy,
+        activity_log_enabled,
+        last_seen_ts,
+        allowed_control,
+        blocked_test,
+        now_unix,
+        fresh_window_secs,
+    );
+    if !is_gateway_proxy && activity_log_enabled && !out.verified {
+        if allowed_control == 0 && total_allowed > 0 && blocked_test > 0 {
+            out.reason = format!(
+                "Blocked test lookup for {test_block_domain} succeeded, but the allowed control domain ({control_domain}) has not been confirmed yet."
+            );
+        } else if blocked_test == 0 && total_blocked > 0 && allowed_control > 0 {
+            out.reason = format!(
+                "Allowed control lookup for {control_domain} succeeded, but the blocked test domain ({test_block_domain}) has not been confirmed yet."
+            );
+        } else if allowed_control == 0 && blocked_test == 0 && (total_allowed + total_blocked > 0) {
+            out.reason = format!(
+                "Background DNS traffic was seen, but neither designated test domain ({control_domain} allowed and {test_block_domain} blocked) has been confirmed in the last hour."
+            );
+        }
+    }
+    out.allowed_count = allowed_control;
+    out.blocked_count = blocked_test;
+    out
+}
+
 pub(crate) fn evaluate_device_verification(
     is_gateway_proxy: bool,
     activity_log_enabled: bool,
@@ -2154,6 +2228,7 @@ struct DeviceRow {
     confidence_label: &'static str,
     confidence_uncertain: bool,
     uncertainty_reason: String,
+    verified: bool,
 }
 
 struct WifiRow {
@@ -2541,27 +2616,33 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
         .as_ref()
         .map(|h| h.activity_log_enabled())
         .unwrap_or(activity_setting_on);
-    // NK-1011: Count only devices with fresh allowed AND blocked lookups (excluding gateway proxies).
+    // NK-909 / NK-910: Count only devices with fresh designated control (allowed) AND
+    // test-block (blocked) lookups from that device (excluding gateway proxies).
     let verified_count = if activity_log_enabled {
         if let Some(ref handle) = state.dns_handle {
-            let cutoff = now_unix.saturating_sub(VERIFY_FRESH_WINDOW_SECS);
-            let mut allowed_by_ip: std::collections::BTreeMap<IpAddr, usize> =
-                std::collections::BTreeMap::new();
-            let mut blocked_by_ip: std::collections::BTreeMap<IpAddr, usize> =
-                std::collections::BTreeMap::new();
-            for e in handle.activity_log() {
-                if e.timestamp_unix >= cutoff {
-                    if e.action == Action::Block {
-                        *blocked_by_ip.entry(e.client_ip).or_default() += 1;
-                    } else {
-                        *allowed_by_ip.entry(e.client_ip).or_default() += 1;
-                    }
-                }
+            let log_entries = handle.activity_log();
+            let seen_map: std::collections::BTreeMap<IpAddr, i64> =
+                handle.seen_clients().into_iter().collect();
+            let mut candidate_ips: std::collections::BTreeSet<IpAddr> =
+                seen_map.keys().copied().collect();
+            for e in &log_entries {
+                candidate_ips.insert(e.client_ip);
             }
-            allowed_by_ip
-                .keys()
+            candidate_ips
+                .into_iter()
                 .filter(|ip| {
-                    gateway_ip_opt != Some(**ip) && blocked_by_ip.get(*ip).copied().unwrap_or(0) > 0
+                    compute_device_verification_from_log(
+                        *ip,
+                        gateway_ip_opt == Some(*ip),
+                        activity_log_enabled,
+                        seen_map.get(ip).copied(),
+                        &log_entries,
+                        VERIFY_CONTROL_DOMAIN,
+                        VERIFY_TEST_BLOCK_DOMAIN,
+                        now_unix,
+                        VERIFY_FRESH_WINDOW_SECS,
+                    )
+                    .verified
                 })
                 .count()
         } else {
@@ -2829,14 +2910,19 @@ fn build_home_recommendations(
             action_href: "/devices",
         });
     }
-    if needs_attention_count > 0 && new_dns_device_count == 0 {
-        recs.push(HomeRecommendation {
-            severity_warn: false,
-            title: format!("{needs_attention_count} device(s) need filtering verification"),
-            detail: "Confirm each device actually sends its DNS lookups through Kaaval.".to_owned(),
-            action_label: "Verify a device",
-            action_href: "/verify",
-        });
+    if needs_attention_count > 0 || new_dns_device_count == 0 {
+        // NK-722: Keep verification guidance visible whenever any device is unverified.
+        if needs_attention_count > 0 {
+            recs.push(HomeRecommendation {
+                severity_warn: false,
+                title: format!("{needs_attention_count} device(s) need filtering verification"),
+                detail: format!(
+                    "Open {VERIFY_CONTROL_DOMAIN} (allowed) and {VERIFY_TEST_BLOCK_DOMAIN} (blocked) from the device to confirm Kaaval filtering."
+                ),
+                action_label: "Verify a device",
+                action_href: "/verify",
+            });
+        }
     }
     recs
 }
@@ -3427,6 +3513,11 @@ fn render_devices_page(
         })
         .unwrap_or_default();
 
+    let (activity_log_enabled, activity_entries): (bool, Vec<kaaval_dns::ActivityEntry>) = state
+        .dns_handle
+        .as_ref()
+        .map(|h| (h.activity_log_enabled(), h.activity_log()))
+        .unwrap_or((false, Vec::new()));
     let rows: Vec<DeviceRow> = devices
         .into_iter()
         .map(|d| {
@@ -3442,6 +3533,18 @@ fn render_devices_page(
                 .last_seen_unix
                 .map(|ts| format_relative_age(ts, now_unix))
                 .unwrap_or_else(|| "Never".to_owned());
+            let verified = compute_device_verification_from_log(
+                d.ip,
+                is_proxy,
+                activity_log_enabled,
+                dns_ts,
+                &activity_entries,
+                VERIFY_CONTROL_DOMAIN,
+                VERIFY_TEST_BLOCK_DOMAIN,
+                now_unix,
+                VERIFY_FRESH_WINDOW_SECS,
+            )
+            .verified;
             DeviceRow {
                 id: d.id.to_string(),
                 display_name: d.display_name,
@@ -3461,6 +3564,7 @@ fn render_devices_page(
                 confidence_label: cov.confidence_label,
                 confidence_uncertain: cov.uncertain,
                 uncertainty_reason: cov.uncertainty_reason.unwrap_or_default(),
+                verified,
             }
         })
         .collect();
@@ -3552,6 +3656,7 @@ fn render_devices_page(
                 confidence_label: r.confidence_label,
                 confidence_uncertain: r.confidence_uncertain,
                 uncertainty_reason: r.uncertainty_reason.clone(),
+                verified: r.verified,
             });
     }
     let device_groups: Vec<DeviceGroup> = grouped_map
@@ -4508,24 +4613,19 @@ pub(crate) async fn verify_page(
                 .map(IpAddr::V4)
                 == Some(ip);
             let activity_on = handle.activity_log_enabled();
-            let cutoff = now_unix.saturating_sub(VERIFY_FRESH_WINDOW_SECS);
-            if activity_on {
-                for e in handle.activity_log() {
-                    if e.client_ip == ip && e.timestamp_unix >= cutoff {
-                        if e.action == Action::Block {
-                            blocked_count += 1;
-                        } else {
-                            allowed_count += 1;
-                        }
-                    }
-                }
-            }
-            let outcome = evaluate_device_verification(
+            let log_entries = if activity_on {
+                handle.activity_log()
+            } else {
+                Vec::new()
+            };
+            let outcome = compute_device_verification_from_log(
+                ip,
                 is_gateway,
                 activity_on,
                 last_seen,
-                allowed_count,
-                blocked_count,
+                &log_entries,
+                VERIFY_CONTROL_DOMAIN,
+                VERIFY_TEST_BLOCK_DOMAIN,
                 now_unix,
                 VERIFY_FRESH_WINDOW_SECS,
             );
@@ -4783,6 +4883,91 @@ mod guide_address_tests {
                 2,
                 now,
                 VERIFY_FRESH_WINDOW_SECS
+            )
+            .verified
+        );
+
+        // NK-909 / NK-910: unrelated background traffic cannot pass designated-domain verification.
+        let ip: std::net::IpAddr = "192.0.2.42".parse().unwrap();
+        let entry = |ts, domain: &str, action| kaaval_dns::ActivityEntry {
+            timestamp_unix: ts,
+            client_ip: ip,
+            profile_id: None,
+            domain: domain.to_owned(),
+            action,
+            reason: "test".to_owned(),
+        };
+        let background_only = vec![
+            entry(now, "news.example", kaaval_core::Action::Allow),
+            entry(now, "ads.example", kaaval_core::Action::Block),
+        ];
+        assert!(
+            !super::compute_device_verification_from_log(
+                ip,
+                false,
+                true,
+                Some(now),
+                &background_only,
+                super::VERIFY_CONTROL_DOMAIN,
+                super::VERIFY_TEST_BLOCK_DOMAIN,
+                now,
+                VERIFY_FRESH_WINDOW_SECS,
+            )
+            .verified
+        );
+
+        // Failed control lookup (blocked) or missing control leaves the device unverified.
+        let blocked_control = vec![
+            entry(
+                now,
+                super::VERIFY_CONTROL_DOMAIN,
+                kaaval_core::Action::Block,
+            ),
+            entry(
+                now,
+                super::VERIFY_TEST_BLOCK_DOMAIN,
+                kaaval_core::Action::Block,
+            ),
+        ];
+        assert!(
+            !super::compute_device_verification_from_log(
+                ip,
+                false,
+                true,
+                Some(now),
+                &blocked_control,
+                super::VERIFY_CONTROL_DOMAIN,
+                super::VERIFY_TEST_BLOCK_DOMAIN,
+                now,
+                VERIFY_FRESH_WINDOW_SECS,
+            )
+            .verified
+        );
+
+        // Both designated test domains confirmed within the fresh window pass.
+        let valid_pair = vec![
+            entry(
+                now,
+                super::VERIFY_CONTROL_DOMAIN,
+                kaaval_core::Action::Allow,
+            ),
+            entry(
+                now,
+                super::VERIFY_TEST_BLOCK_DOMAIN,
+                kaaval_core::Action::Block,
+            ),
+        ];
+        assert!(
+            super::compute_device_verification_from_log(
+                ip,
+                false,
+                true,
+                Some(now),
+                &valid_pair,
+                super::VERIFY_CONTROL_DOMAIN,
+                super::VERIFY_TEST_BLOCK_DOMAIN,
+                now,
+                VERIFY_FRESH_WINDOW_SECS,
             )
             .verified
         );
@@ -7446,7 +7631,8 @@ mod activity_tests {
         assert_eq!(recs[1].action_href, "/wizard?step=3");
         assert_eq!(recs[2].action_href, "/lists");
         assert_eq!(recs[3].action_href, "/devices");
-        assert_eq!(recs.len(), 4);
+        assert_eq!(recs[4].action_href, "/verify");
+        assert_eq!(recs.len(), 5);
 
         let verify_only = build_home_recommendations(false, 0, 0, 0, 2);
         assert_eq!(verify_only.len(), 1);

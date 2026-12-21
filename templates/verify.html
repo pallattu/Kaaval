@@ -42,10 +42,10 @@
   <h3>Safe manual check from that device</h3>
   <ol>
     <li>Confirm the device DNS server is set to <code>{{ dns_listen_label }}</code> (turn off Private Relay / Secure DNS / VPN temporarily if testing).</li>
-    <li>Open a harmless allowed site (for example <code>example.com</code>) and refresh this page to confirm the allowed counter rises.</li>
-    <li>Add a harmless test rule on <a href="/rules">Rules</a> (such as <code>test-block.example</code>) and confirm the lookup is blocked before removing it.</li>
+    <li>Open the allowed control domain <code>example.com</code> from this device so Kaaval confirms normal browsing works.</li>
+    <li>Ensure a harmless block rule for <code>test-block.example</code> is active on <a href="/rules">Rules</a>, open <code>test-block.example</code> from this device, and click <strong>Check status</strong> again. Remove the rule once verified if you like.</li>
   </ol>
-  <p class="hint">Shared router DNS proxies mask which individual device sent a query, so Kaaval marks them uncertain instead of claiming verified per-device protection.</p>
+  <p class="hint">Unrelated background traffic alone cannot mark a device as verified. Shared router DNS proxies mask which individual device sent a query, so Kaaval marks them uncertain instead of claiming verified per-device protection.</p>
 </section>
 {% endif %}
 {% endblock %}

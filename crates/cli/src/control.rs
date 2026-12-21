@@ -69,14 +69,16 @@ fn handle_command(state: &ControlState, command: &str) -> (String, bool) {
         "STATUS" => {
             let m = state.dns_handle.metrics();
             let rev = state.active_revision.load(Ordering::Relaxed);
-            let paused = u8::from(state.dns_handle.filtering_paused_until().is_some());
+            let paused_until = state.dns_handle.filtering_paused_until().unwrap_or(0);
+            let paused = u8::from(paused_until > 0);
             (
                 format!(
-                    "OK status=running listen={} revision={} paused={} family_paused={} security_blocks={} allowed={} blocked={} cache_hits={} upstream_requests={} upstream_failures={} malformed={} tcp_fallbacks={}\n",
+                    "OK status=running listen={} revision={} paused={} family_paused={} family_paused_until={} security_blocks={} allowed={} blocked={} cache_hits={} upstream_requests={} upstream_failures={} malformed={} tcp_fallbacks={}\n",
                     state.dns_handle.local_addr(),
                     rev,
                     paused,
                     paused,
+                    paused_until,
                     m.security_blocks,
                     m.allowed_queries,
                     m.blocked_queries,

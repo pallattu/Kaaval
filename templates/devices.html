@@ -241,6 +241,11 @@
             {% else %}
             <span class="badge badge-block">{{ d.coverage_label }}</span>
             {% endif %}
+            {% if d.verified %}
+            <span class="badge badge-allow">Verified</span>
+            {% else %}
+            <a class="badge badge-warn" href="/verify?device={{ d.ip }}">Needs verification</a>
+            {% endif %}
             <div class="hint">Seen: {{ d.last_seen_label }}</div>
             {% if d.confidence_uncertain %}
             <div class="hint">Identity: <strong>{{ d.confidence_label }}</strong> ({{ d.uncertainty_reason }})</div>

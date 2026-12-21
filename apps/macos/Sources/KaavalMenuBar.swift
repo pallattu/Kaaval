@@ -227,6 +227,7 @@ final class DaemonController: ObservableObject {
     static weak var shared: DaemonController?
     @Published var isRunning = false
     @Published var isPaused = false
+    @Published var pausedUntilUnix: Int64 = 0
     @Published var isExternalDaemon = false
     @Published var serviceUpdateAvailable = false
     @Published var allowedCount = 0
@@ -457,6 +458,7 @@ final class DaemonController: ObservableObject {
                     var newAllowed = self.allowedCount
                     var newBlocked = self.blockedCount
                     var newPaused = self.isPaused
+                    var newPausedUntil: Int64 = self.pausedUntilUnix
                     for token in out.split(whereSeparator: { $0.isWhitespace }) {
                         let parts = token.split(separator: "=", maxSplits: 1)
                         guard parts.count == 2 else { continue }
@@ -464,15 +466,28 @@ final class DaemonController: ObservableObject {
                         case "allowed": newAllowed = Int(parts[1]) ?? newAllowed
                         case "blocked": newBlocked = Int(parts[1]) ?? newBlocked
                         case "paused": newPaused = parts[1] == "1"
+                        case "family_paused_until": newPausedUntil = Int64(parts[1]) ?? newPausedUntil
                         default: break
                         }
                     }
                     if self.allowedCount != newAllowed { self.allowedCount = newAllowed }
                     if self.blockedCount != newBlocked { self.blockedCount = newBlocked }
                     if self.isPaused != newPaused { self.isPaused = newPaused }
-                    let msg = newPaused
-                        ? "Family rules paused (security active)"
-                        : "Allowed: \(newAllowed) | Blocked: \(newBlocked)"
+                    if self.pausedUntilUnix != newPausedUntil { self.pausedUntilUnix = newPausedUntil }
+                    let msg: String
+                    if newPaused {
+                        if newPausedUntil > 0 {
+                            let fmt = DateFormatter()
+                            fmt.timeStyle = .short
+                            fmt.dateStyle = .none
+                            let expiry = fmt.string(from: Date(timeIntervalSince1970: TimeInterval(newPausedUntil)))
+                            msg = "Family restrictions paused until \(expiry) (security active)"
+                        } else {
+                            msg = "Family restrictions paused (security active)"
+                        }
+                    } else {
+                        msg = "Allowed: \(newAllowed) | Blocked: \(newBlocked)"
+                    }
                     if self.lastMessage != msg { self.lastMessage = msg }
                     return
                 }
@@ -495,7 +510,11 @@ final class DaemonController: ObservableObject {
             proc.standardError = Pipe()
             try? proc.run()
             proc.waitUntilExit()
+            let exitStatus = proc.terminationStatus
             Task { @MainActor in
+                if exitStatus != 0 {
+                    self?.lastMessage = "Could not update pause state; use the dashboard for a managed service."
+                }
                 self?.refreshStatus()
             }
         }
@@ -1292,7 +1311,7 @@ struct KaavalMenuBarApp: App {
                 Button("Refresh Status") {
                     daemon.refreshStatus()
                 }
-                if daemon.isRunning && !daemon.isExternalDaemon {
+                if daemon.isRunning {
                     if daemon.isPaused {
                         Button("Resume Family Restrictions") {
                             daemon.setPause(minutes: 0)
@@ -1301,7 +1320,12 @@ struct KaavalMenuBarApp: App {
                         Button("Pause Family Restrictions (15 min)") {
                             daemon.setPause(minutes: 15)
                         }
+                        Button("Pause Family Restrictions (60 min)") {
+                            daemon.setPause(minutes: 60)
+                        }
                     }
+                }
+                if daemon.isRunning && !daemon.isExternalDaemon {
                     Button("Stop Service") {
                         let alert = NSAlert()
                         alert.messageText = "Stop Kaaval DNS service?"
@@ -1318,7 +1342,7 @@ struct KaavalMenuBarApp: App {
                         daemon.start()
                     }
                 } else {
-                    Text("Managed by background service (pause from dashboard).")
+                    Text("Managed by background service (threat blocking stays active during pause).")
                 }
 
                 Divider()
