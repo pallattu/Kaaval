@@ -5,9 +5,9 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use netkaaval_core::{Action, ProfileId};
-use netkaaval_devices::{DeviceRegistry, UnknownDevicePolicy};
-use netkaaval_scheduler::{
+use kaaval_core::{Action, ProfileId};
+use kaaval_devices::{DeviceRegistry, UnknownDevicePolicy};
+use kaaval_scheduler::{
     evaluate_schedule, local_instant_with_offset, LocalInstant, ScheduleRule, TemporaryOverride,
 };
 
@@ -164,8 +164,8 @@ impl ScheduleState {
     pub fn evaluate_now(&self, profile_id: &ProfileId, now_unix: i64) -> Option<Action> {
         let instant: LocalInstant = local_instant_with_offset(now_unix, self.utc_offset_secs);
         evaluate_schedule(profile_id, &instant, &self.overrides, &self.schedules).map(|d| match d {
-            netkaaval_scheduler::ScheduleDecision::Override { action, .. }
-            | netkaaval_scheduler::ScheduleDecision::Schedule { action, .. } => action,
+            kaaval_scheduler::ScheduleDecision::Override { action, .. }
+            | kaaval_scheduler::ScheduleDecision::Schedule { action, .. } => action,
         })
     }
 }

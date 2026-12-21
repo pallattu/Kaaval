@@ -11,8 +11,8 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::net::IpAddr;
 
-/// Dedicated nftables table owned exclusively by NetKaaval so unrelated host rules stay intact.
-pub const NFT_TABLE_NAME: &str = "netkaaval";
+/// Dedicated nftables table owned exclusively by Kaaval so unrelated host rules stay intact.
+pub const NFT_TABLE_NAME: &str = "kaaval";
 
 /// Desired internet-pause state for routed LAN clients.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -67,7 +67,7 @@ impl PauseRuleset {
         Ok(())
     }
 
-    /// Render an atomic `inet netkaaval` nftables script for preview or `nft --check`.
+    /// Render an atomic `inet kaaval` nftables script for preview or `nft --check`.
     ///
     /// Rules only drop **forwarded** traffic from `lan_interface` to `wan_interface`,
     /// preserving local LAN administration (`input` chain is untouched).
@@ -203,7 +203,7 @@ mod tests {
             0x2001, 0xdb8, 0, 0, 0, 0, 0, 0x10,
         )));
         let script = set.render_nft_script().unwrap();
-        assert!(script.contains("table inet netkaaval"));
+        assert!(script.contains("table inet kaaval"));
         assert!(script.contains("192.0.2.10"));
         assert!(script.contains("2001:db8::10"));
         assert!(script.contains("hook forward"));

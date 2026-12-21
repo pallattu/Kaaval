@@ -1,23 +1,23 @@
 [Unit]
-Description=NetKaaval local DNS filtering service
+Description=Kaaval local DNS filtering service
 Documentation=https://github.com/pallattu/Kaaval
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStartPre=/usr/local/bin/netkaaval check --config /etc/netkaaval/netkaaval.conf
-ExecStart=/usr/local/bin/netkaaval start --config /etc/netkaaval/netkaaval.conf
-ExecReload=/usr/local/bin/netkaaval reload --config /etc/netkaaval/netkaaval.conf
-ExecStop=/usr/local/bin/netkaaval stop --config /etc/netkaaval/netkaaval.conf
+ExecStartPre=/usr/local/bin/kaaval check --config /etc/kaaval/kaaval.conf
+ExecStart=/usr/local/bin/kaaval start --config /etc/kaaval/kaaval.conf
+ExecReload=/usr/local/bin/kaaval reload --config /etc/kaaval/kaaval.conf
+ExecStop=/usr/local/bin/kaaval stop --config /etc/kaaval/kaaval.conf
 Restart=on-failure
 RestartSec=3
 
 # Least-privilege hardening
 DynamicUser=yes
-StateDirectory=netkaaval
+StateDirectory=kaaval
 StateDirectoryMode=0700
-ConfigurationDirectory=netkaaval
+ConfigurationDirectory=kaaval
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict

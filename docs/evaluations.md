@@ -3,8 +3,8 @@
 ## Router integrations (NK-602)
 
 - **Scope:** Optional integrations for Wi-Fi radio schedules, client pausing, and VLAN tags on compatible home routers (for example OpenWrt, TP-Link Deco, UniFi).
-- **Current recommendation:** Keep NetKaaval vendor-neutral first. Rely on standard DHCP DNS assignment and the documented Linux gateway adapter (`nftables`) for enforcement.
-- **Fallback behavior:** When no router API integration is configured or reachable, NetKaaval continues DNS filtering and labels controls as `Block new lookups` instead of `Pause internet`.
+- **Current recommendation:** Keep Kaaval vendor-neutral first. Rely on standard DHCP DNS assignment and the documented Linux gateway adapter (`nftables`) for enforcement.
+- **Fallback behavior:** When no router API integration is configured or reachable, Kaaval continues DNS filtering and labels controls as `Block new lookups` instead of `Pause internet`.
 - **Vendor API caveats:** Consumer mesh systems (including Deco) rarely expose stable local read/write APIs and may change firmware authentication without notice. Any future adapter must stay opt-in, least-privilege, and disabled by default.
 
 ## Linux VM on macOS and Windows support (NK-603)
@@ -25,4 +25,4 @@
 
 - **DNS limit:** DNS filtering cannot distinguish individual pages/videos on a shared domain, enforce per-app timers on encrypted traffic, or scan downloaded files.
 - **Future providers:** Optional integrations (such as OS Screen Time, Family Link, or MDM profiles) require explicit user consent, separate credentials, and clear reporting of which limits come from DNS vs the device itself.
-- **Core rule:** NetKaaval must remain useful locally without cloud accounts, telemetry, or required companion apps.
+- **Core rule:** Kaaval must remain useful locally without cloud accounts, telemetry, or required companion apps.

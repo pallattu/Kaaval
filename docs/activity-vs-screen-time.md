@@ -1,6 +1,6 @@
 # Network Activity vs. Screen Time
 
-NetKaaval tracks **network behavior**, not actual human attention or device screen time. Clear terminology prevents misleading reports for families.
+Kaaval tracks **network behavior**, not actual human attention or device screen time. Clear terminology prevents misleading reports for families.
 
 ## Definitions
 
@@ -17,7 +17,7 @@ NetKaaval tracks **network behavior**, not actual human attention or device scre
 - Long video streams or games often make only a few DNS lookups up front and then stay active for hours with no further DNS traffic.
 - Cached answers skip the resolver completely.
 
-Because of this, NetKaaval's dashboard reports DNS counts strictly as **Allowed queries** and **Blocked queries**, never as "minutes online" or "screen time".
+Because of this, Kaaval's dashboard reports DNS counts strictly as **Allowed queries** and **Blocked queries**, never as "minutes online" or "screen time".
 
 ## Gateway activity accounting rules (v0.4)
 

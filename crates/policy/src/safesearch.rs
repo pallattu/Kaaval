@@ -1,6 +1,6 @@
 //! Pure DNS-based Safe Search CNAME target mapping (no TLS interception).
 
-use netkaaval_core::DomainName;
+use kaaval_core::DomainName;
 
 /// Return the Safe Search CNAME target for supported search and video hostnames.
 ///

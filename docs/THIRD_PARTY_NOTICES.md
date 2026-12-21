@@ -1,6 +1,6 @@
 # Third-party runtime dependencies
 
-NetKaaval is licensed under the Apache License 2.0 (`LICENSE`). No external blocklists or proprietary tools are bundled in this repository.
+Kaaval is licensed under the Apache License 2.0 (`LICENSE`). No external blocklists or proprietary tools are bundled in this repository.
 
 ## Direct runtime crates
 
@@ -22,5 +22,5 @@ See [ADR 0002](../specs/adr/0002-runtime-dependencies.md) for feature rationale 
 
 ## Blocklists and external tools
 
-- NetKaaval does not redistribute third-party blocklists. Any list imported via `/lists` must carry an explicit source license recorded alongside the list metadata.
+- Kaaval does not redistribute third-party blocklists. Any list imported via `/lists` must carry an explicit source license recorded alongside the list metadata.
 - Platform packaging templates reference OS-provided tools only (`launchd`, `systemd`, `nftables`, `CoreWLAN`).

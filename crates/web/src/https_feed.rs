@@ -114,7 +114,7 @@ pub async fn fetch_https_feed_with_ca(
         format!("{}:{}", parsed.host, parsed.port)
     };
     let mut req = format!(
-        "GET {} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: NetKaaval/0.1\r\nConnection: close\r\n",
+        "GET {} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: Kaaval/0.1\r\nConnection: close\r\n",
         parsed.path
     );
     if let Some(env_name) = bearer_token_env.filter(|s| !s.trim().is_empty()) {

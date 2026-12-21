@@ -79,9 +79,9 @@
   <p class="hint">For whole-home setups, reserve a static DHCP address for this host on your router so its IP never changes.</p>
   {% if in_desktop_app %}
   <div class="actions-row spacer-top">
-    <a class="btn btn-primary btn-sm" href="netkaaval-app://install-service">Install / update background service</a>
-    <a class="btn btn-secondary btn-sm" href="netkaaval-app://apply-dns">Enable filtering on this computer</a>
-    <a class="btn btn-secondary btn-sm" href="netkaaval-app://restore-dns">Restore previous DNS</a>
+    <a class="btn btn-primary btn-sm" href="kaaval-app://install-service">Install / update background service</a>
+    <a class="btn btn-secondary btn-sm" href="kaaval-app://apply-dns">Enable filtering on this computer</a>
+    <a class="btn btn-secondary btn-sm" href="kaaval-app://restore-dns">Restore previous DNS</a>
   </div>
   <p class="hint">These desktop actions back up your current DNS settings first and ask your OS for approval before making changes.</p>
   {% endif %}
@@ -103,7 +103,7 @@
   <h2>Choose your protection level</h2>
   {% if protection_incomplete %}
   <div class="notice notice-warn" role="status">
-    <strong>Incomplete protection:</strong> No local security blocklist is active and your upstream is a custom resolver. Import a malware/phishing list on <a href="/lists">Blocklists</a> or switch your upstream in <code>netkaaval.conf</code> to a malware-filtering provider such as Quad9 (<code>9.9.9.9:53</code>) or Cloudflare Security (<code>1.1.1.2:53</code>).
+    <strong>Incomplete protection:</strong> No local security blocklist is active and your upstream is a custom resolver. Import a malware/phishing list on <a href="/lists">Blocklists</a> or switch your upstream in <code>kaaval.conf</code> to a malware-filtering provider such as Quad9 (<code>9.9.9.9:53</code>) or Cloudflare Security (<code>1.1.1.2:53</code>).
   </div>
   {% else %}
   <div class="notice notice-ok" role="status">

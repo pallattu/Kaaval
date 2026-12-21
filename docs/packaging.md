@@ -1,6 +1,6 @@
 # Native Packaging and Service Setup
 
-NetKaaval builds to a single, self-contained native executable per OS and architecture. End users do **not** need Rust, Cargo, Node.js, or an external SQLite installation.
+Kaaval builds to a single, self-contained native executable per OS and architecture. End users do **not** need Rust, Cargo, Node.js, or an external SQLite installation.
 
 ## Target matrix
 
@@ -14,10 +14,10 @@ NetKaaval builds to a single, self-contained native executable per OS and archit
 Build a release binary from source:
 
 ```sh
-cargo build --release --locked --bin netkaaval
+cargo build --release --locked --bin kaaval
 ```
 
-When publishing a release, build each target on its native runner (or cross-compile with the target C toolchain for bundled SQLite), attach SHA-256 checksums, and verify `netkaaval --version` and `netkaaval check --config <sample>` on the target machine.
+When publishing a release, build each target on its native runner (or cross-compile with the target C toolchain for bundled SQLite), attach SHA-256 checksums, and verify `kaaval --version` and `kaaval check --config <sample>` on the target machine.
 
 ## Port 53 conflicts and restricted binding
 
@@ -27,12 +27,12 @@ When moving to household DNS on port 53:
 
 - **Linux `systemd-resolved` conflict:** Ubuntu and many Linux distros bind `127.0.0.53:53` via `systemd-resolved`.
   - Check what holds port 53: `sudo ss -lulpn 'sport = :53'`
-  - Either bind NetKaaval to your specific LAN IP (not `0.0.0.0`) so it does not collide with `127.0.0.53`, or disable the stub listener in `/etc/systemd/resolved.conf.d/netkaaval.conf`:
+  - Either bind Kaaval to your specific LAN IP (not `0.0.0.0`) so it does not collide with `127.0.0.53`, or disable the stub listener in `/etc/systemd/resolved.conf.d/kaaval.conf`:
     ```ini
     [Resolve]
     DNSStubListener=no
     ```
-    (Only change `/etc/resolv.conf` after confirming NetKaaval or another resolver is answering.)
+    (Only change `/etc/resolv.conf` after confirming Kaaval or another resolver is answering.)
 - **macOS:** macOS does not run a global DNS listener on port 53 by default unless Internet Sharing or another resolver (such as `dnsmasq`) is enabled. Check with `sudo lsof -iUDP:53 -iTCP:53`.
 - **Avoiding root privileges for port 53:**
   - On Linux, use `AmbientCapabilities=CAP_NET_BIND_SERVICE` in the systemd unit instead of running as `root`.
@@ -41,18 +41,18 @@ When moving to household DNS on port 53:
 
 ## Linux (`systemd`)
 
-1. Copy the binary to `/usr/local/bin/netkaaval` (`chmod 0755`).
-2. Create `/etc/netkaaval/netkaaval.conf` and `/var/lib/netkaaval/` owned by the service user.
-3. Install [netkaaval.service](../packaging/systemd/netkaaval.service) to `/etc/systemd/system/netkaaval.service`.
+1. Copy the binary to `/usr/local/bin/kaaval` (`chmod 0755`).
+2. Create `/etc/kaaval/kaaval.conf` and `/var/lib/kaaval/` owned by the service user.
+3. Install [kaaval.service](../packaging/systemd/kaaval.service) to `/etc/systemd/system/kaaval.service`.
 4. Verify config before starting:
    ```sh
-   netkaaval check --config /etc/netkaaval/netkaaval.conf
+   kaaval check --config /etc/kaaval/kaaval.conf
    ```
 5. Enable and start:
    ```sh
    sudo systemctl daemon-reload
-   sudo systemctl enable --now netkaaval
-   sudo systemctl status netkaaval
+   sudo systemctl enable --now kaaval
+   sudo systemctl status kaaval
    ```
 
 ### Clean removal on Linux
@@ -60,26 +60,26 @@ When moving to household DNS on port 53:
 Restore router/client DNS settings first (see [setup-guide.md](setup-guide.md)), then:
 
 ```sh
-sudo systemctl disable --now netkaaval
-sudo rm -f /etc/systemd/system/netkaaval.service
+sudo systemctl disable --now kaaval
+sudo rm -f /etc/systemd/system/kaaval.service
 sudo systemctl daemon-reload
-sudo rm -f /usr/local/bin/netkaaval
+sudo rm -f /usr/local/bin/kaaval
 # Optional: remove config and SQLite database if you do not want a backup
-# sudo rm -rf /etc/netkaaval /var/lib/netkaaval
+# sudo rm -rf /etc/kaaval /var/lib/kaaval
 ```
 
 ## macOS (`launchd`)
 
-1. Copy the binary to `/usr/local/bin/netkaaval` (`chmod 0755`).
-2. Create your config directory (for example, `~/Library/Application Support/NetKaaval/`) and verify:
+1. Copy the binary to `/usr/local/bin/kaaval` (`chmod 0755`).
+2. Create your config directory (for example, `~/Library/Application Support/Kaaval/`) and verify:
    ```sh
-   netkaaval check --config "$HOME/Library/Application Support/NetKaaval/netkaaval.conf"
+   kaaval check --config "$HOME/Library/Application Support/Kaaval/kaaval.conf"
    ```
-3. Copy [dev.pallattu.netkaaval.plist](../packaging/launchd/dev.pallattu.netkaaval.plist) to `~/Library/LaunchAgents/dev.pallattu.netkaaval.plist`, updating the placeholder user path.
+3. Copy [dev.pallattu.kaaval.plist](../packaging/launchd/dev.pallattu.kaaval.plist) to `~/Library/LaunchAgents/dev.pallattu.kaaval.plist`, updating the placeholder user path.
 4. Load and start:
    ```sh
-   launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/dev.pallattu.netkaaval.plist
-   launchctl print "gui/$(id -u)/dev.pallattu.netkaaval"
+   launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/dev.pallattu.kaaval.plist
+   launchctl print "gui/$(id -u)/dev.pallattu.kaaval"
    ```
 
 ### Clean removal on macOS
@@ -87,9 +87,9 @@ sudo rm -f /usr/local/bin/netkaaval
 Restore device/router DNS settings first (see [setup-guide.md](setup-guide.md)), then:
 
 ```sh
-launchctl bootout "gui/$(id -u)/dev.pallattu.netkaaval"
-rm -f ~/Library/LaunchAgents/dev.pallattu.netkaaval.plist
-sudo rm -f /usr/local/bin/netkaaval
+launchctl bootout "gui/$(id -u)/dev.pallattu.kaaval"
+rm -f ~/Library/LaunchAgents/dev.pallattu.kaaval.plist
+sudo rm -f /usr/local/bin/kaaval
 # Optional: remove config and SQLite database if you do not want a backup
-# rm -rf "$HOME/Library/Application Support/NetKaaval"
+# rm -rf "$HOME/Library/Application Support/Kaaval"
 ```

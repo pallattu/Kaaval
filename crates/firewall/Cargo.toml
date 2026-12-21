@@ -1,5 +1,5 @@
 [package]
-name = "netkaaval-firewall"
+name = "kaaval-firewall"
 description = "Translate access decisions to platform-specific enforcement. Keep privileges isolated."
 version.workspace = true
 edition.workspace = true
@@ -11,4 +11,4 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-netkaaval-core = { path = "../core" }
+kaaval-core = { path = "../core" }

@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use netkaaval_core::ProfileId;
+use kaaval_core::ProfileId;
 
 /// Default packet/byte threshold inside a 60-second bucket to treat a device as active.
 pub const DEFAULT_IDLE_THRESHOLD_BYTES: u64 = 10_240;

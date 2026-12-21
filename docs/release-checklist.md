@@ -6,7 +6,7 @@
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
-cargo build --release --locked --bin netkaaval
+cargo build --release --locked --bin kaaval
 ```
 
 ## Checksums and SBOM
@@ -14,7 +14,7 @@ cargo build --release --locked --bin netkaaval
 - SHA-256 checksums are generated automatically by `.github/workflows/release.yml` for each platform tarball (`linux-x86_64`, `linux-arm64`, `macos-arm64`, `macos-x86_64`).
 - To generate a local dependency manifest or SBOM before tagging a release:
   ```sh
-  cargo metadata --locked --format-version 1 > netkaaval-deps.json
+  cargo metadata --locked --format-version 1 > kaaval-deps.json
   # Optional when cargo-audit / cargo-deny / cargo-cyclonedx are installed:
   cargo audit
   cargo deny check licenses advisories

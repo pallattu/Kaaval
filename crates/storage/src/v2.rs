@@ -3,11 +3,11 @@
 use std::collections::{BTreeSet, HashMap};
 use std::net::IpAddr;
 
-use netkaaval_core::{Action, DomainPattern, ProfileId, Rule, RuleId, RuleScope};
-use netkaaval_devices::{Device, DeviceId, DeviceRegistry, MacAddr, UnknownDevicePolicy};
-use netkaaval_policy::groups::{find_service_group, BUILTIN_SERVICE_GROUPS};
-use netkaaval_policy::PolicySnapshot;
-use netkaaval_scheduler::{DaySet, ScheduleRule, TemporaryOverride, TimeWindow};
+use kaaval_core::{Action, DomainPattern, ProfileId, Rule, RuleId, RuleScope};
+use kaaval_devices::{Device, DeviceId, DeviceRegistry, MacAddr, UnknownDevicePolicy};
+use kaaval_policy::groups::{find_service_group, BUILTIN_SERVICE_GROUPS};
+use kaaval_policy::PolicySnapshot;
+use kaaval_scheduler::{DaySet, ScheduleRule, TemporaryOverride, TimeWindow};
 use rusqlite::params;
 
 use crate::{action_from_str, action_to_str, load_snapshot_from_conn, StorageError, Store};
@@ -455,14 +455,14 @@ impl Store {
     }
 
     /// Return the list of built-in service group definitions.
-    pub fn builtin_service_groups(&self) -> &'static [netkaaval_policy::groups::ServiceGroup] {
+    pub fn builtin_service_groups(&self) -> &'static [kaaval_policy::groups::ServiceGroup] {
         BUILTIN_SERVICE_GROUPS
     }
 }
 
 pub(crate) fn sync_profiles_preserving_fks(
     tx: &rusqlite::Transaction<'_>,
-    profiles: &[netkaaval_policy::ProfilePolicy],
+    profiles: &[kaaval_policy::ProfilePolicy],
 ) -> Result<(), rusqlite::Error> {
     let keep: BTreeSet<&str> = profiles.iter().map(|p| p.id.as_str()).collect();
     let existing: Vec<String> = {

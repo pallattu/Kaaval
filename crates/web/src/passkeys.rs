@@ -165,9 +165,9 @@ mod tests {
     fn validates_rp_host_eligibility_and_rejects_raw_ips() {
         assert!(is_passkey_rp_host_eligible("localhost"));
         assert!(is_passkey_rp_host_eligible("localhost:8080"));
-        assert!(is_passkey_rp_host_eligible("netkaaval.home"));
-        assert!(is_passkey_rp_host_eligible("netkaaval.home:443"));
-        assert!(is_passkey_rp_host_eligible("netkaaval.local"));
+        assert!(is_passkey_rp_host_eligible("kaaval.home"));
+        assert!(is_passkey_rp_host_eligible("kaaval.home:443"));
+        assert!(is_passkey_rp_host_eligible("kaaval.local"));
         assert!(!is_passkey_rp_host_eligible("127.0.0.1"));
         assert!(!is_passkey_rp_host_eligible("127.0.0.1:8080"));
         assert!(!is_passkey_rp_host_eligible("192.168.68.51"));
@@ -194,7 +194,7 @@ mod tests {
         let keys = vec![StoredPasskey {
             credential_id: "cred-123".to_owned(),
             label: "Parent iPhone".to_owned(),
-            rp_id: "netkaaval.home".to_owned(),
+            rp_id: "kaaval.home".to_owned(),
             public_key_b64: "MFkwEwYHKoZIzj0CAQ==".to_owned(),
             sign_count: 7,
             created_unix: 1_700_000_000,

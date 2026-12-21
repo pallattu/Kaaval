@@ -92,7 +92,7 @@ case "$ACTION" in
     echo "Current DNS:"
     current_dns || echo "(unable to read current DNS)"
     echo "Restore command:"
-    echo "  sudo $0 restore --service '$SERVICE' --backup-file '${BACKUP_FILE:-/var/lib/netkaaval/dns-backup.txt}'"
+    echo "  sudo $0 restore --service '$SERVICE' --backup-file '${BACKUP_FILE:-/var/lib/kaaval/dns-backup.txt}'"
     ;;
   apply)
     validate_service "$SERVICE"

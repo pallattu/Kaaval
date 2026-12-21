@@ -13,8 +13,8 @@ use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
 use hickory_proto::rr::rdata::A;
 use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType};
 use hickory_proto::serialize::binary::{BinDecodable, BinEncodable, BinEncoder};
-use netkaaval_core::{Action, DomainPattern, Rule, RuleId, RuleScope};
-use netkaaval_storage::Store;
+use kaaval_core::{Action, DomainPattern, Rule, RuleId, RuleScope};
+use kaaval_storage::Store;
 use tokio::net::UdpSocket;
 use tokio::time::timeout;
 
@@ -114,16 +114,16 @@ async fn spawn_fake_upstream() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
 
 fn start_daemon(cfg_path: &Path, sock_path: &Path) -> ChildGuard {
     let guard = ChildGuard(
-        Command::new(env!("CARGO_BIN_EXE_netkaaval"))
+        Command::new(env!("CARGO_BIN_EXE_kaaval"))
             .args(["start", "--config", cfg_path.to_str().unwrap()])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .expect("spawn netkaaval start"),
+            .expect("spawn kaaval start"),
     );
     for _ in 0..60 {
         if sock_path.exists() {
-            let st = Command::new(env!("CARGO_BIN_EXE_netkaaval"))
+            let st = Command::new(env!("CARGO_BIN_EXE_kaaval"))
                 .args(["status", "--config", cfg_path.to_str().unwrap()])
                 .output()
                 .unwrap();
@@ -133,11 +133,11 @@ fn start_daemon(cfg_path: &Path, sock_path: &Path) -> ChildGuard {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    panic!("netkaaval daemon did not become ready");
+    panic!("kaaval daemon did not become ready");
 }
 
 fn stop_daemon(cfg_path: &Path, mut guard: ChildGuard) {
-    let out = Command::new(env!("CARGO_BIN_EXE_netkaaval"))
+    let out = Command::new(env!("CARGO_BIN_EXE_kaaval"))
         .args(["stop", "--config", cfg_path.to_str().unwrap()])
         .output()
         .unwrap();
@@ -149,8 +149,8 @@ fn stop_daemon(cfg_path: &Path, mut guard: ChildGuard) {
 async fn single_client_acceptance_flow() {
     let (upstream_addr, seen) = spawn_fake_upstream().await;
     let dir = temp_dir("flow");
-    let cfg_path = dir.join("netkaaval.conf");
-    let db_path = dir.join("netkaaval.db");
+    let cfg_path = dir.join("kaaval.conf");
+    let db_path = dir.join("kaaval.db");
     let sock_path = dir.join("state").join("control.sock");
     let port = unused_port();
     let dns_addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
@@ -158,7 +158,7 @@ async fn single_client_acceptance_flow() {
     std::fs::write(
         &cfg_path,
         format!(
-            "listen = {dns_addr}\nupstream = {upstream_addr}\ndb_path = netkaaval.db\nstate_dir = state\n"
+            "listen = {dns_addr}\nupstream = {upstream_addr}\ndb_path = kaaval.db\nstate_dir = state\n"
         ),
     )
     .unwrap();
@@ -195,7 +195,7 @@ async fn single_client_acceptance_flow() {
             })
             .unwrap();
     }
-    let reload = Command::new(env!("CARGO_BIN_EXE_netkaaval"))
+    let reload = Command::new(env!("CARGO_BIN_EXE_kaaval"))
         .args(["reload", "--config", cfg_path.to_str().unwrap()])
         .output()
         .unwrap();
@@ -240,7 +240,7 @@ async fn single_client_acceptance_flow() {
             .unwrap()
             .unwrap();
     }
-    let reload2 = Command::new(env!("CARGO_BIN_EXE_netkaaval"))
+    let reload2 = Command::new(env!("CARGO_BIN_EXE_kaaval"))
         .args(["reload", "--config", cfg_path.to_str().unwrap()])
         .output()
         .unwrap();

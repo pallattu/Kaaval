@@ -10,10 +10,10 @@ use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
 use hickory_proto::rr::rdata::A;
 use hickory_proto::rr::{Name, RData, Record, RecordType};
 use hickory_proto::serialize::binary::{BinDecodable, BinEncodable, BinEncoder};
-use netkaaval_core::{Action, DomainName, DomainPattern, ProfileId, Rule, RuleId, RuleScope};
-use netkaaval_dns::{DnsConfig, DnsServer, ProfileResolver, SystemClock, WallClock};
-use netkaaval_policy::security::{SecuritySnapshot, ThreatCategory};
-use netkaaval_policy::{PolicySnapshot, ProfilePolicy};
+use kaaval_core::{Action, DomainName, DomainPattern, ProfileId, Rule, RuleId, RuleScope};
+use kaaval_dns::{DnsConfig, DnsServer, ProfileResolver, SystemClock, WallClock};
+use kaaval_policy::security::{SecuritySnapshot, ThreatCategory};
+use kaaval_policy::{PolicySnapshot, ProfilePolicy};
 use tokio::net::UdpSocket;
 
 struct ManualWallClock(AtomicI64);
@@ -313,7 +313,7 @@ async fn malware_phishing_botnet_and_paused_logging_preserve_protection() {
     let server = DnsServer::bind_with_clocks(
         cfg,
         PolicySnapshot::allow_all(),
-        Arc::new(netkaaval_dns::StaticProfileResolver::default()),
+        Arc::new(kaaval_dns::StaticProfileResolver::default()),
         Arc::new(SystemClock),
         wall_clock.clone(),
     )

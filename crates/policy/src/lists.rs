@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use netkaaval_core::{DomainError, DomainName};
+use kaaval_core::{DomainError, DomainName};
 
 /// Category of an optional curated list.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

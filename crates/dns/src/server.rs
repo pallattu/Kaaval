@@ -12,10 +12,10 @@ use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
 use hickory_proto::rr::rdata::{A, AAAA, CNAME};
 use hickory_proto::rr::{Name, RData, Record, RecordType};
 use hickory_proto::serialize::binary::{BinDecodable, BinEncodable, BinEncoder};
-use netkaaval_core::{Action, DomainName, ProfileId};
-use netkaaval_policy::safesearch::safe_search_cname;
-use netkaaval_policy::security::SecuritySnapshot;
-use netkaaval_policy::PolicySnapshot;
+use kaaval_core::{Action, DomainName, ProfileId};
+use kaaval_policy::safesearch::safe_search_cname;
+use kaaval_policy::security::SecuritySnapshot;
+use kaaval_policy::PolicySnapshot;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, RootCertStore};
@@ -1074,8 +1074,8 @@ async fn process_packet(
         // Check imported blocklists only when no explicit rule overrides it.
         if matches!(
             decision.reason,
-            netkaaval_policy::DecisionReason::ProfileDefault { .. }
-                | netkaaval_policy::DecisionReason::HouseholdDefault
+            kaaval_policy::DecisionReason::ProfileDefault { .. }
+                | kaaval_policy::DecisionReason::HouseholdDefault
         ) && state
             .blocklist_domains
             .read()

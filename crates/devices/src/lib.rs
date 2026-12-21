@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::net::IpAddr;
 
-use netkaaval_core::ProfileId;
+use kaaval_core::ProfileId;
 
 pub use scanner::{
     lookup_vendor, parse_dns_ptr_name, parse_linux_neigh, parse_macos_arp, parse_macos_netstat,

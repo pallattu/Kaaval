@@ -8,11 +8,11 @@
 | --- | --- | --- | --- |
 | `/`, `/radar/`, `/cve/`, `/supply-chain/`, `/ai-security/`, `/research/`, `/products/`, `/home/`, `/docs/`, `/downloads/`, `/radar/watchlist/` | This repository (`site/`) | Cloudflare Workers Static Assets (`kaaval` Worker) | Zero-build static HTML/CSS/JS, strict CSP, no cookies or third-party scripts. |
 | `/api/v1/*` (planned, `NK-996`) | Proposed `pallattu/kaaval-radar` Rust service | Separate Worker or origin mounted on `/api/v1/*` | Read-only public advisory, package, and change queries with independent releases and rate limits. |
-| Local household dashboard (`127.0.0.1:8080` / LAN HTTPS) | End user's own Kaaval installation | Strictly local (`netkaaval` / `kaaval`) | Never linked as a backend dependency from `kaaval.pallattu.dev`; public pages never reach private home devices. |
+| Local household dashboard (`127.0.0.1:8080` / LAN HTTPS) | End user's own Kaaval installation | Strictly local (`kaaval` / `kaaval`) | Never linked as a backend dependency from `kaaval.pallattu.dev`; public pages never reach private home devices. |
 
 ## Separation from household software updates
 
-- Website content and Radar catalog deploys are completely decoupled from `netkaaval` / `kaaval` desktop and server releases (`v0.0.x`).
+- Website content and Radar catalog deploys are completely decoupled from `kaaval` / `kaaval` desktop and server releases (`v0.0.x`).
 - Updating `site/` never pushes binary updates, policy changes, or DNS rules to household installations.
 - An optional, signed, redistributable intelligence feed for Kaaval Home (`NK-997`) will require separate client verification and rollback before activation.
 

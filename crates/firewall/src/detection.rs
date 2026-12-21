@@ -126,7 +126,7 @@ impl AnomalyDetector {
                 baseline_avg_bytes: avg,
                 ratio,
                 explanation: format!(
-                    "Aggregate activity ({bytes} B) is {ratio}x above baseline ({avg} B). Review manually; NetKaaval never isolates a device solely on an anomaly score."
+                    "Aggregate activity ({bytes} B) is {ratio}x above baseline ({avg} B). Review manually; Kaaval never isolates a device solely on an anomaly score."
                 ),
                 alert_only: true,
             });

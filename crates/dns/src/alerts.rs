@@ -5,8 +5,8 @@
 
 use std::net::IpAddr;
 
-use netkaaval_core::ProfileId;
-use netkaaval_policy::security::{SecurityMatch, ThreatCategory};
+use kaaval_core::ProfileId;
+use kaaval_policy::security::{SecurityMatch, ThreatCategory};
 
 /// Default grouping window for repeated attempts (10 minutes).
 pub const DEFAULT_ALERT_WINDOW_SECS: i64 = 600;

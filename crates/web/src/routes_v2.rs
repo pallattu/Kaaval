@@ -7,12 +7,12 @@ use askama::Template;
 use axum::extract::{Form, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
-use netkaaval_core::{Action, DomainPattern, ProfileId, Rule, RuleId, RuleScope};
-use netkaaval_devices::{lookup_vendor, DeviceId, MacAddr};
-use netkaaval_policy::groups::BUILTIN_SERVICE_GROUPS;
-use netkaaval_policy::ProfilePolicy;
-use netkaaval_scheduler::{DaySet, ScheduleRule, TemporaryOverride, TimeWindow};
-use netkaaval_storage::StoredDevice;
+use kaaval_core::{Action, DomainPattern, ProfileId, Rule, RuleId, RuleScope};
+use kaaval_devices::{lookup_vendor, DeviceId, MacAddr};
+use kaaval_policy::groups::BUILTIN_SERVICE_GROUPS;
+use kaaval_policy::ProfilePolicy;
+use kaaval_scheduler::{DaySet, ScheduleRule, TemporaryOverride, TimeWindow};
+use kaaval_storage::StoredDevice;
 
 use crate::{
     current_session, parse_action, render_html, slugify_id, validate_mutation, CsrfForm, Session,
@@ -238,7 +238,7 @@ pub(crate) fn parse_local_rewrites(raw: &str) -> std::collections::BTreeMap<Stri
             continue;
         };
         if let (Ok(domain), Ok(ip)) = (
-            netkaaval_core::DomainName::parse(d.trim()),
+            kaaval_core::DomainName::parse(d.trim()),
             ip_s.trim().parse::<IpAddr>(),
         ) {
             map.insert(domain.as_str().to_owned(), ip);
@@ -276,7 +276,7 @@ pub(crate) async fn add_rewrite_submit(
         Ok(s) => s,
         Err(resp) => return resp,
     };
-    let domain = match netkaaval_core::DomainName::parse(&form.domain) {
+    let domain = match kaaval_core::DomainName::parse(&form.domain) {
         Ok(d) => d,
         Err(err) => {
             return (StatusCode::BAD_REQUEST, format!("Invalid hostname: {err}")).into_response();
@@ -787,7 +787,7 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
         .lock()
         .ok()
         .map(|map| {
-            use netkaaval_policy::lists::ListCategory;
+            use kaaval_policy::lists::ListCategory;
             map.values()
                 .filter_map(|m| m.active())
                 .filter(|a| {
@@ -842,7 +842,7 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
             let unacked = alerts.iter().filter(|a| !a.acknowledged).count();
             let closed = alerts
                 .iter()
-                .filter(|a| a.status == netkaaval_dns::AlertStatus::Closed)
+                .filter(|a| a.status == kaaval_dns::AlertStatus::Closed)
                 .count();
             (unacked, closed, alerts.len())
         })
@@ -1082,8 +1082,7 @@ fn build_home_recommendations(
         recs.push(HomeRecommendation {
             severity_warn: false,
             title: format!("{needs_attention_count} device(s) need filtering verification"),
-            detail: "Confirm each device actually sends its DNS lookups through NetKaaval."
-                .to_owned(),
+            detail: "Confirm each device actually sends its DNS lookups through Kaaval.".to_owned(),
             action_label: "Verify a device",
             action_href: "/verify",
         });
@@ -1323,11 +1322,11 @@ pub(crate) async fn create_kids_profile_template_submit(
                 Some(Action::Block),
             )
             .map_err(|e| e.to_string())?;
-            let bedtime = netkaaval_scheduler::ScheduleRule {
+            let bedtime = kaaval_scheduler::ScheduleRule {
                 id: "kids-bedtime".to_owned(),
                 profile_id: kids_id.clone(),
-                window: netkaaval_scheduler::TimeWindow {
-                    days: netkaaval_scheduler::DaySet::Daily,
+                window: kaaval_scheduler::TimeWindow {
+                    days: kaaval_scheduler::DaySet::Daily,
                     start_minute: 21 * 60,
                     end_minute: 7 * 60,
                 },
@@ -1607,7 +1606,7 @@ fn render_devices_page(
         }
     }
 
-    let scan_by_ip: std::collections::BTreeMap<IpAddr, netkaaval_devices::DiscoveredDevice> = state
+    let scan_by_ip: std::collections::BTreeMap<IpAddr, kaaval_devices::DiscoveredDevice> = state
         .last_scan
         .lock()
         .ok()
@@ -1685,7 +1684,7 @@ fn render_devices_page(
             let dns_ts = seen_timestamps.get(&d.ip).copied();
             let scan_ts = (discovered && last_scan_ts > 0).then_some(last_scan_ts);
             let is_proxy = scan_gateway_ip == Some(d.ip);
-            let cov = netkaaval_devices::classify_device_coverage(
+            let cov = kaaval_devices::classify_device_coverage(
                 discovered, dns_ts, scan_ts, false, is_proxy, d.mac, d.ip,
             );
             let last_seen_label = cov
@@ -1776,7 +1775,7 @@ fn render_devices_page(
         let handoff = load_macos_handoff_wifi();
         if !handoff.is_empty() {
             wifi_networks = handoff;
-            wifi_note = Some("Live Wi-Fi names provided by the NetKaaval menu-bar app.".to_owned());
+            wifi_note = Some("Live Wi-Fi names provided by the Kaaval menu-bar app.".to_owned());
         }
     }
 
@@ -2054,7 +2053,7 @@ fn render_device_detail(
     };
 
     let dev_ip = dev.ip;
-    let raw_entries: Vec<netkaaval_dns::ActivityEntry> = state
+    let raw_entries: Vec<kaaval_dns::ActivityEntry> = state
         .dns_handle
         .as_ref()
         .map(|h| {
@@ -2121,7 +2120,7 @@ fn render_device_detail(
             (found, proxy)
         })
         .unwrap_or((false, false));
-    let cov = netkaaval_devices::classify_device_coverage(
+    let cov = kaaval_devices::classify_device_coverage(
         discovered,
         dns_ts,
         (discovered && last_scan_ts > 0).then_some(last_scan_ts),
@@ -2540,7 +2539,7 @@ pub(crate) async fn wizard_page(
             };
             let warn = if addr.ip().is_loopback() && mode != "host" {
                 Some(
-                    "Loopback-only listener cannot serve other devices on Wi-Fi. Fix: enable allow_lan = true, allow_privileged_port = true, and your subnet in allowed_clients inside netkaaval.conf, then restart and retry."
+                    "Loopback-only listener cannot serve other devices on Wi-Fi. Fix: enable allow_lan = true, allow_privileged_port = true, and your subnet in allowed_clients inside kaaval.conf, then restart and retry."
                         .to_owned(),
                 )
             } else {
@@ -2553,7 +2552,7 @@ pub(crate) async fn wizard_page(
                 "Not attached".to_owned(),
                 "Unknown",
                 "DNS server not attached".to_owned(),
-                Some("Start the NetKaaval DNS service before checking connectivity.".to_owned()),
+                Some("Start the Kaaval DNS service before checking connectivity.".to_owned()),
             )
         });
     let (scan_subnet, gateway_ip) = state
@@ -2587,7 +2586,7 @@ pub(crate) async fn wizard_page(
         .lock()
         .ok()
         .map(|map| {
-            use netkaaval_policy::lists::ListCategory;
+            use kaaval_policy::lists::ListCategory;
             map.values()
                 .filter_map(|m| m.active())
                 .filter(|a| {
@@ -3124,7 +3123,7 @@ fn render_activity_page(
         _ => "list".to_owned(),
     };
     let now_unix = state.wall_clock.unix_secs();
-    let filtered: Vec<netkaaval_dns::ActivityEntry> = raw_entries
+    let filtered: Vec<kaaval_dns::ActivityEntry> = raw_entries
         .into_iter()
         .filter(|e| match selected_ip {
             Some(ip) => e.client_ip == ip,
@@ -3426,7 +3425,7 @@ pub(crate) fn persist_lists_to_store(state: &WebState) -> Result<(), String> {
 
 fn load_security_exceptions_from_store(
     state: &WebState,
-) -> Vec<netkaaval_policy::security::SecurityException> {
+) -> Vec<kaaval_policy::security::SecurityException> {
     state
         .store
         .lock()
@@ -3441,11 +3440,11 @@ fn load_security_exceptions_from_store(
 }
 
 pub(crate) fn collect_security_snapshot(
-    lists: &std::collections::BTreeMap<String, netkaaval_policy::lists::ManagedList>,
-    exceptions: &[netkaaval_policy::security::SecurityException],
-) -> netkaaval_policy::security::SecuritySnapshot {
-    use netkaaval_policy::lists::ListCategory;
-    use netkaaval_policy::security::{SecuritySnapshot, ThreatCategory};
+    lists: &std::collections::BTreeMap<String, kaaval_policy::lists::ManagedList>,
+    exceptions: &[kaaval_policy::security::SecurityException],
+) -> kaaval_policy::security::SecuritySnapshot {
+    use kaaval_policy::lists::ListCategory;
+    use kaaval_policy::security::{SecuritySnapshot, ThreatCategory};
     let mut snap = SecuritySnapshot::empty();
     for (list_id, managed) in lists {
         if let Some(active) = managed.active() {
@@ -3472,9 +3471,9 @@ pub(crate) fn collect_security_snapshot(
 }
 
 pub(crate) fn collect_blocked_list_domains(
-    lists: &std::collections::BTreeMap<String, netkaaval_policy::lists::ManagedList>,
+    lists: &std::collections::BTreeMap<String, kaaval_policy::lists::ManagedList>,
 ) -> std::collections::BTreeSet<String> {
-    use netkaaval_policy::lists::ListCategory;
+    use kaaval_policy::lists::ListCategory;
     let mut out = std::collections::BTreeSet::new();
     for managed in lists.values() {
         if let Some(active) = managed.active() {
@@ -3519,7 +3518,7 @@ fn render_lists_page(
     error: Option<String>,
     status: StatusCode,
 ) -> Response {
-    use netkaaval_policy::lists::ListCategory;
+    use kaaval_policy::lists::ListCategory;
     let now_unix_i64 = state.wall_clock.unix_secs();
     let now_unix = now_unix_i64.max(0) as u64;
     let raw_exceptions = load_security_exceptions_from_store(state);
@@ -3564,7 +3563,7 @@ fn render_lists_page(
                 .collect::<Vec<_>>();
             let impact = if prefill_exception_domain.is_empty() {
                 None
-            } else if let Ok(d) = netkaaval_core::DomainName::parse(prefill_exception_domain) {
+            } else if let Ok(d) = kaaval_core::DomainName::parse(prefill_exception_domain) {
                 let snap = collect_security_snapshot(&map, &raw_exceptions);
                 match snap.threat_for(&d) {
                     Some(m) => Some(format!(
@@ -3656,7 +3655,7 @@ fn render_lists_page(
         })
         .collect();
 
-    let raw_feeds_list: Vec<netkaaval_policy::lists::ThreatFeedSource> = state
+    let raw_feeds_list: Vec<kaaval_policy::lists::ThreatFeedSource> = state
         .store
         .lock()
         .ok()
@@ -3817,7 +3816,7 @@ pub(crate) async fn add_feed_submit(
     headers: HeaderMap,
     Form(form): Form<AddFeedForm>,
 ) -> Response {
-    use netkaaval_policy::lists::{ListCategory, ThreatFeedSource};
+    use kaaval_policy::lists::{ListCategory, ThreatFeedSource};
     let session = match validate_mutation(&state, &headers, &form.csrf_token) {
         Ok(s) => s,
         Err(resp) => return resp,
@@ -3917,7 +3916,7 @@ pub(crate) async fn add_feed_submit(
 
 fn apply_fetched_feed_bytes(
     state: &WebState,
-    sources: &mut [netkaaval_policy::lists::ThreatFeedSource],
+    sources: &mut [kaaval_policy::lists::ThreatFeedSource],
     idx: usize,
     payload_res: Result<Vec<u8>, String>,
 ) -> Result<u64, String> {
@@ -3930,7 +3929,7 @@ fn apply_fetched_feed_bytes(
             .lock()
             .map_err(|_| "Lists lock poisoned.".to_owned())?;
         let entry = map.entry(target_id).or_default();
-        netkaaval_policy::lists::validate_and_apply_feed_update(
+        kaaval_policy::lists::validate_and_apply_feed_update(
             entry,
             &sources[idx],
             &bytes,
@@ -3967,7 +3966,7 @@ fn apply_fetched_feed_bytes(
     }
 }
 
-fn load_feed_sources(state: &WebState) -> Vec<netkaaval_policy::lists::ThreatFeedSource> {
+fn load_feed_sources(state: &WebState) -> Vec<kaaval_policy::lists::ThreatFeedSource> {
     state
         .store
         .lock()
@@ -4123,7 +4122,7 @@ pub(crate) async fn add_security_exception_submit(
             StatusCode::BAD_REQUEST,
         );
     }
-    let domain = match netkaaval_core::DomainName::parse(raw_domain) {
+    let domain = match kaaval_core::DomainName::parse(raw_domain) {
         Ok(d) => d,
         Err(err) => {
             return render_lists_page(
@@ -4178,7 +4177,7 @@ pub(crate) async fn add_security_exception_submit(
         }
     };
     let expires_at_unix = state.wall_clock.unix_secs().saturating_add(minutes * 60);
-    let new_exc = netkaaval_policy::security::SecurityException {
+    let new_exc = kaaval_policy::security::SecurityException {
         domain: domain.clone(),
         scope,
         reason: reason.to_owned(),
@@ -4289,7 +4288,7 @@ pub(crate) async fn import_list_submit(
     headers: HeaderMap,
     Form(form): Form<ImportListForm>,
 ) -> Response {
-    use netkaaval_policy::lists::{ListCategory, ListMetadata};
+    use kaaval_policy::lists::{ListCategory, ListMetadata};
     let session = match validate_mutation(&state, &headers, &form.csrf_token) {
         Ok(s) => s,
         Err(resp) => return resp,
@@ -4309,7 +4308,7 @@ pub(crate) async fn import_list_submit(
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        match netkaaval_core::DomainName::parse(trimmed) {
+        match kaaval_core::DomainName::parse(trimmed) {
             Ok(d) => exceptions.push(d),
             Err(err) => {
                 return render_lists_page(
@@ -4527,10 +4526,10 @@ pub(crate) async fn alerts_page(
                 None => (None, a.client_ip.to_string()),
             };
             let status_key = match a.status {
-                netkaaval_dns::AlertStatus::New => "new",
-                netkaaval_dns::AlertStatus::Acknowledged => "acknowledged",
-                netkaaval_dns::AlertStatus::Investigating => "investigating",
-                netkaaval_dns::AlertStatus::Closed => "closed",
+                kaaval_dns::AlertStatus::New => "new",
+                kaaval_dns::AlertStatus::Acknowledged => "acknowledged",
+                kaaval_dns::AlertStatus::Investigating => "investigating",
+                kaaval_dns::AlertStatus::Closed => "closed",
             };
             AlertRow {
                 id: a.id,
@@ -4578,10 +4577,10 @@ pub(crate) async fn ack_alert_submit(
     }
     if let Some(ref handle) = state.dns_handle {
         let next = if form.status.trim().is_empty() {
-            netkaaval_dns::AlertStatus::Acknowledged
+            kaaval_dns::AlertStatus::Acknowledged
         } else {
-            netkaaval_dns::AlertStatus::parse(&form.status)
-                .unwrap_or(netkaaval_dns::AlertStatus::Acknowledged)
+            kaaval_dns::AlertStatus::parse(&form.status)
+                .unwrap_or(kaaval_dns::AlertStatus::Acknowledged)
         };
         handle.set_alert_status(form.id, next);
     }
@@ -4639,7 +4638,7 @@ pub(crate) async fn backup_download_handler(
                 (axum::http::header::CONTENT_TYPE, "application/octet-stream"),
                 (
                     axum::http::header::CONTENT_DISPOSITION,
-                    "attachment; filename=\"netkaaval-backup.db\"",
+                    "attachment; filename=\"kaaval-backup.db\"",
                 ),
             ],
             data,
@@ -4715,7 +4714,7 @@ pub(crate) async fn activity_quick_rule_submit(
     // NK-822: A one-click family allow rule must never silently override a security threat block.
     if action == Action::Allow {
         if let Ok(exact) =
-            netkaaval_core::DomainName::parse(raw_domain.strip_prefix("*.").unwrap_or(raw_domain))
+            kaaval_core::DomainName::parse(raw_domain.strip_prefix("*.").unwrap_or(raw_domain))
         {
             let now_unix = state.wall_clock.unix_secs();
             let exceptions = load_security_exceptions_from_store(&state);
@@ -4927,7 +4926,7 @@ pub(crate) async fn global_pause_submit(
 }
 
 fn group_activity_by_domain(
-    entries: &[netkaaval_dns::ActivityEntry],
+    entries: &[kaaval_dns::ActivityEntry],
     now_unix: i64,
     utc_offset_secs: i32,
 ) -> Vec<GroupedActivityRow> {
@@ -4983,7 +4982,7 @@ fn group_activity_by_domain(
 }
 
 fn group_activity_by_device(
-    entries: &[netkaaval_dns::ActivityEntry],
+    entries: &[kaaval_dns::ActivityEntry],
     device_names: &std::collections::BTreeMap<IpAddr, String>,
     device_macs: &std::collections::BTreeMap<IpAddr, String>,
     self_ip: Option<IpAddr>,
@@ -5056,7 +5055,7 @@ fn group_activity_by_device(
 }
 
 fn summarize_activity(
-    entries: &[netkaaval_dns::ActivityEntry],
+    entries: &[kaaval_dns::ActivityEntry],
     device_names: &std::collections::BTreeMap<IpAddr, String>,
 ) -> (
     Vec<DomainCount>,
@@ -5145,7 +5144,7 @@ fn load_macos_handoff_wifi() -> Vec<WifiRow> {
     let path = std::path::PathBuf::from(home)
         .join("Library")
         .join("Application Support")
-        .join("NetKaaval")
+        .join("Kaaval")
         .join("wifi-networks.txt");
     let Ok(raw) = std::fs::read_to_string(path) else {
         return Vec::new();
@@ -5165,7 +5164,7 @@ mod activity_tests {
         let mut names = std::collections::BTreeMap::new();
         names.insert(ip_a, "Kids iPad".to_owned());
 
-        let mk = |ip, domain: &str, action| netkaaval_dns::ActivityEntry {
+        let mk = |ip, domain: &str, action| kaaval_dns::ActivityEntry {
             timestamp_unix: 1_000,
             client_ip: ip,
             profile_id: None,
@@ -5213,7 +5212,7 @@ mod activity_tests {
 
     #[test]
     fn group_activity_by_device_counts_unique_and_top_domains() {
-        let mk = |ip: &str, ts, domain: &str, action| netkaaval_dns::ActivityEntry {
+        let mk = |ip: &str, ts, domain: &str, action| kaaval_dns::ActivityEntry {
             timestamp_unix: ts,
             client_ip: ip.parse().unwrap(),
             profile_id: None,
@@ -5270,7 +5269,7 @@ mod activity_tests {
         assert_eq!(format_relative_age(1_000, 8_200), "2h ago");
 
         let ip = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10));
-        let mk = |ts, domain: &str, action| netkaaval_dns::ActivityEntry {
+        let mk = |ts, domain: &str, action| kaaval_dns::ActivityEntry {
             timestamp_unix: ts,
             client_ip: ip,
             profile_id: None,
@@ -5303,11 +5302,11 @@ mod activity_tests {
         std::fs::write(&feed_path, good_payload).unwrap();
         let digest = crate::security_store::sha256_hex(good_payload);
 
-        let mut store = netkaaval_storage::Store::open_in_memory().unwrap();
-        let src = netkaaval_policy::lists::ThreatFeedSource {
+        let mut store = kaaval_storage::Store::open_in_memory().unwrap();
+        let src = kaaval_policy::lists::ThreatFeedSource {
             id: "fixture-feed".to_owned(),
             display_name: "Fixture Feed".to_owned(),
-            category: netkaaval_policy::lists::ListCategory::Malware,
+            category: kaaval_policy::lists::ListCategory::Malware,
             license: "CC0-1.0".to_owned(),
             url: format!("file://{}", feed_path.display()),
             expected_sha256: Some(digest),

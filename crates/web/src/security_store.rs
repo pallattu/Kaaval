@@ -5,11 +5,11 @@
 
 use std::collections::BTreeMap;
 
-use netkaaval_core::{DomainName, ProfileId, RuleScope};
-use netkaaval_policy::lists::{
+use kaaval_core::{DomainName, ProfileId, RuleScope};
+use kaaval_policy::lists::{
     ListCategory, ListMetadata, ManagedList, ThreatFeedSource, ValidatedList,
 };
-use netkaaval_policy::security::SecurityException;
+use kaaval_policy::security::SecurityException;
 
 pub const IMPORTED_LISTS_SETTING: &str = "imported_lists_v1";
 pub const SECURITY_EXCEPTIONS_SETTING: &str = "security_exceptions_v1";
@@ -554,7 +554,7 @@ D\tphish.example
             display_name: "Local Malware Fixture".to_owned(),
             category: ListCategory::Malware,
             license: "CC0-1.0".to_owned(),
-            url: "file:///var/lib/netkaaval/feeds/malware.txt".to_owned(),
+            url: "file:///var/lib/kaaval/feeds/malware.txt".to_owned(),
             expected_sha256: Some(sha256_hex(b"bad.example\n")),
             refresh_interval_secs: 3_600,
             max_age_secs: 86_400,
@@ -563,7 +563,7 @@ D\tphish.example
             last_success_unix: 1_234,
             last_error: None,
             ca_cert_path: Some("/etc/ssl/certs/ca-bundle.pem".to_owned()),
-            bearer_token_env: Some("NETKAAVAL_FEED_TOKEN".to_owned()),
+            bearer_token_env: Some("KAAVAL_FEED_TOKEN".to_owned()),
         }];
         let enc = serialize_feed_sources(&feeds);
         let dec = deserialize_feed_sources(&enc);

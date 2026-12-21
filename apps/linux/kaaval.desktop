@@ -2,7 +2,7 @@
 Type=Application
 Name=Kaaval
 Comment=Kaaval: Open-source cybersecurity for your entire household
-Exec=python3 /usr/local/share/netkaaval/netkaaval-desktop.py
+Exec=python3 /usr/local/share/kaaval/kaaval-desktop.py
 Terminal=false
 Categories=Network;Security;Settings;
 StartupNotify=true

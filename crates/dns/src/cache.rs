@@ -4,7 +4,7 @@ use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use hickory_proto::rr::{DNSClass, Record, RecordType};
-use netkaaval_core::DomainName;
+use kaaval_core::DomainName;
 
 /// Time source abstraction so TTL expiration tests run deterministically.
 pub trait Clock: Send + Sync + 'static {

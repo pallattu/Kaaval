@@ -6,8 +6,8 @@ mod v2;
 use std::fmt;
 use std::path::Path;
 
-use netkaaval_core::{Action, DomainPattern, ProfileId, Rule, RuleId, RuleScope};
-use netkaaval_policy::{PolicyError, PolicySnapshot, ProfilePolicy};
+use kaaval_core::{Action, DomainPattern, ProfileId, Rule, RuleId, RuleScope};
+use kaaval_policy::{PolicyError, PolicySnapshot, ProfilePolicy};
 use rusqlite::backup::Backup;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 
@@ -114,7 +114,7 @@ impl From<std::io::Error> for StorageError {
     }
 }
 
-/// Persistent SQLite store for NetKaaval policy revisions and local settings.
+/// Persistent SQLite store for Kaaval policy revisions and local settings.
 ///
 /// No raw browsing history is stored in this database.
 pub struct Store {
@@ -529,7 +529,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("netkaaval-storage-{name}-{nanos}"));
+        let dir = std::env::temp_dir().join(format!("kaaval-storage-{name}-{nanos}"));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -547,7 +547,7 @@ mod tests {
     #[test]
     fn migrates_idempotently_and_persists_rules_and_settings() {
         let dir = temp_dir("persist");
-        let db_path = dir.join("netkaaval.db");
+        let db_path = dir.join("kaaval.db");
 
         {
             let mut store = Store::open(&db_path).unwrap();
@@ -723,10 +723,10 @@ mod tests {
         assert!(store.load_active_snapshot().unwrap().rules().is_empty());
 
         let dev = StoredDevice {
-            id: netkaaval_devices::DeviceId::new("kids-ipad").unwrap(),
+            id: kaaval_devices::DeviceId::new("kids-ipad").unwrap(),
             display_name: "Kids iPad".to_owned(),
             profile_id: Some(kids.clone()),
-            mac: netkaaval_devices::MacAddr::parse("00:11:22:33:44:55"),
+            mac: kaaval_devices::MacAddr::parse("00:11:22:33:44:55"),
             ip: "192.0.2.25".parse().unwrap(),
         };
         store.upsert_device(&dev).unwrap();
@@ -736,12 +736,12 @@ mod tests {
             Some(kids.clone())
         );
 
-        let sched = netkaaval_scheduler::ScheduleRule {
+        let sched = kaaval_scheduler::ScheduleRule {
             id: "bedtime".to_owned(),
             profile_id: kids.clone(),
             action: Action::Block,
-            window: netkaaval_scheduler::TimeWindow::new(
-                netkaaval_scheduler::DaySet::Weekdays,
+            window: kaaval_scheduler::TimeWindow::new(
+                kaaval_scheduler::DaySet::Weekdays,
                 22,
                 0,
                 7,
@@ -752,7 +752,7 @@ mod tests {
         store.upsert_schedule(&sched).unwrap();
         assert_eq!(store.load_schedules().unwrap().len(), 1);
 
-        let ov = netkaaval_scheduler::TemporaryOverride {
+        let ov = kaaval_scheduler::TemporaryOverride {
             id: "pause-kids".to_owned(),
             profile_id: kids.clone(),
             action: Action::Block,

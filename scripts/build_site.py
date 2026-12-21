@@ -196,7 +196,7 @@ def page_home() -> str:
             <a class="btn btn-secondary" href="/radar/">Open Threat Radar</a>
           </div>
           <p class="hero-note">
-            Formerly NetKaaval. Existing configs, rules, schedules, and services carry over automatically.
+            Formerly NetKaaval during early pre-release. Cleanly renamed to <code>kaaval</code> before v1.0.
           </p>
         </div>
 
@@ -264,7 +264,7 @@ def page_home() -> str:
         <article class="principle">
           <h2>Zero cloud required</h2>
           <p>
-            Kaaval Home runs entirely on your own Mac, Linux PC, or Raspberry Pi. Policy backups (<code>netkaaval.db</code>) never include browsing history, and public pages never touch private home devices.
+            Kaaval Home runs entirely on your own Mac, Linux PC, or Raspberry Pi. Policy backups (<code>kaaval.db</code>) never include browsing history, and public pages never touch private home devices.
           </p>
         </article>
         <article class="principle">
@@ -380,7 +380,7 @@ def page_home() -> str:
           </details>
           <details>
             <summary>Why was Kaaval formerly called NetKaaval?</summary>
-            <div class="faq-body"><p>The project was renamed to Kaaval to cover household security, endpoint protection, and developer intelligence under one name. Existing configs, rules, and service units carry over seamlessly (<a href="https://github.com/pallattu/Kaaval/blob/main/docs/migration-kaaval.md">migration guide</a>).</p></div>
+            <div class="faq-body"><p>The project was renamed to Kaaval before its first official release to cover household security, endpoint protection, and developer intelligence under one clean name and CLI (<code>kaaval</code>). See the <a href="https://github.com/pallattu/Kaaval/blob/main/docs/migration-kaaval.md">migration guide</a> if updating from the <code>v0.0.1</code> pre-release.</p></div>
           </details>
         </section>
       </div>
@@ -916,9 +916,9 @@ def page_downloads() -> str:
           <pre role="region" aria-labelledby="source-caption" tabindex="0"><code id="source-cmd">git clone https://github.com/pallattu/Kaaval.git
 cd Kaaval
 cargo test --workspace --locked
-cargo build --locked --bin netkaaval
-./target/debug/netkaaval init --dir ./kaaval-data
-./target/debug/netkaaval start --config ./kaaval-data/netkaaval.conf</code></pre>
+cargo build --locked --bin kaaval
+./target/debug/kaaval init --dir ./kaaval-data
+./target/debug/kaaval start --config ./kaaval-data/kaaval.conf</code></pre>
           <p class="sr-status visually-hidden" role="status" aria-live="polite" id="copy-status"></p>
         </figure>
       </div>

@@ -9,12 +9,12 @@ use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
 use hickory_proto::rr::rdata::{A, AAAA, TXT};
 use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType};
 use hickory_proto::serialize::binary::{BinDecodable, BinEncodable, BinEncoder};
-use netkaaval_core::{Action, DomainName, DomainPattern, ProfileId, Rule, RuleId, RuleScope};
-use netkaaval_dns::{
+use kaaval_core::{Action, DomainName, DomainPattern, ProfileId, Rule, RuleId, RuleScope};
+use kaaval_dns::{
     BlockResponseMode, CacheKey, Clock, DnsCache, DnsConfig, DnsError, DnsServer, ProfileResolver,
     StaticProfileResolver, UpstreamConfig,
 };
-use netkaaval_policy::{PolicySnapshot, ProfilePolicy};
+use kaaval_policy::{PolicySnapshot, ProfilePolicy};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::time::timeout;

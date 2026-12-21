@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use netkaaval_core::{DomainName, ProfileId, RuleScope};
+use kaaval_core::{DomainName, ProfileId, RuleScope};
 
 /// Category of a household-wide security block.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]

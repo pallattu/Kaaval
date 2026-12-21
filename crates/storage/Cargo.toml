@@ -1,5 +1,5 @@
 [package]
-name = "netkaaval-storage"
+name = "kaaval-storage"
 description = "Persist versioned policy snapshots and local settings. Own schema migrations."
 version.workspace = true
 edition.workspace = true
@@ -11,8 +11,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-netkaaval-core = { path = "../core" }
-netkaaval-devices = { path = "../devices" }
-netkaaval-policy = { path = "../policy" }
-netkaaval-scheduler = { path = "../scheduler" }
+kaaval-core = { path = "../core" }
+kaaval-devices = { path = "../devices" }
+kaaval-policy = { path = "../policy" }
+kaaval-scheduler = { path = "../scheduler" }
 rusqlite = { version = "0.44", features = ["backup", "bundled"] }

@@ -84,7 +84,7 @@
   <p>Transport: <strong>{{ upstream_transport_label }}</strong> | Active local security lists: <strong>{{ active_security_lists }}</strong> (<a href="/lists">manage lists</a>)</p>
   <p class="hint">Fallback behavior: {{ upstream_fallback_behavior }}</p>
   <details class="confirm-inline">
-    <summary class="btn btn-secondary btn-sm">View protective upstream presets for netkaaval.conf</summary>
+    <summary class="btn btn-secondary btn-sm">View protective upstream presets for kaaval.conf</summary>
     <div class="confirm-box">
       <p><strong>Quad9 (malware filtering):</strong> <code>upstreams = 9.9.9.9:53, 149.112.112.112:53</code> (or DoT port 853 with <code>upstream_tls_server_name = dns.quad9.net</code>)</p>
       <p><strong>Cloudflare Security (malware filtering):</strong> <code>upstreams = 1.1.1.2:53, 1.0.0.2:53</code> (or DoT port 853 with <code>upstream_tls_server_name = security.cloudflare-dns.com</code>)</p>
@@ -130,7 +130,7 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <div class="field">
       <label for="backup_path">Restore from a local backup file path</label>
-      <input id="backup_path" name="backup_path" type="text" placeholder="/path/to/netkaaval-backup.db" required>
+      <input id="backup_path" name="backup_path" type="text" placeholder="/path/to/kaaval-backup.db" required>
       <span class="hint">The backup is integrity- and schema-checked before replacing live data.</span>
     </div>
     <button class="btn btn-danger" type="submit">Validate and restore backup</button>
@@ -149,7 +149,7 @@
   </p>
   <p class="hint">
     On macOS, the <strong>Kaaval</strong> desktop app supports native Touch ID and Mac password sign-in via Keychain and LocalAuthentication.
-    For browser passkeys (WebAuthn), browsers require <code>localhost</code> or a DNS hostname (such as <code>https://netkaaval.home</code>) with a trusted certificate.
+    For browser passkeys (WebAuthn), browsers require <code>localhost</code> or a DNS hostname (such as <code>https://kaaval.home</code>) with a trusted certificate.
     Administrator password sign-in always remains enabled as a recovery fallback.
   </p>
   <p class="hint">
@@ -194,14 +194,14 @@
   <p>Always restore your router or device DNS settings back to Automatic (or your previous DNS servers) <strong>before</strong> stopping or removing Kaaval so browsing continues uninterrupted.</p>
   {% if in_desktop_app %}
   <div class="btn-row spacer-top">
-    <a class="btn btn-secondary btn-sm" href="netkaaval-app://restore-dns">Restore previous DNS</a>
-    <a class="btn btn-danger btn-sm" href="netkaaval-app://uninstall-service">Uninstall background service</a>
+    <a class="btn btn-secondary btn-sm" href="kaaval-app://restore-dns">Restore previous DNS</a>
+    <a class="btn btn-danger btn-sm" href="kaaval-app://uninstall-service">Uninstall background service</a>
   </div>
   {% endif %}
   <ol>
     <li><strong>Router / device undo:</strong> Switch DHCP or device DNS back to Automatic and toggle Wi-Fi off and on. Restoring DNS removes Kaaval filtering.</li>
     <li><strong>macOS service removal:</strong> <code>sudo packaging/launchd/uninstall-macos.sh</code></li>
-    <li><strong>Linux service removal:</strong> <code>sudo systemctl disable --now netkaaval</code></li>
+    <li><strong>Linux service removal:</strong> <code>sudo systemctl disable --now kaaval</code></li>
   </ol>
   <p class="hint">No dashboard needed for recovery: see <code>docs/recovery.md</code> for offline steps.</p>
 </section>

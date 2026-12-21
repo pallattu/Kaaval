@@ -639,6 +639,111 @@ dependencies = [
 ]
 
 [[package]]
+name = "kaaval"
+version = "0.0.2"
+dependencies = [
+ "hickory-proto",
+ "kaaval-core",
+ "kaaval-dns",
+ "kaaval-policy",
+ "kaaval-storage",
+ "kaaval-web",
+ "tokio",
+]
+
+[[package]]
+name = "kaaval-cluster"
+version = "0.0.2"
+dependencies = [
+ "kaaval-core",
+ "kaaval-policy",
+]
+
+[[package]]
+name = "kaaval-core"
+version = "0.0.2"
+dependencies = [
+ "idna",
+]
+
+[[package]]
+name = "kaaval-devices"
+version = "0.0.2"
+dependencies = [
+ "kaaval-core",
+]
+
+[[package]]
+name = "kaaval-dns"
+version = "0.0.2"
+dependencies = [
+ "hickory-proto",
+ "kaaval-core",
+ "kaaval-devices",
+ "kaaval-policy",
+ "kaaval-scheduler",
+ "rustls",
+ "rustls-pki-types",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
+name = "kaaval-firewall"
+version = "0.0.2"
+dependencies = [
+ "kaaval-core",
+]
+
+[[package]]
+name = "kaaval-policy"
+version = "0.0.2"
+dependencies = [
+ "kaaval-core",
+]
+
+[[package]]
+name = "kaaval-scheduler"
+version = "0.0.2"
+dependencies = [
+ "kaaval-core",
+]
+
+[[package]]
+name = "kaaval-storage"
+version = "0.0.2"
+dependencies = [
+ "kaaval-core",
+ "kaaval-devices",
+ "kaaval-policy",
+ "kaaval-scheduler",
+ "rusqlite",
+]
+
+[[package]]
+name = "kaaval-web"
+version = "0.0.2"
+dependencies = [
+ "argon2",
+ "askama",
+ "axum",
+ "hyper",
+ "hyper-util",
+ "kaaval-core",
+ "kaaval-devices",
+ "kaaval-dns",
+ "kaaval-policy",
+ "kaaval-scheduler",
+ "kaaval-storage",
+ "rand_core 0.6.4",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -695,111 +800,6 @@ dependencies = [
  "libc",
  "wasi",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "netkaaval"
-version = "0.0.2"
-dependencies = [
- "hickory-proto",
- "netkaaval-core",
- "netkaaval-dns",
- "netkaaval-policy",
- "netkaaval-storage",
- "netkaaval-web",
- "tokio",
-]
-
-[[package]]
-name = "netkaaval-cluster"
-version = "0.0.2"
-dependencies = [
- "netkaaval-core",
- "netkaaval-policy",
-]
-
-[[package]]
-name = "netkaaval-core"
-version = "0.0.2"
-dependencies = [
- "idna",
-]
-
-[[package]]
-name = "netkaaval-devices"
-version = "0.0.2"
-dependencies = [
- "netkaaval-core",
-]
-
-[[package]]
-name = "netkaaval-dns"
-version = "0.0.2"
-dependencies = [
- "hickory-proto",
- "netkaaval-core",
- "netkaaval-devices",
- "netkaaval-policy",
- "netkaaval-scheduler",
- "rustls",
- "rustls-pki-types",
- "tokio",
- "tokio-rustls",
-]
-
-[[package]]
-name = "netkaaval-firewall"
-version = "0.0.2"
-dependencies = [
- "netkaaval-core",
-]
-
-[[package]]
-name = "netkaaval-policy"
-version = "0.0.2"
-dependencies = [
- "netkaaval-core",
-]
-
-[[package]]
-name = "netkaaval-scheduler"
-version = "0.0.2"
-dependencies = [
- "netkaaval-core",
-]
-
-[[package]]
-name = "netkaaval-storage"
-version = "0.0.2"
-dependencies = [
- "netkaaval-core",
- "netkaaval-devices",
- "netkaaval-policy",
- "netkaaval-scheduler",
- "rusqlite",
-]
-
-[[package]]
-name = "netkaaval-web"
-version = "0.0.2"
-dependencies = [
- "argon2",
- "askama",
- "axum",
- "hyper",
- "hyper-util",
- "netkaaval-core",
- "netkaaval-devices",
- "netkaaval-dns",
- "netkaaval-policy",
- "netkaaval-scheduler",
- "netkaaval-storage",
- "rand_core 0.6.4",
- "rustls",
- "rustls-pki-types",
- "serde",
- "tokio",
- "tokio-rustls",
 ]
 
 [[package]]

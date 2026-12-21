@@ -7,9 +7,9 @@ if [[ "${EUID}" -ne 0 ]]; then
   exit 1
 fi
 
-TARGET_USER="${SUDO_USER:-${NETKAAVAL_USER:-}}"
+TARGET_USER="${SUDO_USER:-${KAAVAL_USER:-}}"
 if [[ -z "$TARGET_USER" ]]; then
-  echo "Could not determine invoking user (SUDO_USER/NETKAAVAL_USER is empty)."
+  echo "Could not determine invoking user (SUDO_USER/KAAVAL_USER is empty)."
   exit 1
 fi
 
@@ -21,19 +21,19 @@ fi
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-APP_DIR="$TARGET_HOME/Library/Application Support/NetKaaval"
-CONFIG_PATH="$APP_DIR/netkaaval.conf"
-PLIST_DEST="/Library/LaunchDaemons/dev.pallattu.netkaaval.plist"
-BIN_DEST="/usr/local/bin/netkaaval"
+APP_DIR="$TARGET_HOME/Library/Application Support/Kaaval"
+CONFIG_PATH="$APP_DIR/kaaval.conf"
+PLIST_DEST="/Library/LaunchDaemons/dev.pallattu.kaaval.plist"
+BIN_DEST="/usr/local/bin/kaaval"
 
-if [[ -x "$SCRIPT_DIR/netkaaval" ]]; then
-  BIN_SRC="$SCRIPT_DIR/netkaaval"
-elif [[ -x "$REPO_ROOT/target/release/netkaaval" ]]; then
-  BIN_SRC="$REPO_ROOT/target/release/netkaaval"
-elif [[ -x "$REPO_ROOT/target/debug/netkaaval" ]]; then
-  BIN_SRC="$REPO_ROOT/target/debug/netkaaval"
+if [[ -x "$SCRIPT_DIR/kaaval" ]]; then
+  BIN_SRC="$SCRIPT_DIR/kaaval"
+elif [[ -x "$REPO_ROOT/target/release/kaaval" ]]; then
+  BIN_SRC="$REPO_ROOT/target/release/kaaval"
+elif [[ -x "$REPO_ROOT/target/debug/kaaval" ]]; then
+  BIN_SRC="$REPO_ROOT/target/debug/kaaval"
 else
-  echo "No built netkaaval binary found next to this script or in target/release or target/debug."
+  echo "No built kaaval binary found next to this script or in target/release or target/debug."
   exit 1
 fi
 
@@ -47,13 +47,9 @@ fi
 echo "Validating config '$CONFIG_PATH'..."
 "$BIN_SRC" check --config "$CONFIG_PATH"
 
-echo "Installing binary to $BIN_DEST (with kaaval CLI alias)..."
+echo "Installing binary to $BIN_DEST..."
 mkdir -p /usr/local/bin
-if [[ -f "$APP_DIR/netkaaval.db" && ! -f "$APP_DIR/netkaaval.db.pre-kaaval.bak" ]]; then
-  cp -p "$APP_DIR/netkaaval.db" "$APP_DIR/netkaaval.db.pre-kaaval.bak"
-fi
 install -m 0755 -o root -g wheel "$BIN_SRC" "$BIN_DEST"
-ln -sf netkaaval /usr/local/bin/kaaval
 
 echo "Writing LaunchDaemon plist to $PLIST_DEST..."
 cat > "$PLIST_DEST" <<EOF
@@ -62,7 +58,7 @@ cat > "$PLIST_DEST" <<EOF
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>dev.pallattu.netkaaval</string>
+    <string>dev.pallattu.kaaval</string>
     <key>ProgramArguments</key>
     <array>
         <string>${BIN_DEST}</string>
@@ -80,9 +76,9 @@ cat > "$PLIST_DEST" <<EOF
     <key>WorkingDirectory</key>
     <string>${APP_DIR}</string>
     <key>StandardOutPath</key>
-    <string>/var/log/netkaaval.out.log</string>
+    <string>/var/log/kaaval.out.log</string>
     <key>StandardErrorPath</key>
-    <string>/var/log/netkaaval.err.log</string>
+    <string>/var/log/kaaval.err.log</string>
     <key>ProcessType</key>
     <string>Background</string>
 </dict>
@@ -92,14 +88,14 @@ chown root:wheel "$PLIST_DEST"
 chmod 0644 "$PLIST_DEST"
 plutil -lint "$PLIST_DEST"
 
-echo "Loading LaunchDaemon dev.pallattu.netkaaval..."
-launchctl bootout system/dev.pallattu.netkaaval >/dev/null 2>&1 || true
+echo "Loading LaunchDaemon dev.pallattu.kaaval..."
+launchctl bootout system/dev.pallattu.kaaval >/dev/null 2>&1 || true
 launchctl bootstrap system "$PLIST_DEST"
-launchctl kickstart -k system/dev.pallattu.netkaaval
+launchctl kickstart -k system/dev.pallattu.kaaval
 
 sleep 1
 echo "Installed and started! Check status anytime with:"
 echo "  sudo $BIN_DEST status --config \"$CONFIG_PATH\""
 echo "Dashboard: http://127.0.0.1:8080"
-echo "Logs: /var/log/netkaaval.out.log and /var/log/netkaaval.err.log"
+echo "Logs: /var/log/kaaval.out.log and /var/log/kaaval.err.log"
 echo "To remove later: sudo $SCRIPT_DIR/uninstall-macos.sh"

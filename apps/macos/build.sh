@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-APP_DIR="$SCRIPT_DIR/dist/NetKaaval.app"
+APP_DIR="$SCRIPT_DIR/dist/Kaaval.app"
 MACOS_DIR="$APP_DIR/Contents/MacOS"
 RESOURCES_DIR="$APP_DIR/Contents/Resources"
 
@@ -28,13 +28,13 @@ swiftc -O -parse-as-library \
   -framework WebKit \
   -framework LocalAuthentication \
   -framework Security \
-  "$SCRIPT_DIR/Sources/NetKaavalMenuBar.swift" \
-  -o "$MACOS_DIR/NetKaavalMenuBar"
+  "$SCRIPT_DIR/Sources/KaavalMenuBar.swift" \
+  -o "$MACOS_DIR/KaavalMenuBar"
 
-if [[ -x "$REPO_ROOT/target/release/netkaaval" ]]; then
-  cp "$REPO_ROOT/target/release/netkaaval" "$RESOURCES_DIR/netkaaval"
-elif [[ -x "$REPO_ROOT/target/debug/netkaaval" ]]; then
-  cp "$REPO_ROOT/target/debug/netkaaval" "$RESOURCES_DIR/netkaaval"
+if [[ -x "$REPO_ROOT/target/release/kaaval" ]]; then
+  cp "$REPO_ROOT/target/release/kaaval" "$RESOURCES_DIR/kaaval"
+elif [[ -x "$REPO_ROOT/target/debug/kaaval" ]]; then
+  cp "$REPO_ROOT/target/debug/kaaval" "$RESOURCES_DIR/kaaval"
 fi
 
 for helper in \
@@ -64,8 +64,8 @@ if [[ "$SIGN_ID" != "-" ]]; then
   SIGN_FLAGS+=(--options runtime --timestamp)
 fi
 
-if [[ -x "$RESOURCES_DIR/netkaaval" ]]; then
-  codesign "${SIGN_FLAGS[@]}" "$RESOURCES_DIR/netkaaval"
+if [[ -x "$RESOURCES_DIR/kaaval" ]]; then
+  codesign "${SIGN_FLAGS[@]}" "$RESOURCES_DIR/kaaval"
 fi
 codesign "${SIGN_FLAGS[@]}" --deep "$APP_DIR"
 echo "Signed $APP_DIR with identity: $SIGN_ID"

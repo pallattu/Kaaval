@@ -3,7 +3,7 @@
 //! DNS-level service groups block or allow entire domains. They cannot filter
 //! individual videos, channels, or URL paths on the same hostname.
 
-use netkaaval_core::{DomainName, DomainPattern};
+use kaaval_core::{DomainName, DomainPattern};
 
 /// Category of a service group.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

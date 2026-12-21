@@ -3,7 +3,7 @@
 //! Gives regular homeowners plain-language, one-click Protection Packs without
 //! hunting for feed URLs. Every source stays explicitly disclosed and toggleable.
 
-use netkaaval_policy::lists::{ListCategory, ThreatFeedSource};
+use kaaval_policy::lists::{ListCategory, ThreatFeedSource};
 
 /// Metadata describing a built-in Protection Pack shown on Network Security.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

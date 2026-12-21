@@ -4,7 +4,7 @@ set -euo pipefail
 # Build a ready-to-install Raspberry Pi tarball (NK-504, NK-112, NK-921).
 #
 # Usage:
-#   build-pi-bundle.sh [--target aarch64-unknown-linux-gnu|armv7-unknown-linux-gnueabihf] [--binary /path/to/netkaaval]
+#   build-pi-bundle.sh [--target aarch64-unknown-linux-gnu|armv7-unknown-linux-gnueabihf] [--binary /path/to/kaaval]
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 VERSION="$(grep '^version' "$REPO_ROOT/Cargo.toml" | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')"
@@ -32,8 +32,8 @@ esac
 if [[ -n "$BIN_OVERRIDE" ]]; then
   BIN_SRC="$BIN_OVERRIDE"
 else
-  cargo build --release --locked --target "$TARGET" --bin netkaaval
-  BIN_SRC="$REPO_ROOT/target/$TARGET/release/netkaaval"
+  cargo build --release --locked --target "$TARGET" --bin kaaval
+  BIN_SRC="$REPO_ROOT/target/$TARGET/release/kaaval"
 fi
 
 if [[ ! -x "$BIN_SRC" ]]; then
@@ -42,14 +42,14 @@ if [[ ! -x "$BIN_SRC" ]]; then
 fi
 
 DIST_DIR="$REPO_ROOT/dist"
-BUNDLE_NAME="netkaaval-rpi-${VERSION}-${ARCH_LABEL}"
+BUNDLE_NAME="kaaval-rpi-${VERSION}-${ARCH_LABEL}"
 STAGE_DIR="$DIST_DIR/$BUNDLE_NAME"
 OUT_TAR="$DIST_DIR/${BUNDLE_NAME}.tar.gz"
 
 rm -rf "$STAGE_DIR" "$OUT_TAR" "${OUT_TAR}.sha256"
 mkdir -p "$STAGE_DIR/helpers"
 
-install -m755 "$BIN_SRC" "$STAGE_DIR/netkaaval"
+install -m755 "$BIN_SRC" "$STAGE_DIR/kaaval"
 install -m755 "$REPO_ROOT/packaging/raspberry-pi/install-pi.sh" "$STAGE_DIR/install-pi.sh"
 install -m755 "$REPO_ROOT/packaging/raspberry-pi/uninstall-pi.sh" "$STAGE_DIR/uninstall-pi.sh"
 install -m755 "$REPO_ROOT/packaging/helpers/host-dns.sh" "$STAGE_DIR/helpers/host-dns.sh"

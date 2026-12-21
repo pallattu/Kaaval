@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Thin native WebKitGTK desktop window for the NetKaaval dashboard (NK-919, NK-922).
+"""Thin native WebKitGTK desktop window for the Kaaval dashboard (NK-919, NK-922).
 
 Reuses the existing local server-rendered Axum/Askama dashboard without a
 JavaScript build step. Restricts navigation to the configured dashboard host
@@ -16,17 +16,17 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 
-DESKTOP_UA_TOKEN = "NetKaavalDesktop/1.0"
+DESKTOP_UA_TOKEN = "KaavalDesktop/1.0"
 ALLOWED_ACTIONS = {"install-service", "apply-dns", "restore-dns", "uninstall-service"}
 
 
 def resolve_dashboard_url() -> str:
-    env_url = os.environ.get("NETKAAVAL_DASHBOARD_URL", "").strip()
+    env_url = os.environ.get("KAAVAL_DASHBOARD_URL", "").strip()
     if env_url:
         return env_url
     cfg_candidates = [
-        Path.home() / ".config" / "netkaaval" / "netkaaval.conf",
-        Path("/etc/netkaaval/netkaaval.conf"),
+        Path.home() / ".config" / "kaaval" / "kaaval.conf",
+        Path("/etc/kaaval/kaaval.conf"),
     ]
     web_listen = "127.0.0.1:8080"
     use_tls = False
@@ -49,8 +49,8 @@ def resolve_dashboard_url() -> str:
 
 def read_dns_listen() -> tuple[str, int] | None:
     cfg_candidates = [
-        Path.home() / ".config" / "netkaaval" / "netkaaval.conf",
-        Path("/etc/netkaaval/netkaaval.conf"),
+        Path.home() / ".config" / "kaaval" / "kaaval.conf",
+        Path("/etc/kaaval/kaaval.conf"),
     ]
     for path in cfg_candidates:
         if not path.is_file():
@@ -71,7 +71,7 @@ def read_dns_listen() -> tuple[str, int] | None:
 
 def find_host_dns_helper() -> str | None:
     candidates = [
-        Path("/usr/local/share/netkaaval/host-dns.sh"),
+        Path("/usr/local/share/kaaval/host-dns.sh"),
         Path(__file__).resolve().parents[2] / "packaging" / "helpers" / "host-dns.sh",
     ]
     for path in candidates:
@@ -112,7 +112,7 @@ def is_allowed_navigation(target_url: str, base_url: str) -> bool:
 
 def parse_desktop_action(uri: str) -> str | None:
     parsed = urlparse(uri)
-    if parsed.scheme.lower() != "netkaaval-app":
+    if parsed.scheme.lower() != "kaaval-app":
         return None
     action = (parsed.hostname or "").lower()
     return action if action in ALLOWED_ACTIONS else None
@@ -123,26 +123,26 @@ def build_pkexec_command(action: str) -> tuple[str, str, list[str]] | None:
     if action == "install-service":
         return (
             "Enable background service?",
-            "This enables and starts the NetKaaval systemd service so protection stays active after you close this window.",
-            ["pkexec", "systemctl", "enable", "--now", "netkaaval"],
+            "This enables and starts the Kaaval systemd service so protection stays active after you close this window.",
+            ["pkexec", "systemctl", "enable", "--now", "kaaval"],
         )
     if action == "uninstall-service":
         return (
             "Disable background service?",
             "Restore your router or device DNS back to Automatic first so browsing continues smoothly.",
-            ["pkexec", "systemctl", "disable", "--now", "netkaaval"],
+            ["pkexec", "systemctl", "disable", "--now", "kaaval"],
         )
     helper = find_host_dns_helper()
     iface = detect_default_interface()
     if not helper or not iface:
         return None
-    backup_file = str(Path.home() / ".config" / "netkaaval" / "dns-backup.txt")
+    backup_file = str(Path.home() / ".config" / "kaaval" / "dns-backup.txt")
     if action == "apply-dns":
         dns = read_dns_listen()
         if not dns or dns[1] != 53:
             return None
         return (
-            f"Route {iface} DNS through NetKaaval?",
+            f"Route {iface} DNS through Kaaval?",
             "Your current DNS settings are backed up first and automatically restored if verification fails.",
             ["pkexec", helper, "apply", "--service", iface, "--dns", dns[0], "--backup-file", backup_file],
         )
@@ -192,7 +192,7 @@ def main() -> int:
                 text="Action unavailable",
             )
             msg.format_secondary_text(
-                "Ensure pkexec and the NetKaaval systemd service/helper are installed, and dns_listen uses port 53 for host DNS setup."
+                "Ensure pkexec and the Kaaval systemd service/helper are installed, and dns_listen uses port 53 for host DNS setup."
             )
             msg.run()
             msg.destroy()

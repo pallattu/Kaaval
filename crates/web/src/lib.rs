@@ -22,14 +22,14 @@ use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::Router;
-use netkaaval_core::{Action, DomainPattern, ProfileId, Rule, RuleId, RuleScope};
-use netkaaval_devices::{LiveNetworkScanner, NetworkScanner, ScanReport};
-use netkaaval_dns::{
+use kaaval_core::{Action, DomainPattern, ProfileId, Rule, RuleId, RuleScope};
+use kaaval_devices::{LiveNetworkScanner, NetworkScanner, ScanReport};
+use kaaval_dns::{
     Clock, DnsHandle, DnsMetricsSnapshot, DynamicProfileResolver, ScheduleState, SystemClock,
     SystemWallClock, WallClock,
 };
-use netkaaval_policy::DecisionReason;
-use netkaaval_storage::Store;
+use kaaval_policy::DecisionReason;
+use kaaval_storage::Store;
 
 pub use auth::{
     clear_session_cookie_header, constant_time_eq, extract_session_cookie, hash_password,
@@ -114,11 +114,11 @@ impl std::error::Error for WebConfigError {}
 /// Shared runtime state injected into Axum handlers.
 pub struct WebState {
     pub store: Mutex<Store>,
-    pub activity_store: Option<Mutex<netkaaval_storage::ActivityStore>>,
+    pub activity_store: Option<Mutex<kaaval_storage::ActivityStore>>,
     pub node_id: String,
     pub sessions: Mutex<SessionStore>,
     pub diagnostics: Mutex<DiagnosticsStore>,
-    pub lists: Mutex<std::collections::BTreeMap<String, netkaaval_policy::lists::ManagedList>>,
+    pub lists: Mutex<std::collections::BTreeMap<String, kaaval_policy::lists::ManagedList>>,
     pub clock: Arc<dyn Clock>,
     pub wall_clock: Arc<dyn WallClock>,
     pub dns_handle: Option<DnsHandle>,
@@ -215,7 +215,7 @@ impl WebState {
 
     /// Attach a dedicated SQLite `activity.db` store for restart-durable activity logs
     /// and opt-in incremental peer sync. Kept separate from policy backups.
-    pub fn with_activity_store(mut self, activity_store: netkaaval_storage::ActivityStore) -> Self {
+    pub fn with_activity_store(mut self, activity_store: kaaval_storage::ActivityStore) -> Self {
         self.activity_store = Some(Mutex::new(activity_store));
         self
     }
@@ -234,9 +234,9 @@ impl WebState {
             return;
         }
         let now_unix = self.wall_clock.unix_secs();
-        let rows: Vec<netkaaval_storage::StoredActivityEntry> = entries
+        let rows: Vec<kaaval_storage::StoredActivityEntry> = entries
             .into_iter()
-            .map(|e| netkaaval_storage::StoredActivityEntry {
+            .map(|e| kaaval_storage::StoredActivityEntry {
                 node_id: self.node_id.clone(),
                 timestamp_unix: e.timestamp_unix,
                 client_ip: e.client_ip.to_string(),
@@ -253,8 +253,8 @@ impl WebState {
             let _ = guard.record_batch(
                 &rows,
                 now_unix,
-                netkaaval_storage::DEFAULT_ACTIVITY_RETENTION_SECS,
-                netkaaval_storage::DEFAULT_ACTIVITY_MAX_ROWS,
+                kaaval_storage::DEFAULT_ACTIVITY_RETENTION_SECS,
+                kaaval_storage::DEFAULT_ACTIVITY_MAX_ROWS,
             );
         }
     }
@@ -295,7 +295,7 @@ impl WebState {
             .is_some()
     }
 
-    fn sync_dns_policy(&self, _snapshot: netkaaval_policy::PolicySnapshot) {
+    fn sync_dns_policy(&self, _snapshot: kaaval_policy::PolicySnapshot) {
         self.sync_live_state();
     }
 
@@ -418,10 +418,10 @@ impl WebState {
                     .flatten()
                     .is_some_and(|v| v.trim() == "block_all");
                 if block_all {
-                    reg.set_unknown_policy(netkaaval_devices::UnknownDevicePolicy::BlockAll);
+                    reg.set_unknown_policy(kaaval_devices::UnknownDevicePolicy::BlockAll);
                 } else {
                     reg.set_unknown_policy(
-                        netkaaval_devices::UnknownDevicePolicy::UseHouseholdDefault,
+                        kaaval_devices::UnknownDevicePolicy::UseHouseholdDefault,
                     );
                 }
                 resolver.update(reg);
@@ -697,7 +697,7 @@ pub(crate) fn is_desktop_app_request(headers: &HeaderMap) -> bool {
     headers
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|ua| ua.contains("NetKaavalDesktop/1.0"))
+        .is_some_and(|ua| ua.contains("KaavalDesktop/1.0"))
 }
 
 struct PasskeyRow {
@@ -986,7 +986,7 @@ fn render_rules_page_with_preview(
         .map(|s| {
             let base = s
                 .load_active_snapshot()
-                .unwrap_or_else(|_| netkaaval_policy::PolicySnapshot::allow_all());
+                .unwrap_or_else(|_| kaaval_policy::PolicySnapshot::allow_all());
             let eff = s.load_effective_snapshot().unwrap_or_else(|_| base.clone());
             let pids = s
                 .load_profiles()
@@ -1010,8 +1010,8 @@ fn render_rules_page_with_preview(
         })
         .unwrap_or_else(|| {
             (
-                netkaaval_policy::PolicySnapshot::allow_all(),
-                netkaaval_policy::PolicySnapshot::allow_all(),
+                kaaval_policy::PolicySnapshot::allow_all(),
+                kaaval_policy::PolicySnapshot::allow_all(),
                 Vec::new(),
                 Vec::new(),
             )
@@ -1029,7 +1029,7 @@ fn render_rules_page_with_preview(
             .map(|p| format!("profile '{p}'"))
             .unwrap_or_else(|| "household".to_owned());
         let now_unix = state.wall_clock.unix_secs();
-        match netkaaval_core::DomainName::parse(&query.preview_domain) {
+        match kaaval_core::DomainName::parse(&query.preview_domain) {
             Ok(domain) => {
                 // Mirror live DNS precedence: security -> local rewrite -> family pause -> schedule -> rules.
                 let exceptions = state
@@ -1296,7 +1296,7 @@ async fn edit_rule_page(
         .lock()
         .ok()
         .and_then(|s| s.load_active_snapshot().ok())
-        .unwrap_or_else(netkaaval_policy::PolicySnapshot::allow_all);
+        .unwrap_or_else(kaaval_policy::PolicySnapshot::allow_all);
     let Some(existing) = snapshot.rules().iter().find(|r| r.id.as_str() == id) else {
         return (StatusCode::NOT_FOUND, "Rule not found.").into_response();
     };
@@ -1515,7 +1515,7 @@ fn render_status_page(
         .lock()
         .ok()
         .map(|map| {
-            use netkaaval_policy::lists::ListCategory;
+            use kaaval_policy::lists::ListCategory;
             map.values()
                 .filter_map(|m| m.active())
                 .filter(|a| {
@@ -1533,7 +1533,7 @@ fn render_status_page(
     let coverage_gap_warning = if active_security_lists == 0 && upstream_protective_label.is_none()
     {
         Some(
-            "Coverage gap: no local threat lists are active and your upstream is a custom resolver. Import a malware/phishing/botnet list on Blocklists or configure a malware-filtering upstream (for example Quad9 9.9.9.9 or Cloudflare Security 1.1.1.2) in netkaaval.conf."
+            "Coverage gap: no local threat lists are active and your upstream is a custom resolver. Import a malware/phishing/botnet list on Blocklists or configure a malware-filtering upstream (for example Quad9 9.9.9.9 or Cloudflare Security 1.1.1.2) in kaaval.conf."
                 .to_owned(),
         )
     } else {
@@ -1937,15 +1937,15 @@ mod tests {
             fn scan(&self) -> ScanReport {
                 ScanReport {
                     local_subnet: Some("192.0.2.0/24".to_owned()),
-                    overview: netkaaval_devices::NetworkOverview {
+                    overview: kaaval_devices::NetworkOverview {
                         active_interface: Some("en0".to_owned()),
                         subnet_cidr: Some("192.0.2.0/24".to_owned()),
                         gateway_ip: Some("192.0.2.1".parse().unwrap()),
                         ..Default::default()
                     },
-                    devices: vec![netkaaval_devices::DiscoveredDevice {
+                    devices: vec![kaaval_devices::DiscoveredDevice {
                         ip: "192.0.2.42".parse().unwrap(),
-                        mac: netkaaval_devices::MacAddr::parse("f0:18:98:aa:bb:cc"),
+                        mac: kaaval_devices::MacAddr::parse("f0:18:98:aa:bb:cc"),
                         vendor: Some("Apple"),
                         suggested_name: "Apple device".to_owned(),
                         is_private_mac: false,
@@ -2622,7 +2622,7 @@ mod tests {
             let sample = vec![passkeys::StoredPasskey {
                 credential_id: "cred-test-1".to_owned(),
                 label: "Kitchen Mac".to_owned(),
-                rp_id: "netkaaval.home".to_owned(),
+                rp_id: "kaaval.home".to_owned(),
                 public_key_b64: "MFkwEwYHKoZIzj0CAQ==".to_owned(),
                 sign_count: 3,
                 created_unix: 1_700_000_000,
@@ -2638,7 +2638,7 @@ mod tests {
         let status_pk = raw_http(
             addr,
             &format!(
-                "GET /status HTTP/1.1\r\nHost: netkaaval.home:443\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+                "GET /status HTTP/1.1\r\nHost: kaaval.home:443\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
             ),
         )
         .await;
@@ -2650,7 +2650,7 @@ mod tests {
         let revoke_pk_resp = raw_http(
             addr,
             &format!(
-                "POST /passkeys/revoke HTTP/1.1\r\nHost: netkaaval.home:443\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{revoke_pk_body}",
+                "POST /passkeys/revoke HTTP/1.1\r\nHost: kaaval.home:443\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{revoke_pk_body}",
                 revoke_pk_body.len()
             ),
         )
@@ -2671,7 +2671,7 @@ mod tests {
             assert!(wiz.starts_with("HTTP/1.1 200"));
             assert!(wiz.contains(&format!("Step {step} of 4")));
             // Regular browser requests never render native desktop-only action links.
-            assert!(!wiz.contains("netkaaval-app://"));
+            assert!(!wiz.contains("kaaval-app://"));
             if step == 4 {
                 assert!(wiz.contains("Live lookup check:"));
             }
@@ -2681,25 +2681,25 @@ mod tests {
         let wiz_desktop = raw_http(
             addr,
             &format!(
-                "GET /wizard?step=2&mode=host HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nUser-Agent: Mozilla/5.0 NetKaavalDesktop/1.0\r\nConnection: close\r\n\r\n"
+                "GET /wizard?step=2&mode=host HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nUser-Agent: Mozilla/5.0 KaavalDesktop/1.0\r\nConnection: close\r\n\r\n"
             ),
         )
         .await;
         assert!(wiz_desktop.starts_with("HTTP/1.1 200"));
-        assert!(wiz_desktop.contains("netkaaval-app://install-service"));
-        assert!(wiz_desktop.contains("netkaaval-app://apply-dns"));
-        assert!(wiz_desktop.contains("netkaaval-app://restore-dns"));
+        assert!(wiz_desktop.contains("kaaval-app://install-service"));
+        assert!(wiz_desktop.contains("kaaval-app://apply-dns"));
+        assert!(wiz_desktop.contains("kaaval-app://restore-dns"));
 
         let status_desktop = raw_http(
             addr,
             &format!(
-                "GET /status HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nUser-Agent: Mozilla/5.0 NetKaavalDesktop/1.0\r\nConnection: close\r\n\r\n"
+                "GET /status HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nUser-Agent: Mozilla/5.0 KaavalDesktop/1.0\r\nConnection: close\r\n\r\n"
             ),
         )
         .await;
         assert!(status_desktop.starts_with("HTTP/1.1 200"));
-        assert!(status_desktop.contains("netkaaval-app://restore-dns"));
-        assert!(status_desktop.contains("netkaaval-app://uninstall-service"));
+        assert!(status_desktop.contains("kaaval-app://restore-dns"));
+        assert!(status_desktop.contains("kaaval-app://uninstall-service"));
 
         let verify_resp = raw_http(
             addr,

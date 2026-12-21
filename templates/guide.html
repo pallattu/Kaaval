@@ -18,7 +18,7 @@
   <p>Current DNS listener: <code>{{ dns_listen_label }}</code> | Copyable DNS server IP: <code>{{ host_ip_label }}</code></p>
   {% if is_loopback_only %}
   <div class="notice notice-warn">
-    <strong>Loopback mode active.</strong> Other phones and TVs cannot reach <code>127.0.0.1</code>. To connect another device on your Wi-Fi, enable <code>allow_lan = true</code>, <code>allow_privileged_port = true</code>, and your subnet in <code>allowed_clients</code> inside <code>netkaaval.conf</code>.
+    <strong>Loopback mode active.</strong> Other phones and TVs cannot reach <code>127.0.0.1</code>. To connect another device on your Wi-Fi, enable <code>allow_lan = true</code>, <code>allow_privileged_port = true</code>, and your subnet in <code>allowed_clients</code> inside <code>kaaval.conf</code>.
   </div>
   {% endif %}
   <ol>

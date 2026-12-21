@@ -3,11 +3,11 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use netkaaval_core::{Action, DomainPattern, Rule, RuleId, RuleScope};
-use netkaaval_storage::Store;
+use kaaval_core::{Action, DomainPattern, Rule, RuleId, RuleScope};
+use kaaval_storage::Store;
 
 fn run(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_netkaaval"))
+    Command::new(env!("CARGO_BIN_EXE_kaaval"))
         .args(args)
         .output()
         .expect("run the workspace binary")
@@ -47,7 +47,7 @@ fn prints_help_by_default() {
     let output = run(&[]);
     assert!(output.status.success());
     assert_eq!(output.stdout, run(&["--help"]).stdout);
-    assert!(String::from_utf8_lossy(&output.stdout).contains("Usage: netkaaval"));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Usage: kaaval"));
 }
 
 #[test]
@@ -56,7 +56,7 @@ fn reports_the_package_version() {
     assert!(output.status.success());
     assert_eq!(
         String::from_utf8(output.stdout).unwrap().trim(),
-        format!("netkaaval {}", env!("CARGO_PKG_VERSION"))
+        format!("kaaval {}", env!("CARGO_PKG_VERSION"))
     );
 }
 
@@ -69,7 +69,7 @@ fn rejects_unknown_options_and_extra_arguments() {
 #[test]
 fn check_validates_good_config_and_rejects_bad_configs() {
     let dir = temp_dir("check");
-    let cfg_path = dir.join("netkaaval.conf");
+    let cfg_path = dir.join("kaaval.conf");
     let port = unused_loopback_port();
     let upstream_port = unused_loopback_port();
 
@@ -124,24 +124,24 @@ fn check_validates_good_config_and_rejects_bad_configs() {
 #[test]
 fn lifecycle_start_status_reload_rejects_bad_config_and_stops() {
     let dir = temp_dir("lifecycle");
-    let cfg_path = dir.join("netkaaval.conf");
-    let db_path = dir.join("netkaaval.db");
+    let cfg_path = dir.join("kaaval.conf");
+    let db_path = dir.join("kaaval.db");
     let port = unused_loopback_port();
     let upstream_port = unused_loopback_port();
 
     let valid_cfg = format!(
-        "listen = 127.0.0.1:{port}\nupstream = 127.0.0.1:{upstream_port}\ndb_path = netkaaval.db\nstate_dir = state\n"
+        "listen = 127.0.0.1:{port}\nupstream = 127.0.0.1:{upstream_port}\ndb_path = kaaval.db\nstate_dir = state\n"
     );
     std::fs::write(&cfg_path, &valid_cfg).unwrap();
 
     // Seed revision 0 -> start daemon.
     let mut child = ChildGuard(
-        Command::new(env!("CARGO_BIN_EXE_netkaaval"))
+        Command::new(env!("CARGO_BIN_EXE_kaaval"))
             .args(["start", "--config", cfg_path.to_str().unwrap()])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .expect("spawn netkaaval start"),
+            .expect("spawn kaaval start"),
     );
 
     let sock_path = dir.join("state").join("control.sock");
@@ -222,7 +222,7 @@ fn init_creates_valid_default_config_and_refuses_overwrite() {
     let created = run(&["init", "--dir", dir.to_str().unwrap()]);
     assert!(created.status.success());
 
-    let cfg_path = dir.join("netkaaval.conf");
+    let cfg_path = dir.join("kaaval.conf");
     assert!(cfg_path.exists());
     let checked = run(&["check", "--config", cfg_path.to_str().unwrap()]);
     assert!(
@@ -241,7 +241,7 @@ fn init_creates_valid_default_config_and_refuses_overwrite() {
 #[test]
 fn check_enforces_lan_web_tls_opt_in() {
     let dir = temp_dir("webtls");
-    let cfg_path = dir.join("netkaaval.conf");
+    let cfg_path = dir.join("kaaval.conf");
     let port = unused_loopback_port();
     let web_port = unused_loopback_port();
     let upstream_port = unused_loopback_port();

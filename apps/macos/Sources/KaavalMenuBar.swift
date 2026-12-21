@@ -9,7 +9,7 @@ import SwiftUI
 import WebKit
 
 enum DeviceAuthHelper {
-    private static let service = "dev.pallattu.netkaaval.dashboard"
+    private static let service = "dev.pallattu.kaaval.dashboard"
     private static let account = "admin"
 
     static func hasSavedPassword() -> Bool {
@@ -136,7 +136,7 @@ final class WifiMonitor: NSObject, ObservableObject, CLLocationManagerDelegate {
             locationManager.requestWhenInUseAuthorization()
             statusNote = "Allow Location access in macOS to show Wi-Fi names."
         } else if auth == .denied || auth == .restricted {
-            statusNote = "Enable Location for NetKaaval in System Settings > Privacy & Security."
+            statusNote = "Enable Location for Kaaval in System Settings > Privacy & Security."
         }
         refreshWifi()
     }
@@ -209,7 +209,7 @@ final class WifiMonitor: NSObject, ObservableObject, CLLocationManagerDelegate {
               let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
             return
         }
-        let appDir = base.appendingPathComponent("NetKaaval", isDirectory: true)
+        let appDir = base.appendingPathComponent("Kaaval", isDirectory: true)
         try? FileManager.default.createDirectory(at: appDir, withIntermediateDirectories: true)
         let outURL = appDir.appendingPathComponent("wifi-networks.txt")
         let lines = networks.map { net in
@@ -243,8 +243,8 @@ final class DaemonController: ObservableObject {
 
     init() {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        self.appDir = base.appendingPathComponent("NetKaaval", isDirectory: true)
-        self.configURL = appDir.appendingPathComponent("netkaaval.conf")
+        self.appDir = base.appendingPathComponent("Kaaval", isDirectory: true)
+        self.configURL = appDir.appendingPathComponent("kaaval.conf")
         Self.shared = self
         if #available(macOS 13.0, *) {
             self.launchAtLogin = SMAppService.mainApp.status == .enabled
@@ -267,11 +267,11 @@ final class DaemonController: ObservableObject {
 
     func checkForBundledServiceUpdate() {
         guard !promptedServiceUpdate,
-              let bundled = Bundle.main.resourceURL?.appendingPathComponent("netkaaval"),
+              let bundled = Bundle.main.resourceURL?.appendingPathComponent("kaaval"),
               FileManager.default.isExecutableFile(atPath: bundled.path) else {
             return
         }
-        let installed = URL(fileURLWithPath: "/usr/local/bin/netkaaval")
+        let installed = URL(fileURLWithPath: "/usr/local/bin/kaaval")
         guard FileManager.default.isExecutableFile(atPath: installed.path) else {
             return
         }
@@ -289,8 +289,8 @@ final class DaemonController: ObservableObject {
                 self.promptedServiceUpdate = true
                 self.serviceUpdateAvailable = true
                 let alert = NSAlert()
-                alert.messageText = "Update NetKaaval background service?"
-                alert.informativeText = "This app includes a newer version of NetKaaval than the background service currently running on this Mac. Updating keeps all your settings and rules. macOS will ask for your password once."
+                alert.messageText = "Update Kaaval background service?"
+                alert.informativeText = "This app includes a newer version of Kaaval than the background service currently running on this Mac. Updating keeps all your settings and rules. macOS will ask for your password once."
                 alert.addButton(withTitle: "Update Now")
                 alert.addButton(withTitle: "Later")
                 if alert.runModal() == .alertFirstButtonReturn {
@@ -310,11 +310,11 @@ final class DaemonController: ObservableObject {
     }
 
     private func binaryURL() -> URL? {
-        if let bundled = Bundle.main.resourceURL?.appendingPathComponent("netkaaval"),
+        if let bundled = Bundle.main.resourceURL?.appendingPathComponent("kaaval"),
            FileManager.default.isExecutableFile(atPath: bundled.path) {
             return bundled
         }
-        let installed = URL(fileURLWithPath: "/usr/local/bin/netkaaval")
+        let installed = URL(fileURLWithPath: "/usr/local/bin/kaaval")
         if FileManager.default.isExecutableFile(atPath: installed.path) {
             return installed
         }
@@ -348,7 +348,7 @@ final class DaemonController: ObservableObject {
         let resolvedURL: URL = configURL ?? {
             let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
                 ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
-            return base.appendingPathComponent("NetKaaval", isDirectory: true).appendingPathComponent("netkaaval.conf")
+            return base.appendingPathComponent("Kaaval", isDirectory: true).appendingPathComponent("kaaval.conf")
         }()
         var host = "127.0.0.1:8080"
         var useTLS = false
@@ -476,7 +476,7 @@ final class DaemonController: ObservableObject {
                     if self.lastMessage != msg { self.lastMessage = msg }
                     return
                 }
-                // When netkaaval runs as a root LaunchDaemon or via sudo, its control socket is
+                // When kaaval runs as a root LaunchDaemon or via sudo, its control socket is
                 // root-only; fall back to a loopback dashboard health check so the green icon stays accurate.
                 self.probeDashboard()
             }
@@ -519,7 +519,7 @@ final class DaemonController: ObservableObject {
 
     func start() {
         guard let bin = binaryURL() else {
-            lastMessage = "Missing netkaaval binary. Rebuild with build.sh."
+            lastMessage = "Missing kaaval binary. Rebuild with build.sh."
             return
         }
         if !FileManager.default.fileExists(atPath: configURL.path) {
@@ -661,7 +661,7 @@ final class DaemonController: ObservableObject {
 
     func applyHostDns(service: String = "Wi-Fi") {
         guard let dns = configuredDnsAddress(), dns.port == 53 else {
-            lastMessage = "Configure dns_listen on port 53 in netkaaval.conf first."
+            lastMessage = "Configure dns_listen on port 53 in kaaval.conf first."
             return
         }
         let backup = appDir.appendingPathComponent("dns-backup.txt").path
@@ -683,7 +683,7 @@ final class DaemonController: ObservableObject {
         let user = NSUserName().replacingOccurrences(of: "'", with: "")
         runBundledHelperWithAdmin(
             scriptName: "install-macos.sh",
-            envPrefix: "NETKAAVAL_USER='\(user)' ",
+            envPrefix: "KAAVAL_USER='\(user)' ",
             onSuccess: { [weak self] in
                 guard let self else { return }
                 self.serviceUpdateAvailable = false
@@ -760,7 +760,7 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
         h1 { font-size:1.3rem; margin-bottom:0.5rem; }
         p { color:#94a3b8; font-size:0.95rem; }
         </style></head>
-        <body><div class="card"><h1>Starting NetKaaval…</h1><p>Preparing your private local dashboard.</p></div></body>
+        <body><div class="card"><h1>Starting Kaaval…</h1><p>Preparing your private local dashboard.</p></div></body>
         </html>
         """
         ensureWindow()
@@ -776,7 +776,7 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
         }
         let config = WKWebViewConfiguration()
         let wv = DashboardWebView(frame: NSRect(x: 0, y: 0, width: 1120, height: 740), configuration: config)
-        wv.customUserAgent = "Mozilla/5.0 (Macintosh) NetKaavalDesktop/1.0"
+        wv.customUserAgent = "Mozilla/5.0 (Macintosh) KaavalDesktop/1.0"
         wv.navigationDelegate = self
         wv.translatesAutoresizingMaskIntoConstraints = false
         wv.onNavigateBack = { [weak self] in self?.goBack() }
@@ -871,7 +871,7 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
             }
             return
         }
-        DeviceAuthHelper.authenticate(reason: "Sign in to NetKaaval Dashboard") { [weak self] ok in
+        DeviceAuthHelper.authenticate(reason: "Sign in to Kaaval Dashboard") { [weak self] ok in
             guard ok, let self, let password = DeviceAuthHelper.loadPassword() else { return }
             self.fillAndSubmitLogin(password: password)
         }
@@ -880,7 +880,7 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
     func promptSavePasswordForTouchID(completion: ((Bool) -> Void)? = nil) {
         let alert = NSAlert()
         alert.messageText = "Enable Touch ID sign-in"
-        alert.informativeText = "Enter your NetKaaval dashboard password once. It will be saved securely in your Mac Keychain and used only after Touch ID or your Mac login password succeeds."
+        alert.informativeText = "Enter your Kaaval dashboard password once. It will be saved securely in your Mac Keychain and used only after Touch ID or your Mac login password succeeds."
         let input = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
         input.placeholderString = "Dashboard admin password"
         alert.accessoryView = input
@@ -939,7 +939,7 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
         }
         let targetHost = target.host?.lowercased()
         let targetPort = Self.effectivePort(for: target)
-        if target.scheme?.lowercased() == "netkaaval-app" {
+        if target.scheme?.lowercased() == "kaaval-app" {
             decisionHandler(.cancel)
             handleDesktopAction(target.host?.lowercased() ?? "")
             return
@@ -957,7 +957,7 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
         case "install-service":
             let alert = NSAlert()
             alert.messageText = daemon.isExternalDaemon ? "Update the background service?" : "Install always-on background service?"
-            alert.informativeText = "This installs or updates the NetKaaval background service while keeping your settings and rules. macOS will ask for your password once."
+            alert.informativeText = "This installs or updates the Kaaval background service while keeping your settings and rules. macOS will ask for your password once."
             alert.addButton(withTitle: "Cancel")
             alert.addButton(withTitle: daemon.isExternalDaemon ? "Update" : "Install")
             if alert.runModal() == .alertSecondButtonReturn {
@@ -965,7 +965,7 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
             }
         case "apply-dns":
             let alert = NSAlert()
-            alert.messageText = "Route this Mac's Wi-Fi DNS through NetKaaval?"
+            alert.messageText = "Route this Mac's Wi-Fi DNS through Kaaval?"
             alert.informativeText = "Your current DNS settings are backed up first and automatically restored if verification fails. macOS will ask for your password."
             alert.addButton(withTitle: "Cancel")
             alert.addButton(withTitle: "Enable")
@@ -975,7 +975,7 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
         case "restore-dns":
             let alert = NSAlert()
             alert.messageText = "Restore this Mac's previous Wi-Fi DNS?"
-            alert.informativeText = "This restores the backed-up DNS settings (or Automatic) and removes NetKaaval filtering on this Mac. macOS will ask for your password."
+            alert.informativeText = "This restores the backed-up DNS settings (or Automatic) and removes Kaaval filtering on this Mac. macOS will ask for your password."
             alert.addButton(withTitle: "Cancel")
             alert.addButton(withTitle: "Restore")
             if alert.runModal() == .alertSecondButtonReturn {
@@ -983,7 +983,7 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
             }
         case "uninstall-service":
             let alert = NSAlert()
-            alert.messageText = "Uninstall NetKaaval background service?"
+            alert.messageText = "Uninstall Kaaval background service?"
             alert.informativeText = "Restore your router or device DNS back to Automatic first so browsing continues smoothly. macOS will ask for your password."
             alert.alertStyle = .warning
             alert.addButton(withTitle: "Cancel")
@@ -1027,7 +1027,7 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
             .replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")
-        let urlStr = (webView.url?.absoluteString ?? allowedHost ?? "NetKaaval")
+        let urlStr = (webView.url?.absoluteString ?? allowedHost ?? "Kaaval")
             .replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")
         let html = """
@@ -1040,17 +1040,17 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
         p { color: #cbd5e1; line-height: 1.5; }
         </style></head>
         <body>
-          <h1>Could not load NetKaaval Dashboard</h1>
+          <h1>Could not load Kaaval Dashboard</h1>
           <p>Target: <code>\(urlStr)</code></p>
           <p>Error: \(msg)</p>
-          <p>Make sure the NetKaaval background service is running, or click <strong>Open in Browser</strong> from the NetKaaval menu-bar shield icon.</p>
+          <p>Make sure the Kaaval background service is running, or click <strong>Open in Browser</strong> from the Kaaval menu-bar shield icon.</p>
         </body>
         </html>
         """
         webView.loadHTMLString(html, baseURL: nil)
     }
 
-    // Trust self-signed local cert only for the configured NetKaaval host.
+    // Trust self-signed local cert only for the configured Kaaval host.
     func webView(
         _ webView: WKWebView,
         didReceive challenge: URLAuthenticationChallenge,
@@ -1095,7 +1095,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 @main
-struct NetKaavalMenuBarApp: App {
+struct KaavalMenuBarApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var wifi = WifiMonitor()
     @StateObject private var daemon = DaemonController()
@@ -1201,7 +1201,7 @@ struct NetKaavalMenuBarApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            Text(daemon.isRunning ? (daemon.isPaused ? "NetKaaval: Paused" : "NetKaaval: Running") : "NetKaaval: Stopped")
+            Text(daemon.isRunning ? (daemon.isPaused ? "Kaaval: Paused" : "Kaaval: Running") : "Kaaval: Stopped")
                 .font(.headline)
             Text(daemon.lastMessage)
                 .font(.caption)
@@ -1242,7 +1242,7 @@ struct NetKaavalMenuBarApp: App {
                     }
                     Button("Stop Service") {
                         let alert = NSAlert()
-                        alert.messageText = "Stop NetKaaval DNS service?"
+                        alert.messageText = "Stop Kaaval DNS service?"
                         alert.informativeText = "If this Mac is the only DNS resolver configured for your home or devices, stopping the service will interrupt browsing and remove filtering. Closing or quitting the app keeps the background service running."
                         alert.alertStyle = .warning
                         alert.addButton(withTitle: "Cancel")
@@ -1265,7 +1265,7 @@ struct NetKaavalMenuBarApp: App {
                     Button("Update Background Service…") {
                         let alert = NSAlert()
                         alert.messageText = "Update the background service?"
-                        alert.informativeText = "This replaces the installed NetKaaval service with the version inside this app and restarts it. Your settings and rules are kept. macOS will ask for your password once."
+                        alert.informativeText = "This replaces the installed Kaaval service with the version inside this app and restarts it. Your settings and rules are kept. macOS will ask for your password once."
                         alert.addButton(withTitle: "Cancel")
                         alert.addButton(withTitle: "Update")
                         if alert.runModal() == .alertSecondButtonReturn {
@@ -1274,7 +1274,7 @@ struct NetKaavalMenuBarApp: App {
                     }
                     Button("Uninstall Background Service…") {
                         let alert = NSAlert()
-                        alert.messageText = "Uninstall NetKaaval background service?"
+                        alert.messageText = "Uninstall Kaaval background service?"
                         alert.informativeText = "Restore your router or device DNS back to Automatic first so browsing continues smoothly. macOS will ask for your password."
                         alert.alertStyle = .warning
                         alert.addButton(withTitle: "Cancel")
@@ -1287,7 +1287,7 @@ struct NetKaavalMenuBarApp: App {
                     Button("Install Background Service…") {
                         let alert = NSAlert()
                         alert.messageText = "Install always-on background service?"
-                        alert.informativeText = "This lets NetKaaval start automatically at boot and keep protecting your home even when you close or quit the app. macOS will ask for your password once."
+                        alert.informativeText = "This lets Kaaval start automatically at boot and keep protecting your home even when you close or quit the app. macOS will ask for your password once."
                         alert.addButton(withTitle: "Cancel")
                         alert.addButton(withTitle: "Install")
                         if alert.runModal() == .alertSecondButtonReturn {
@@ -1320,7 +1320,7 @@ struct NetKaavalMenuBarApp: App {
                     Divider()
                     Button("Protect This Mac (Wi-Fi DNS)…") {
                         let alert = NSAlert()
-                        alert.messageText = "Route this Mac's Wi-Fi DNS through NetKaaval?"
+                        alert.messageText = "Route this Mac's Wi-Fi DNS through Kaaval?"
                         alert.informativeText = "Your current DNS settings will be backed up first and automatically restored if verification fails. macOS will ask for your password."
                         alert.addButton(withTitle: "Cancel")
                         alert.addButton(withTitle: "Enable")
@@ -1331,7 +1331,7 @@ struct NetKaavalMenuBarApp: App {
                     Button("Restore Previous Wi-Fi DNS…") {
                         let alert = NSAlert()
                         alert.messageText = "Restore this Mac's previous Wi-Fi DNS?"
-                        alert.informativeText = "This restores the backed-up DNS settings (or Automatic) and removes NetKaaval filtering on this Mac. macOS will ask for your password."
+                        alert.informativeText = "This restores the backed-up DNS settings (or Automatic) and removes Kaaval filtering on this Mac. macOS will ask for your password."
                         alert.addButton(withTitle: "Cancel")
                         alert.addButton(withTitle: "Restore")
                         if alert.runModal() == .alertSecondButtonReturn {
@@ -1352,7 +1352,7 @@ struct NetKaavalMenuBarApp: App {
 
             Divider()
 
-            Button("Quit NetKaaval") {
+            Button("Quit Kaaval") {
                 if !daemon.isExternalDaemon {
                     daemon.stop()
                 }
@@ -1361,7 +1361,7 @@ struct NetKaavalMenuBarApp: App {
             .keyboardShortcut("q")
         } label: {
             Image(nsImage: currentIcon)
-                .accessibilityLabel("NetKaaval")
+                .accessibilityLabel("Kaaval")
         }
     }
 }

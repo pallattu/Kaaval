@@ -5,10 +5,10 @@ pub mod pairing;
 use std::collections::BTreeMap;
 use std::fmt;
 
-use netkaaval_policy::security::SecurityException;
-use netkaaval_policy::PolicySnapshot;
+use kaaval_policy::security::SecurityException;
+use kaaval_policy::PolicySnapshot;
 
-/// Operating role of a NetKaaval DNS node.
+/// Operating role of a Kaaval DNS node.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NodeRole {
     /// Serves its own local rules with no cluster peer.
@@ -340,7 +340,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use netkaaval_core::Action;
+    use kaaval_core::Action;
 
     fn nid(s: &str) -> NodeId {
         NodeId::new(s).unwrap()
@@ -481,7 +481,7 @@ mod tests {
 
     #[test]
     fn threat_revisions_and_exception_expiry_converge_offline_and_on_reconnect() {
-        use netkaaval_core::{DomainName, RuleScope};
+        use kaaval_core::{DomainName, RuleScope};
         let controller = nid("ctrl-main");
         let mut peer = PeerReplica::new(nid("dns-peer-2"), NodeRole::DnsPeer, 1, snap(1));
         peer.add_trusted_peer(TrustedPeer {

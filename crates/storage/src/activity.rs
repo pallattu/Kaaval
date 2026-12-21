@@ -1,6 +1,6 @@
 //! Dedicated lightweight SQLite store (`activity.db`) for recent DNS activity entries.
 //!
-//! Kept strictly separate from the policy database (`netkaaval.db`) so configuration
+//! Kept strictly separate from the policy database (`kaaval.db`) so configuration
 //! backups never include browsing history, while enabling restart persistence and
 //! optional multi-node deduplicated sync.
 

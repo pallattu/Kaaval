@@ -12,6 +12,6 @@ One unified Kaaval app and shared server-rendered dashboard per platform (`NK-94
 
 ## Service isolation (`NK-945`)
 
-- **Network filtering service** (`netkaaval` / `kaaval`) owns DNS resolution and local policy enforcement independently of the desktop window.
+- **Network filtering service** (`kaaval` / `kaaval`) owns DNS resolution and local policy enforcement independently of the desktop window.
 - **Endpoint scanning** (optional ClamAV external subprocess per [ADR 0007](../specs/adr/0007-endpoint-scanning-engine.md)) runs strictly out-of-process so scanner errors or restarts never interrupt household DNS.
 - **Coverage separation (`NK-948`):** A smart TV or console pointed at Kaaval DNS shows **DNS coverage only** (never file scans). A computer connected in **endpoint-only** or **console-only** mode leaves household DNS settings untouched.

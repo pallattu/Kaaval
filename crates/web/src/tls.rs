@@ -83,8 +83,8 @@ mod tests {
 
     #[test]
     fn load_tls_config_rejects_missing_files() {
-        let missing_cert = Path::new("/nonexistent/netkaaval-test-cert.pem");
-        let missing_key = Path::new("/nonexistent/netkaaval-test-key.pem");
+        let missing_cert = Path::new("/nonexistent/kaaval-test-cert.pem");
+        let missing_key = Path::new("/nonexistent/kaaval-test-key.pem");
         let err = load_tls_config(missing_cert, missing_key).unwrap_err();
         assert!(err.contains("failed to read TLS certificate"), "{err}");
     }

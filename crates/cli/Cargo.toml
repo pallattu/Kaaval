@@ -1,6 +1,6 @@
 [package]
-name = "netkaaval"
-description = "Compose services and provide the netkaaval command."
+name = "kaaval"
+description = "Compose services and provide the kaaval command."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,11 +11,11 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-netkaaval-core = { path = "../core" }
-netkaaval-dns = { path = "../dns" }
-netkaaval-policy = { path = "../policy" }
-netkaaval-storage = { path = "../storage" }
-netkaaval-web = { path = "../web" }
+kaaval-core = { path = "../core" }
+kaaval-dns = { path = "../dns" }
+kaaval-policy = { path = "../policy" }
+kaaval-storage = { path = "../storage" }
+kaaval-web = { path = "../web" }
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 
 [dev-dependencies]

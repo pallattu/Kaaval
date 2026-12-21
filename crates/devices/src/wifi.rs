@@ -267,7 +267,7 @@ fn list_wifi_networks() -> (Vec<WifiNetwork>, Option<String>) {
                 if !networks.is_empty() {
                     return (
                         networks,
-                        Some("Only the currently connected Wi-Fi can be scanned for devices. To manage a second network, switch to it or run a paired NetKaaval node there.".to_owned()),
+                        Some("Only the currently connected Wi-Fi can be scanned for devices. To manage a second network, switch to it or run a paired Kaaval node there.".to_owned()),
                     );
                 }
             }

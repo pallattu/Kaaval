@@ -8,7 +8,7 @@ pub mod security;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use netkaaval_core::{
+use kaaval_core::{
     Action, DomainError, DomainName, DomainPattern, ProfileId, Rule, RuleId, RuleScope,
 };
 

@@ -1,5 +1,5 @@
 [package]
-name = "netkaaval-dns"
+name = "kaaval-dns"
 description = "Translate DNS questions into policy inputs and forward allowed queries."
 version.workspace = true
 edition.workspace = true
@@ -12,10 +12,10 @@ workspace = true
 
 [dependencies]
 hickory-proto = { version = "0.26", default-features = false }
-netkaaval-core = { path = "../core" }
-netkaaval-devices = { path = "../devices" }
-netkaaval-policy = { path = "../policy" }
-netkaaval-scheduler = { path = "../scheduler" }
+kaaval-core = { path = "../core" }
+kaaval-devices = { path = "../devices" }
+kaaval-policy = { path = "../policy" }
+kaaval-scheduler = { path = "../scheduler" }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pki-types = "1"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }

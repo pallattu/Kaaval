@@ -1,7 +1,7 @@
 #!/usr/bin/env swift
 import AppKit
 
-// Renders a crisp dark slate rounded-square app icon with the NetKaaval green outline shield.
+// Renders a crisp dark slate rounded-square app icon with the Kaaval green outline shield.
 let sizes = [16, 32, 64, 128, 256, 512, 1024]
 let outDir = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "AppIcon.iconset"
 let fm = FileManager.default

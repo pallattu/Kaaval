@@ -4,8 +4,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use netkaaval_dns::{DnsHandle, DynamicProfileResolver, ScheduleState};
-use netkaaval_storage::Store;
+use kaaval_dns::{DnsHandle, DynamicProfileResolver, ScheduleState};
+use kaaval_storage::Store;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 

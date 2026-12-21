@@ -1,5 +1,5 @@
 [package]
-name = "netkaaval-devices"
+name = "kaaval-devices"
 description = "Map network observations to devices and profiles, including unknown clients."
 version.workspace = true
 edition.workspace = true
@@ -11,4 +11,4 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-netkaaval-core = { path = "../core" }
+kaaval-core = { path = "../core" }

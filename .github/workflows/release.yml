@@ -16,16 +16,16 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            artifact: netkaaval-linux-x86_64
+            artifact: kaaval-linux-x86_64
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
-            artifact: netkaaval-linux-arm64
+            artifact: kaaval-linux-arm64
           - os: macos-latest
             target: aarch64-apple-darwin
-            artifact: netkaaval-macos-arm64
+            artifact: kaaval-macos-arm64
           - os: macos-15-intel
             target: x86_64-apple-darwin
-            artifact: netkaaval-macos-x86_64
+            artifact: kaaval-macos-x86_64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
@@ -34,12 +34,12 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
       - run: cargo +stable test --workspace --locked
-      - run: cargo +stable build --release --locked --target ${{ matrix.target }} --bin netkaaval
+      - run: cargo +stable build --release --locked --target ${{ matrix.target }} --bin kaaval
       - name: Package archive and SHA-256 checksum
         shell: bash
         run: |
           mkdir -p dist/${{ matrix.artifact }}
-          cp target/${{ matrix.target }}/release/netkaaval dist/${{ matrix.artifact }}/
+          cp target/${{ matrix.target }}/release/kaaval dist/${{ matrix.artifact }}/
           cp LICENSE README.md docs/setup-guide.md docs/packaging.md docs/recovery.md dist/${{ matrix.artifact }}/
           tar -czf dist/${{ matrix.artifact }}.tar.gz -C dist ${{ matrix.artifact }}
           if command -v sha256sum >/dev/null; then
@@ -51,18 +51,18 @@ jobs:
         if: matrix.target == 'aarch64-unknown-linux-gnu'
         shell: bash
         run: |
-          bash packaging/raspberry-pi/build-pi-bundle.sh --target aarch64-unknown-linux-gnu --binary target/aarch64-unknown-linux-gnu/release/netkaaval
+          bash packaging/raspberry-pi/build-pi-bundle.sh --target aarch64-unknown-linux-gnu --binary target/aarch64-unknown-linux-gnu/release/kaaval
       - name: Build Ubuntu/Debian .deb package
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          bash packaging/linux/build-deb.sh target/${{ matrix.target }}/release/netkaaval
+          bash packaging/linux/build-deb.sh target/${{ matrix.target }}/release/kaaval
       - name: Build macOS .dmg installer
         if: runner.os == 'macOS'
         shell: bash
         run: |
           mkdir -p target/release
-          cp target/${{ matrix.target }}/release/netkaaval target/release/netkaaval
+          cp target/${{ matrix.target }}/release/kaaval target/release/kaaval
           bash packaging/macos/build-dmg.sh
       - uses: actions/upload-artifact@v4
         with:
@@ -70,12 +70,12 @@ jobs:
           path: |
             dist/${{ matrix.artifact }}.tar.gz
             dist/${{ matrix.artifact }}.tar.gz.sha256
-            dist/netkaaval-rpi-*.tar.gz
-            dist/netkaaval-rpi-*.tar.gz.sha256
-            dist/netkaaval_*.deb
-            dist/netkaaval_*.deb.sha256
-            dist/NetKaaval-*.dmg
-            dist/NetKaaval-*.dmg.sha256
+            dist/kaaval-rpi-*.tar.gz
+            dist/kaaval-rpi-*.tar.gz.sha256
+            dist/kaaval_*.deb
+            dist/kaaval_*.deb.sha256
+            dist/Kaaval-*.dmg
+            dist/Kaaval-*.dmg.sha256
 
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -100,7 +100,7 @@ jobs:
           else
             gh release create "$TAG" release-assets/* \
               --repo "${{ github.repository }}" \
-              --title "NetKaaval $TAG" \
+              --title "Kaaval $TAG" \
               --generate-notes \
               --prerelease
           fi

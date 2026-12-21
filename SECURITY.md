@@ -1,6 +1,6 @@
 # Security policy
 
-NetKaaval is pre-release. There is no supported production version yet. The current scaffold has no active DNS listener or gateway.
+Kaaval is pre-release. There is no supported production version yet. The current scaffold has no active DNS listener or gateway.
 
 ## Confidential reports
 

@@ -167,7 +167,7 @@ impl fmt::Display for DomainName {
 
 /// A rule pattern targeting either an exact domain or a wildcard suffix (`*.example.com`).
 ///
-/// Per NetKaaval's documented precedence, `*.example.com` matches both `example.com`
+/// Per Kaaval's documented precedence, `*.example.com` matches both `example.com`
 /// and any subdomain (`a.example.com`, `a.b.example.com`), respecting label boundaries.
 /// An exact rule for `example.com` has higher rank than `*.example.com`.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]

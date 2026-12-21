@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Uninstall NetKaaval from Raspberry Pi OS.
+# Uninstall Kaaval from Raspberry Pi OS.
 # Always restore router/device DNS to Automatic before removing the service.
 
 if [[ "${EUID}" -ne 0 ]]; then
@@ -15,14 +15,14 @@ if [[ "${1:-}" == "--purge" ]]; then
   PURGE=1
 fi
 
-systemctl disable --now netkaaval >/dev/null 2>&1 || true
-rm -f /etc/systemd/system/netkaaval.service
+systemctl disable --now kaaval >/dev/null 2>&1 || true
+rm -f /etc/systemd/system/kaaval.service
 systemctl daemon-reload
-rm -f /usr/local/bin/netkaaval /usr/local/share/netkaaval/host-dns.sh
+rm -f /usr/local/bin/kaaval /usr/local/share/kaaval/host-dns.sh
 
 if [[ "$PURGE" -eq 1 ]]; then
-  rm -rf /etc/netkaaval /var/lib/netkaaval
-  echo "Removed NetKaaval service, config, and database."
+  rm -rf /etc/kaaval /var/lib/kaaval
+  echo "Removed Kaaval service, config, and database."
 else
-  echo "Removed NetKaaval service and binary. Kept /etc/netkaaval and /var/lib/netkaaval (pass --purge to remove)."
+  echo "Removed Kaaval service and binary. Kept /etc/kaaval and /var/lib/kaaval (pass --purge to remove)."
 fi

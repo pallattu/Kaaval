@@ -3,13 +3,13 @@
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>dev.pallattu.netkaaval</string>
+    <string>dev.pallattu.kaaval</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/usr/local/bin/netkaaval</string>
+        <string>/usr/local/bin/kaaval</string>
         <string>start</string>
         <string>--config</string>
-        <string>/Users/REPLACE_USER/Library/Application Support/NetKaaval/netkaaval.conf</string>
+        <string>/Users/REPLACE_USER/Library/Application Support/Kaaval/kaaval.conf</string>
     </array>
     <key>RunAtLoad</key>
     <true/>
@@ -19,11 +19,11 @@
         <false/>
     </dict>
     <key>WorkingDirectory</key>
-    <string>/Users/REPLACE_USER/Library/Application Support/NetKaaval</string>
+    <string>/Users/REPLACE_USER/Library/Application Support/Kaaval</string>
     <key>StandardOutPath</key>
-    <string>/Users/REPLACE_USER/Library/Logs/netkaaval.out.log</string>
+    <string>/Users/REPLACE_USER/Library/Logs/kaaval.out.log</string>
     <key>StandardErrorPath</key>
-    <string>/Users/REPLACE_USER/Library/Logs/netkaaval.err.log</string>
+    <string>/Users/REPLACE_USER/Library/Logs/kaaval.err.log</string>
     <key>ProcessType</key>
     <string>Background</string>
 </dict>

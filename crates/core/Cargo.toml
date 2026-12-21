@@ -1,5 +1,5 @@
 [package]
-name = "netkaaval-core"
+name = "kaaval-core"
 description = "Shared identifiers and decision types. Keep this crate independent of I/O."
 version.workspace = true
 edition.workspace = true

@@ -1,4 +1,4 @@
-//! Strict, human-readable configuration loader for NetKaaval CLI commands.
+//! Strict, human-readable configuration loader for Kaaval CLI commands.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -6,7 +6,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use netkaaval_dns::{
+use kaaval_dns::{
     BlockResponseMode, ClientCidr, DnsConfig, UpstreamConfig, UpstreamTlsConfig,
     DEFAULT_LOOPBACK_PORT,
 };
@@ -283,7 +283,7 @@ impl AppConfig {
             upstream_timeout_ms,
             upstream_retries,
             block_mode,
-            db_path: db_path.unwrap_or_else(|| base_dir.join("netkaaval.db")),
+            db_path: db_path.unwrap_or_else(|| base_dir.join("kaaval.db")),
             state_dir: state_dir.unwrap_or_else(|| base_dir.join("state")),
             cache_max_entries,
             cache_max_ttl_secs,

@@ -2,7 +2,7 @@
 
 **Open-source cybersecurity for your entire household.**
 
-*(Formerly NetKaaval. Existing configs, rules, schedules, and services continue working automatically. See [migration guide](docs/migration-kaaval.md).)*
+*(Formerly NetKaaval during early pre-release. See [migration guide](docs/migration-kaaval.md) if upgrading from `v0.0.1`.)*
 
 Kaaval is an open-source, local-first home cybersecurity and network control project written in Rust. Households can block threats, manage family access, inspect devices, and keep settings and recent activity at home with no required cloud account, subscription, or proprietary appliance.
 
@@ -12,13 +12,13 @@ Kaaval is an open-source, local-first home cybersecurity and network control pro
 
 Pre-release downloads (with SHA-256 checksums) are published on [GitHub Releases](https://github.com/pallattu/Kaaval/releases):
 
-- **macOS (Apple Silicon & Intel):** `NetKaaval-<version>-macos-<arch>.dmg`
-  Open the `.dmg`, drag **NetKaaval.app** to **Applications**, and launch it. No Terminal commands are required: use the menu-bar shield icon to open the dashboard and click **Install Background Service…** (or **Update Background Service…**) to enable always-on port 53 protection using the standard macOS password prompt.
-- **Raspberry Pi (64-bit OS):** `netkaaval-rpi-<version>-arm64.tar.gz` (see [Raspberry Pi guide](docs/raspberry-pi.md))
-- **Ubuntu / Debian:** `netkaaval_<version>_<arch>.deb`
-- **Standalone Linux / macOS archives:** `netkaaval-<os>-<arch>.tar.gz`
+- **macOS (Apple Silicon & Intel):** `Kaaval-<version>-macos-<arch>.dmg`
+  Open the `.dmg`, drag **Kaaval.app** to **Applications**, and launch it. No Terminal commands are required: use the menu-bar shield icon to open the dashboard and click **Install Background Service…** (or **Update Background Service…**) to enable always-on port 53 protection using the standard macOS password prompt.
+- **Raspberry Pi (64-bit OS):** `kaaval-rpi-<version>-arm64.tar.gz` (see [Raspberry Pi guide](docs/raspberry-pi.md))
+- **Ubuntu / Debian:** `kaaval_<version>_<arch>.deb`
+- **Standalone Linux / macOS archives:** `kaaval-<os>-<arch>.tar.gz`
 
-> macOS builds are currently ad-hoc signed until Developer ID notarization is configured. On first open, allow NetKaaval in System Settings > Privacy & Security (or right-click > Open).
+> macOS builds are currently ad-hoc signed until Developer ID notarization is configured. On first open, allow Kaaval in System Settings > Privacy & Security (or right-click > Open).
 
 ## macOS app highlights
 
@@ -36,7 +36,7 @@ Organized around a compact left sidebar on desktop (collapsing to a single row o
 
 - **Home:** Live protection status, quick global pause (`5m`, `15m`, `1h`, or resume), allowed/blocked summary, and honest coverage status.
 - **Activity (`Lookups`, `By domain`, `Alerts`):**
-  - Default-on domain log stored in a separate local SQLite file (`activity.db`, WAL mode, `0600` permissions on Unix, 24h retention / 10,000-row cap) so restarts keep recent history while **policy backups (`netkaaval.db`) never include browsing history**.
+  - Default-on domain log stored in a separate local SQLite file (`activity.db`, WAL mode, `0600` permissions on Unix, 24h retention / 10,000-row cap) so restarts keep recent history while **policy backups (`kaaval.db`) never include browsing history**.
   - Deduplicated per node (`node_id`) for optional multi-node sync.
   - Grouped **Security alerts** (10-minute window) with workflow statuses (`New`, `Acknowledged`, `Investigating`, `Closed`). Upstream DNS failures are never labeled as malware.
 - **Devices (`All devices`, `Profiles`, `Schedules`):**
@@ -44,14 +44,14 @@ Organized around a compact left sidebar on desktop (collapsing to a single row o
   - Family profiles with timed allow exceptions and per-device detail pages (`/devices/{id}`).
   - Timezone-aware schedules (daily, weekdays, weekends, overnight windows) with temporary overrides.
 - **Protection (`Rules & hostnames`, `Blocklists`):**
-  - Explicit allow/block rules, wildcard rules, Safe Search enforcement, service groups (YouTube, TikTok, Roblox, encrypted DNS & relay bypass), and local DNS rewrites (`nas.home`, `netkaaval.home`).
+  - Explicit allow/block rules, wildcard rules, Safe Search enforcement, service groups (YouTube, TikTok, Roblox, encrypted DNS & relay bypass), and local DNS rewrites (`nas.home`, `kaaval.home`).
   - Bulk blocklist imports and opt-in threat feed sources (`file://` and CA-pinned `https://` with optional Bearer token env var), SHA-256 checks, automatic background refresh, rollback revisions, and scoped expiring security exceptions.
 - **Setup (`Device guide`, `Setup wizard`, `Verify device`):**
-  - Guided 4-step setup wizard, per-OS one-device instructions, Deco router/AP guidance, and a device verification tool that checks whether DNS lookups are actually reaching NetKaaval.
+  - Guided 4-step setup wizard, per-OS one-device instructions, Deco router/AP guidance, and a device verification tool that checks whether DNS lookups are actually reaching Kaaval.
 - **Settings (`Health & DNS`, `Privacy & backups`, `Sign-in & sync`, `Recovery`):**
   - Resolver counters, protective DNS upstream classification and presets (Quad9, Cloudflare Security/Family), opt-in local diagnostics, backup download (`.db`) and validated restore, safe DNS rollback/uninstall steps, and WebAuthn passkeys management.
   - **Device sign-in & passkeys:** Foundation in `crates/web/src/passkeys.rs` (ADR 0005) with RP host eligibility checks, single-use challenges, SQLite storage, and revocation on **Settings**. Password sign-in stays enabled as a recovery fallback.
-  - **Opt-in peer API:** `GET /api/peer/status` (aggregate health only) and `GET /api/peer/activity` (incremental JSON delta sync). Both return `404` unless `NETKAAVAL_PEER_TOKEN` is set; `/api/peer/activity` additionally requires `activity_sync_enabled = true` in local settings.
+  - **Opt-in peer API:** `GET /api/peer/status` (aggregate health only) and `GET /api/peer/activity` (incremental JSON delta sync). Both return `404` unless `KAAVAL_PEER_TOKEN` is set; `/api/peer/activity` additionally requires `activity_sync_enabled = true` in local settings.
 - **Optional LAN HTTPS:** See [docs/lan-https.md](docs/lan-https.md) to access the dashboard safely from a phone on your home Wi-Fi.
 
 ## Build from source (developers)
@@ -67,9 +67,9 @@ cargo test --workspace --locked
 Run a loopback-only instance without `sudo` (DNS on `127.0.0.1:5354`, dashboard on `http://127.0.0.1:8080`):
 
 ```sh
-cargo build --locked --bin netkaaval
-./target/debug/netkaaval init --dir "$HOME/Library/Application Support/NetKaaval"
-./target/debug/netkaaval start --config "$HOME/Library/Application Support/NetKaaval/netkaaval.conf"
+cargo build --locked --bin kaaval
+./target/debug/kaaval init --dir "$HOME/Library/Application Support/Kaaval"
+./target/debug/kaaval start --config "$HOME/Library/Application Support/Kaaval/kaaval.conf"
 ```
 
 Test DNS filtering without changing your system DNS:
@@ -81,13 +81,13 @@ dig @127.0.0.1 -p 5354 example.com
 Build the macOS app and `.dmg` locally:
 
 ```sh
-cargo build --release --locked -p netkaaval
+cargo build --release --locked -p kaaval
 bash packaging/macos/build-dmg.sh
 ```
 
 CLI subcommands include `init`, `check`, `start`, `status`, `reload`, `pause`, `stop`, `backup`, `restore`, and `reset-password`.
 
-For headless Linux (`systemd`), see [packaging/systemd/netkaaval.service](packaging/systemd/netkaaval.service) and [docs/packaging.md](docs/packaging.md). For manual macOS LaunchDaemon commands, see [packaging/launchd/install-macos.sh](packaging/launchd/install-macos.sh).
+For headless Linux (`systemd`), see [packaging/systemd/kaaval.service](packaging/systemd/kaaval.service) and [docs/packaging.md](docs/packaging.md). For manual macOS LaunchDaemon commands, see [packaging/launchd/install-macos.sh](packaging/launchd/install-macos.sh).
 
 ## Choose a deployment model
 

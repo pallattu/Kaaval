@@ -401,7 +401,7 @@ pub fn scan_local_network() -> ScanReport {
     let note = if devices.is_empty() {
         Some("No other devices responded on the local Wi-Fi network. If you are on Guest Wi-Fi or an isolated network, client devices may be hidden from scans.".to_owned())
     } else {
-        Some("Sleeping phones or tablets may not reply until their screens are on. Once NetKaaval serves DNS on your Wi-Fi, devices will appear automatically as they browse.".to_owned())
+        Some("Sleeping phones or tablets may not reply until their screens are on. Once Kaaval serves DNS on your Wi-Fi, devices will appear automatically as they browse.".to_owned())
     };
 
     ScanReport {

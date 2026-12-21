@@ -1,6 +1,6 @@
 //! Opt-in, token-authenticated peer endpoints (NK-305, NK-913, NK-923).
 //!
-//! Disabled by default (`404`) unless `NETKAAVAL_PEER_TOKEN` is set.
+//! Disabled by default (`404`) unless `KAAVAL_PEER_TOKEN` is set.
 //! `/api/peer/status` returns strictly aggregate counters and policy revision.
 //! `/api/peer/activity` additionally requires explicit opt-in via
 //! `activity_sync_enabled = true` in local settings.
@@ -13,7 +13,7 @@ use axum::response::{IntoResponse, Response};
 
 use crate::{constant_time_eq, WebState};
 
-pub const PEER_TOKEN_ENV: &str = "NETKAAVAL_PEER_TOKEN";
+pub const PEER_TOKEN_ENV: &str = "KAAVAL_PEER_TOKEN";
 pub const ACTIVITY_SYNC_SETTING: &str = "activity_sync_enabled";
 
 #[derive(serde::Deserialize, Default)]
@@ -159,7 +159,7 @@ fn peer_status_with_expected(
         .lock()
         .ok()
         .map(|map| {
-            use netkaaval_policy::lists::ListCategory;
+            use kaaval_policy::lists::ListCategory;
             map.values()
                 .filter_map(|m| m.active())
                 .filter(|a| {
@@ -191,7 +191,7 @@ fn peer_status_with_expected(
 mod tests {
     use super::*;
     use axum::body::to_bytes;
-    use netkaaval_storage::Store;
+    use kaaval_storage::Store;
     use std::time::Duration;
 
     #[tokio::test]
@@ -225,9 +225,9 @@ mod tests {
     #[tokio::test]
     async fn peer_activity_requires_both_token_and_opt_in_setting() {
         let store = Store::open_in_memory().unwrap();
-        let mut act = netkaaval_storage::ActivityStore::open_in_memory().unwrap();
+        let mut act = kaaval_storage::ActivityStore::open_in_memory().unwrap();
         act.record_batch(
-            &[netkaaval_storage::StoredActivityEntry {
+            &[kaaval_storage::StoredActivityEntry {
                 node_id: "node-1".to_owned(),
                 timestamp_unix: 100,
                 client_ip: "192.0.2.5".to_owned(),

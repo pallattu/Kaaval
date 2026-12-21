@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use netkaaval_core::{Action, ProfileId};
+use kaaval_core::{Action, ProfileId};
 
 /// Notice displayed before applying a pause in DNS-only mode.
 pub const DNS_PAUSE_EXPLANATION: &str =

@@ -1,29 +1,23 @@
-# Migrating from NetKaaval to Kaaval
+# Migrating from NetKaaval pre-release (`v0.0.1`) to Kaaval
 
-The GitHub repository has been renamed from `pallattu/netkaaval` to **`pallattu/Kaaval`**, and the user-facing product name is now **Kaaval: Open-source cybersecurity for your entire household.**
+Because Kaaval has not had an official `1.0` release yet, all technical identifiers were cleanly renamed from `netkaaval` to `kaaval` (see [ADR 0006](../specs/adr/0006-kaaval-rebrand-and-compat.md)).
 
-## What stays the same automatically
+## What changed
 
-Existing installations keep working with zero manual reconfiguration:
+| Item | Old (`v0.0.1` pre-release) | New |
+| --- | --- | --- |
+| GitHub repository | `pallattu/netkaaval` | `pallattu/Kaaval` |
+| CLI binary | `netkaaval` | `kaaval` |
+| Cargo crates | `netkaaval-*` | `kaaval-*` |
+| Config & database | `netkaaval.conf`, `netkaaval.db` | `kaaval.conf`, `kaaval.db` |
+| macOS app & LaunchDaemon | `NetKaaval.app`, `dev.pallattu.netkaaval` | `Kaaval.app`, `dev.pallattu.kaaval` |
+| macOS data folder | `~/Library/Application Support/NetKaaval` | `~/Library/Application Support/Kaaval` |
+| Linux `systemd` unit | `netkaaval.service` | `kaaval.service` |
+| Environment variables | `NETKAAVAL_*` | `KAAVAL_*` |
 
-- **Rules, profiles, devices, and schedules:** Stored in the existing `netkaaval.db` path (`~/Library/Application Support/NetKaaval` on macOS, `/etc/netkaaval` or `~/.config/netkaaval` on Linux).
-- **Recent activity:** Stored separately in `activity.db` (never included in policy backups).
-- **Background service:** LaunchDaemon `dev.pallattu.netkaaval` and systemd unit `netkaaval.service` stay the same so upgrading never starts a duplicate service.
-- **Touch ID & Keychain trust (macOS):** Bundle identifier `dev.pallattu.netkaaval.menubar` and Keychain item `dev.pallattu.netkaaval.dashboard` remain unchanged.
-- **CLI compatibility:** Both `netkaaval` and the new `kaaval` alias point to the same binary.
+## Clean upgrade steps for `v0.0.1` testers
 
-## For developers with an existing git checkout
+Existing `NetKaaval` folders and backups are never deleted automatically.
 
-GitHub redirects the old URL automatically, and you can update your remote cleanly with:
-
-```sh
-git remote set-url origin git@github.com:pallattu/Kaaval.git
-git fetch origin
-```
-
-## Rollback
-
-On macOS, upgrading the service saves a one-time copy of your policy database at:
-`~/Library/Application Support/NetKaaval/netkaaval.db.pre-kaaval.bak`
-
-You can restore it anytime using the Dashboard (**Settings > Backup and restore**) or `kaaval restore`.
+- **macOS:** Uninstall the old `NetKaaval` background service from the old menu bar app (or restore Wi-Fi DNS first), then install the new `Kaaval-*.dmg` and click **Install Background Service…**.
+- **Linux / Raspberry Pi:** Stop and disable `netkaaval.service` before installing the new `kaaval` `.deb` or `.tar.gz`, then copy any custom rules from `/etc/netkaaval` if desired.
