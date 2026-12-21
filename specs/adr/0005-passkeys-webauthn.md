@@ -10,7 +10,7 @@ Administrators want passwordless device sign-in (Touch ID, Face ID, Windows Hell
 ## Decisions
 
 ### Option A: Native macOS Touch ID / Mac password (implemented)
-- Uses Apple's `LocalAuthentication` (`LAContext.evaluatePolicy(.deviceOwnerAuthentication, ...)`) and `Security` Keychain (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`) inside `apps/macos/Sources/NetKaavalMenuBar.swift`.
+- Uses Apple's `LocalAuthentication` (`LAContext.evaluatePolicy(.deviceOwnerAuthentication, ...)`) and `Security` Keychain (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`) inside `apps/macos/Sources/KaavalMenuBar.swift`.
 - Submits the real authenticated `/login` form inside `WKWebView`, preserving server-side sessions and CSRF protection with zero new Rust dependencies and no auth bypasses.
 
 ### Option B: Browser Passkeys / WebAuthn

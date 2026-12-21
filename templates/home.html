@@ -252,6 +252,34 @@
     <a class="btn btn-secondary btn-sm" href="/alerts">View Security Alerts</a>
   </div>
   {% endif %}
+  {% if !recent_incidents.is_empty() %}
+  <div class="spacer-top">
+    <h3>Open security alerts</h3>
+    <ul class="stack-list">
+      {% for inc in recent_incidents %}
+      <li>
+        <span class="badge badge-block">{{ inc.category }}</span>
+        <code>{{ inc.domain }}</code> ({{ inc.count }}x, {{ inc.age_label }})
+        <a href="/alerts">Review alert</a>
+      </li>
+      {% endfor %}
+    </ul>
+  </div>
+  {% endif %}
+  {% if !recent_arrivals.is_empty() %}
+  <div class="spacer-top">
+    <h3>Recent new devices</h3>
+    <ul class="stack-list">
+      {% for arr in recent_arrivals %}
+      <li>
+        <span class="badge badge-warn">New</span>
+        <code>{{ arr.ip }}</code> ({{ arr.age_label }})
+        <a href="/devices?filter=new">Review device</a>
+      </li>
+      {% endfor %}
+    </ul>
+  </div>
+  {% endif %}
 </section>
 
 <section class="panel">

@@ -520,6 +520,9 @@ impl DeviceRegistry {
         } else {
             let mut res = self.unknown_resolution(confidence);
             res.device_id = Some(dev.id.clone());
+            // An explicitly registered/approved device on household defaults must not be
+            // blocked by UnknownDevicePolicy::BlockAll (NK-1016).
+            res.block_all = false;
             res
         }
     }
@@ -770,6 +773,12 @@ malformed line\n";
         assert!(reg.assign_profile(&dev_id, Some(adults.clone())));
         assert!(reg.devices_in_profile(&kids).is_empty());
         assert_eq!(reg.devices_in_profile(&adults).len(), 1);
+
+        // Registered device assigned to household defaults (profile_id = None) stays allowed under BlockAll.
+        assert!(reg.assign_profile(&dev_id, None));
+        let approved_hh = reg.resolve_client(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 22)));
+        assert_eq!(approved_hh.device_id, Some(dev_id));
+        assert!(!approved_hh.block_all);
     }
 
     #[test]

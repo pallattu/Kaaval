@@ -5,7 +5,7 @@
 
 ## Context
 
-[ADR 0001](0001-local-first.md) proposes five runtime dependency families for NetKaaval: Tokio, Hickory DNS, Axum, Askama, and SQLite bindings. NetKaaval is licensed under Apache-2.0, forbids `unsafe` in workspace crates, and targets native binaries on macOS (Apple Silicon and x86-64) and Linux (x86-64 and ARM/Raspberry Pi). Before adding any crate to `Cargo.toml`, we need to verify license compatibility, target support, build footprint, and minimal feature sets.
+[ADR 0001](0001-local-first.md) proposes five runtime dependency families for Kaaval: Tokio, Hickory DNS, Axum, Askama, and SQLite bindings. Kaaval is licensed under Apache-2.0, forbids `unsafe` in workspace crates, and targets native binaries on macOS (Apple Silicon and x86-64) and Linux (x86-64 and ARM/Raspberry Pi). Before adding any crate to `Cargo.toml`, we need to verify license compatibility, target support, build footprint, and minimal feature sets.
 
 ## Decision
 
@@ -29,7 +29,7 @@ Introduce each dependency only in the crate and milestone that requires it, neve
 ### Key rationale
 
 1. **Pure Rust vs. bundled C SQLite:** `rusqlite` with `bundled` compiles the SQLite C amalgamation statically via `libsqlite3-sys`. This avoids version drift and missing system libraries on older Linux distributions and macOS, while keeping SQLite's public-domain licensing clean. It requires a standard C compiler (`cc`/`clang`/`gcc`) in build environments (already present on GitHub Actions `ubuntu-latest` and `macos-latest`).
-2. **Why `rusqlite` over `sqlx`:** NetKaaval's `storage` crate handles local configuration revisions, atomic migrations, and backups rather than high-concurrency multi-database queries. `rusqlite` has a smaller dependency graph, no compile-time database connection requirement, and direct bindings for SQLite's backup and pragma APIs.
+2. **Why `rusqlite` over `sqlx`:** Kaaval's `storage` crate handles local configuration revisions, atomic migrations, and backups rather than high-concurrency multi-database queries. `rusqlite` has a smaller dependency graph, no compile-time database connection requirement, and direct bindings for SQLite's backup and pragma APIs.
 3. **Why `hickory-proto` first:** Starting NK-101 with `hickory-proto` (wire-format parsing and message building) over `tokio::net::{UdpSocket, TcpListener, TcpStream}` keeps packet bounds, timeouts, loop detection, and policy hooks explicit and easy to audit. We can adopt `hickory-server` later if its server abstractions reduce maintenance without widening the attack surface.
 4. **MSRV and CI alignment:** Recent versions of `hickory-*`, `askama`, and `rusqlite` track recent stable Rust releases (1.88+). CI installs `stable` via `rustup`, which matches the workspace's stable-Rust policy.
 

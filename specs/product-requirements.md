@@ -1,6 +1,6 @@
 # Product requirements
 
-NetKaaval helps a household decide which domains a device may resolve and, on supported gateways, when that device may use the internet. A local administrator should be able to explain and undo every decision from a phone or computer.
+Kaaval helps a household decide which domains a device may resolve and, on supported gateways, when that device may use the internet. A local administrator should be able to explain and undo every decision from a phone or computer.
 
 ## Core journeys
 

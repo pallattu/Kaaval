@@ -5,7 +5,7 @@ Date: 2026-12-20
 
 ## Context
 
-NetKaaval already ships an accessible, server-rendered Axum + Askama dashboard (`crates/web`) with zero required JavaScript build toolchain and a strict Content Security Policy. Users want desktop windows on macOS (and later Ubuntu/Windows) without losing independent background DNS filtering.
+Kaaval already ships an accessible, server-rendered Axum + Askama dashboard (`crates/web`) with zero required JavaScript build toolchain and a strict Content Security Policy. Users want desktop windows on macOS (and later Ubuntu/Windows) without losing independent background DNS filtering.
 
 ## Options considered
 
@@ -24,5 +24,5 @@ Choose **thin native OS wrappers** (`WKWebView` on macOS in `apps/macos/`, `WebK
 
 ## Consequences
 
-- macOS `apps/macos/NetKaavalMenuBar.swift` uses AppKit + SwiftUI + `WebKit` directly (no third-party packages).
+- macOS `apps/macos/Sources/KaavalMenuBar.swift` uses AppKit + SwiftUI + `WebKit` directly (no third-party packages).
 - Ubuntu desktop packaging can follow the same pattern using system `WebKitGTK` and a `.desktop` launcher.

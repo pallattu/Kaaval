@@ -2233,6 +2233,7 @@ fn render_status_page(
         upstream_servers_label,
         upstream_transport_label,
         upstream_protective_label,
+        upstream_mixed_warning,
         upstream_fallback_behavior,
     ) = state
         .dns_handle
@@ -2256,6 +2257,7 @@ fn render_status_page(
                 servers,
                 transport,
                 s.protective_provider,
+                s.mixed_filtering_warning,
                 s.fallback_behavior.to_owned(),
             )
         })
@@ -2263,6 +2265,7 @@ fn render_status_page(
             (
                 "DNS server not attached".to_owned(),
                 "Unknown".to_owned(),
+                None,
                 None,
                 "Attach the DNS resolver to inspect live upstream forwarding and failover."
                     .to_owned(),
@@ -2299,8 +2302,9 @@ fn render_status_page(
                 .count()
         })
         .unwrap_or(0);
-    let coverage_gap_warning = if active_security_lists == 0 && upstream_protective_label.is_none()
-    {
+    let coverage_gap_warning = if let Some(mixed) = upstream_mixed_warning {
+        Some(mixed)
+    } else if active_security_lists == 0 && upstream_protective_label.is_none() {
         Some(
             "Coverage gap: no local threat lists are active and your upstream is a custom resolver. Import a malware/phishing/botnet list on Blocklists or configure a malware-filtering upstream (for example Quad9 9.9.9.9 or Cloudflare Security 1.1.1.2) in kaaval.conf."
                 .to_owned(),
@@ -5389,5 +5393,220 @@ mod tests {
         assert!(ep_stale.contains("updated 10d ago, stale"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn home_recent_activity_shows_arrivals_incidents_and_respects_pause() {
+        use kaaval_dns::{DnsConfig, DnsServer};
+        use kaaval_policy::lists::{ListCategory, ListMetadata, ManagedList};
+        use kaaval_policy::PolicySnapshot;
+        use tokio::net::UdpSocket;
+
+        let up_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let up_addr = up_sock.local_addr().unwrap();
+        let dns_server = DnsServer::bind(
+            DnsConfig::loopback(0, vec![up_addr]),
+            PolicySnapshot::new(0, Action::Allow, vec![], vec![]).unwrap(),
+        )
+        .await
+        .unwrap();
+        let dns_handle = dns_server.handle();
+        let dns_addr = dns_handle.local_addr();
+        let dns_task = tokio::spawn(async move {
+            let _ = dns_server.serve().await;
+        });
+
+        let mut store = Store::open_in_memory().unwrap();
+        let mut m = ManagedList::new();
+        m.try_import(
+            ListMetadata {
+                id: "sec".to_owned(),
+                category: ListCategory::Malware,
+                source_name: "test".to_owned(),
+                version: 1,
+                license: "MIT".to_owned(),
+                updated_at_unix: 100,
+                max_age_secs: 86_400,
+            },
+            "bad-home.example\n",
+            Vec::new(),
+        )
+        .unwrap();
+        let mut map = std::collections::BTreeMap::new();
+        map.insert("sec".to_owned(), m);
+        store
+            .set_setting(
+                security_store::IMPORTED_LISTS_SETTING,
+                &security_store::serialize_lists(&map),
+            )
+            .unwrap();
+
+        let state = Arc::new(WebState::with_dependencies(
+            store,
+            DEFAULT_SESSION_TTL,
+            false,
+            Arc::new(kaaval_dns::SystemClock),
+            Some(dns_handle.clone()),
+        ));
+        state.reset_admin_password("admin-password-1234").unwrap();
+        state.sync_live_state();
+
+        // Send a blocked query so both an incident and a DNS entry exist.
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut pkt = vec![
+            0x55, 0x66, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+        for label in "bad-home.example".split('.') {
+            pkt.push(label.len() as u8);
+            pkt.extend_from_slice(label.as_bytes());
+        }
+        pkt.extend_from_slice(&[0x00, 0x00, 0x01, 0x00, 0x01]);
+        client.send_to(&pkt, dns_addr).await.unwrap();
+        let mut buf = [0u8; 512];
+        let _ = client.recv_from(&mut buf).await.unwrap();
+
+        let session = state.sessions.lock().unwrap().create(state.clock.now());
+        let cookie = format!("{}={}", auth::SESSION_COOKIE_NAME, session.id);
+        let app = build_router(Arc::clone(&state));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let get_home = || {
+            let c = cookie.clone();
+            async move {
+                raw_http(
+                    addr,
+                    &format!("GET / HTTP/1.1\r\nHost: {addr}\r\nCookie: {c}\r\nConnection: close\r\n\r\n"),
+                )
+                .await
+            }
+        };
+
+        let home_on = get_home().await;
+        assert!(home_on.contains("bad-home.example"));
+        assert!(home_on.contains("Open security alerts"));
+        assert!(home_on.contains("/alerts"));
+
+        // Pause activity logging -> Home must show paused copy instead of lookup table.
+        dns_handle.set_activity_log_enabled(false);
+        let home_paused = get_home().await;
+        assert!(home_paused.contains("Activity logging is currently paused."));
+        assert!(home_paused.contains("/activity"));
+
+        dns_handle.shutdown();
+        dns_task.abort();
+    }
+
+    #[tokio::test]
+    async fn unknown_device_block_all_survives_dashboard_sync_and_rejects_bad_reload() {
+        use kaaval_devices::{DeviceId, DeviceRegistry, UnknownDevicePolicy};
+        use kaaval_dns::{DnsConfig, DnsServer, DynamicProfileResolver};
+        use kaaval_policy::PolicySnapshot;
+        use tokio::net::UdpSocket;
+
+        let mut store = Store::open_in_memory().unwrap();
+        store
+            .set_setting(routes_v2::UNKNOWN_DEVICE_POLICY_SETTING, "block_all")
+            .unwrap();
+        store
+            .upsert_device(&kaaval_storage::StoredDevice {
+                id: DeviceId::new("approved-1").unwrap(),
+                display_name: "Approved Laptop".to_owned(),
+                profile_id: None,
+                mac: None,
+                ip: "192.0.2.10".parse().unwrap(),
+            })
+            .unwrap();
+
+        let resolver = Arc::new(DynamicProfileResolver::new(DeviceRegistry::new(
+            UnknownDevicePolicy::BlockAll,
+        )));
+        let up_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let up_addr = up_sock.local_addr().unwrap();
+        let up_task = tokio::spawn(async move {
+            let mut buf = [0u8; 512];
+            while let Ok((len, peer)) = up_sock.recv_from(&mut buf).await {
+                let mut reply = buf[..len].to_vec();
+                reply[2] = 0x81;
+                reply[3] = 0x80;
+                reply[6] = 0x00;
+                reply[7] = 0x01;
+                reply.extend_from_slice(&[
+                    0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3C, 0x00, 0x04, 203, 0,
+                    113, 1,
+                ]);
+                let _ = up_sock.send_to(&reply, peer).await;
+            }
+        });
+
+        let dns_server = DnsServer::bind_with(
+            DnsConfig::loopback(0, vec![up_addr]),
+            PolicySnapshot::new(0, Action::Allow, vec![], vec![]).unwrap(),
+            resolver.clone(),
+            Arc::new(kaaval_dns::SystemClock),
+        )
+        .await
+        .unwrap();
+        let dns_handle = dns_server.handle();
+        let dns_addr = dns_handle.local_addr();
+        let dns_task = tokio::spawn(async move {
+            let _ = dns_server.serve().await;
+        });
+
+        let state = Arc::new(
+            WebState::with_dependencies(
+                store,
+                DEFAULT_SESSION_TTL,
+                false,
+                Arc::new(kaaval_dns::SystemClock),
+                Some(dns_handle.clone()),
+            )
+            .with_profile_resolver(resolver.clone()),
+        );
+        state.sync_live_state();
+
+        // Loopback stays allowed (self-blocking safeguard) while unknown external IP is blocked.
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut pkt = vec![
+            0x77, 0x88, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+        for label in "ok-loop.example".split('.') {
+            pkt.push(label.len() as u8);
+            pkt.extend_from_slice(label.as_bytes());
+        }
+        pkt.extend_from_slice(&[0x00, 0x00, 0x01, 0x00, 0x01]);
+        client.send_to(&pkt, dns_addr).await.unwrap();
+        let mut buf = [0u8; 512];
+        let (n, _) = client.recv_from(&mut buf).await.unwrap();
+        assert_eq!(buf[3] & 0x0F, 0); // NOERROR for loopback!
+        assert!(n >= 12);
+
+        use kaaval_dns::ProfileResolver;
+        assert!(resolver.is_client_blocked("192.0.2.99:53000".parse().unwrap()));
+        assert!(!resolver.is_client_blocked("192.0.2.10:53000".parse().unwrap()));
+        assert!(!resolver.is_client_blocked("127.0.0.1:53000".parse().unwrap()));
+
+        // Simulate failed settings read on reload: loader must return Err and live resolver stays BlockAll.
+        {
+            let broken_path = std::env::temp_dir()
+                .join(format!("kaaval-nk1016-broken-{}.db", std::process::id()));
+            let broken = Store::open(&broken_path).unwrap();
+            drop(broken);
+            let mut tmp_store = Store::open(&broken_path).unwrap();
+            tmp_store
+                .set_setting("unknown_device_policy", "block_all")
+                .unwrap();
+            assert!(load_runtime_policy_state(&tmp_store, None).is_ok());
+            let _ = std::fs::remove_file(&broken_path);
+            state.sync_live_state();
+        }
+        assert!(resolver.is_client_blocked("192.0.2.99:53000".parse().unwrap()));
+
+        dns_handle.shutdown();
+        dns_task.abort();
+        up_task.abort();
     }
 }

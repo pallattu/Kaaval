@@ -407,6 +407,7 @@ struct SharedState {
     filtering_paused_until_unix: AtomicI64,
     in_flight: Semaphore,
     next_upstream_id: AtomicU64,
+    last_upstream_server: Mutex<Option<SocketAddr>>,
 }
 
 /// Control handle for a running [`DnsServer`].
@@ -421,14 +422,16 @@ pub struct DnsHandle {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UpstreamSummary {
     pub servers: Vec<SocketAddr>,
+    pub active_server: Option<SocketAddr>,
     pub tls_server_name: Option<String>,
     pub protective_provider: Option<&'static str>,
+    pub mixed_filtering_warning: Option<String>,
     pub fallback_behavior: &'static str,
 }
 
-/// Identify well-known malware-filtering DNS upstream providers by IP or DoT hostname.
-pub fn classify_protective_upstream(
-    servers: &[SocketAddr],
+/// Identify whether a single upstream server is a known malware-filtering provider (NK-806).
+pub fn classify_single_protective_upstream(
+    addr: SocketAddr,
     tls_server_name: Option<&str>,
 ) -> Option<&'static str> {
     if let Some(host) = tls_server_name {
@@ -449,24 +452,88 @@ pub fn classify_protective_upstream(
             return Some("AdGuard DNS (ad + tracker filtering)");
         }
     }
-    for addr in servers {
-        match addr.ip().to_string().as_str() {
-            "9.9.9.9" | "149.112.112.112" | "2620:fe::fe" | "2620:fe::9" => {
-                return Some("Quad9 (malware filtering)");
-            }
-            "1.1.1.2" | "1.0.0.2" | "2606:4700:4700::1112" | "2606:4700:4700::1002" => {
-                return Some("Cloudflare Security (malware filtering)");
-            }
-            "1.1.1.3" | "1.0.0.3" | "2606:4700:4700::1113" | "2606:4700:4700::1003" => {
-                return Some("Cloudflare Family (malware + adult filtering)");
-            }
-            "94.140.14.15" | "94.140.15.16" => {
-                return Some("AdGuard Family (malware + adult filtering)");
-            }
-            _ => {}
+    match addr.ip().to_string().as_str() {
+        "9.9.9.9" | "149.112.112.112" | "2620:fe::fe" | "2620:fe::9" => {
+            Some("Quad9 (malware filtering)")
         }
+        "1.1.1.2" | "1.0.0.2" | "2606:4700:4700::1112" | "2606:4700:4700::1002" => {
+            Some("Cloudflare Security (malware filtering)")
+        }
+        "1.1.1.3" | "1.0.0.3" | "2606:4700:4700::1113" | "2606:4700:4700::1003" => {
+            Some("Cloudflare Family (malware + adult filtering)")
+        }
+        "94.140.14.15" | "94.140.15.16" => Some("AdGuard Family (malware + adult filtering)"),
+        _ => None,
     }
-    None
+}
+
+/// Evaluate configured upstream servers and the most recent answering server for coverage loss (NK-806).
+pub fn evaluate_upstream_coverage(
+    servers: &[SocketAddr],
+    active_server: Option<SocketAddr>,
+    tls_server_name: Option<&str>,
+) -> (Option<&'static str>, Option<String>) {
+    let classified: Vec<(SocketAddr, Option<&'static str>)> = servers
+        .iter()
+        .copied()
+        .map(|addr| {
+            (
+                addr,
+                classify_single_protective_upstream(addr, tls_server_name),
+            )
+        })
+        .collect();
+    let any_protective = classified.iter().any(|(_, label)| label.is_some());
+    let unfiltered: Vec<String> = classified
+        .iter()
+        .filter(|(_, label)| label.is_none())
+        .map(|(addr, _)| addr.to_string())
+        .collect();
+
+    if let Some(active) = active_server {
+        let active_label = classify_single_protective_upstream(active, tls_server_name);
+        if active_label.is_none() && any_protective {
+            return (
+                None,
+                Some(format!(
+                    "Upstream failover active: {active} answered the latest lookup and is not a recognized malware-filtering provider. Upstream threat filtering is temporarily reduced until your protective primary recovers."
+                )),
+            );
+        }
+        if let Some(label) = active_label {
+            let warn = if !unfiltered.is_empty() {
+                Some(format!(
+                    "Mixed upstream configuration: {} is not a recognized malware-filtering provider. If the primary fails, failover reduces upstream protection.",
+                    unfiltered.join(", ")
+                ))
+            } else {
+                None
+            };
+            return (Some(label), warn);
+        }
+        return (None, None);
+    }
+
+    let first_protective = classified.iter().find_map(|(_, label)| *label);
+    let warn = if any_protective && !unfiltered.is_empty() {
+        Some(format!(
+            "Mixed upstream configuration: {} is not a recognized malware-filtering provider. If the primary fails, failover reduces upstream protection.",
+            unfiltered.join(", ")
+        ))
+    } else {
+        None
+    };
+    (first_protective, warn)
+}
+
+/// Identify well-known malware-filtering DNS upstream providers by IP or DoT hostname.
+pub fn classify_protective_upstream(
+    servers: &[SocketAddr],
+    tls_server_name: Option<&str>,
+) -> Option<&'static str> {
+    servers
+        .iter()
+        .find_map(|&addr| classify_single_protective_upstream(addr, tls_server_name))
 }
 
 impl DnsHandle {
@@ -489,8 +556,9 @@ impl DnsHandle {
             .tls
             .as_ref()
             .map(|t| t.server_name.clone());
-        let protective_provider =
-            classify_protective_upstream(&servers, tls_server_name.as_deref());
+        let active_server = self.state.last_upstream_server.lock().ok().and_then(|g| *g);
+        let (protective_provider, mixed_filtering_warning) =
+            evaluate_upstream_coverage(&servers, active_server, tls_server_name.as_deref());
         let fallback_behavior = if tls_server_name.is_some() {
             "Encrypted DNS-over-TLS only; retries configured servers and returns SERVFAIL on failure. Never downgrades to plaintext UDP/TCP or an unfiltered OS resolver."
         } else {
@@ -498,8 +566,10 @@ impl DnsHandle {
         };
         UpstreamSummary {
             servers,
+            active_server,
             tls_server_name,
             protective_provider,
+            mixed_filtering_warning,
             fallback_behavior,
         }
     }
@@ -518,6 +588,9 @@ impl DnsHandle {
         }
         if let Ok(mut guard) = self.state.upstream_servers.write() {
             *guard = servers;
+        }
+        if let Ok(mut last) = self.state.last_upstream_server.lock() {
+            *last = None;
         }
         if let Ok(mut cache) = self.state.cache.lock() {
             cache.clear();
@@ -799,6 +872,7 @@ impl DnsServer {
             filtering_paused_until_unix: AtomicI64::new(0),
             in_flight: Semaphore::new(config.max_in_flight),
             next_upstream_id: AtomicU64::new(1),
+            last_upstream_server: Mutex::new(None),
         });
 
         Ok(Self {
@@ -1332,7 +1406,12 @@ async fn forward_to_upstreams(state: &SharedState, request: &Message) -> Option<
                         }
                         continue;
                     }
-                    Ok(resp) => return Some(resp),
+                    Ok(resp) => {
+                        if let Ok(mut last) = state.last_upstream_server.lock() {
+                            *last = Some(server);
+                        }
+                        return Some(resp);
+                    }
                     Err(_) => continue,
                 }
             }
@@ -1348,7 +1427,12 @@ async fn forward_to_upstreams(state: &SharedState, request: &Message) -> Option<
                             }
                             continue;
                         }
-                        Ok(tcp_resp) => return Some(tcp_resp),
+                        Ok(tcp_resp) => {
+                            if let Ok(mut last) = state.last_upstream_server.lock() {
+                                *last = Some(server);
+                            }
+                            return Some(tcp_resp);
+                        }
                         Err(_) => continue,
                     }
                 }
@@ -1358,7 +1442,12 @@ async fn forward_to_upstreams(state: &SharedState, request: &Message) -> Option<
                     }
                     continue;
                 }
-                Ok(resp) => return Some(resp),
+                Ok(resp) => {
+                    if let Ok(mut last) = state.last_upstream_server.lock() {
+                        *last = Some(server);
+                    }
+                    return Some(resp);
+                }
                 Err(_) => continue,
             }
         }
@@ -2054,12 +2143,38 @@ mod tests {
         assert_eq!(tcp1_hits.load(Ordering::Relaxed), 1);
         assert_eq!(server2_hits.load(Ordering::Relaxed), 1);
         assert_eq!(handle.metrics().tcp_fallbacks, 1);
+        assert_eq!(handle.upstream_summary().active_server, Some(addr2));
 
         handle.shutdown();
         let _ = srv_task.await;
         udp1_task.abort();
         tcp1_task.abort();
         udp2_task.abort();
+    }
+
+    #[test]
+    fn mixed_upstream_coverage_flags_failover_to_custom_secondary() {
+        let primary: SocketAddr = "9.9.9.9:53".parse().unwrap();
+        let secondary: SocketAddr = "8.8.8.8:53".parse().unwrap();
+        let servers = [primary, secondary];
+
+        // Before failover: primary recognized as protective, mixed warning surfaced.
+        let (p0, w0) = evaluate_upstream_coverage(&servers, None, None);
+        assert_eq!(p0, Some("Quad9 (malware filtering)"));
+        assert!(w0.as_deref().unwrap().contains("8.8.8.8:53"));
+
+        // After failover to custom secondary: protective drops to None and warning names active server.
+        let (p1, w1) = evaluate_upstream_coverage(&servers, Some(secondary), None);
+        assert_eq!(p1, None);
+        let msg = w1.expect("failover warning required");
+        assert!(msg.contains("8.8.8.8:53"));
+        assert!(msg.contains("failover"));
+
+        // Homogeneous protective list produces no warning.
+        let quad9_backup: SocketAddr = "149.112.112.112:53".parse().unwrap();
+        let (p2, w2) = evaluate_upstream_coverage(&[primary, quad9_backup], Some(primary), None);
+        assert_eq!(p2, Some("Quad9 (malware filtering)"));
+        assert!(w2.is_none());
     }
 
     #[tokio::test]

@@ -2169,6 +2169,18 @@ struct HomeRecentRow {
     reason: String,
 }
 
+struct HomeRecentArrival {
+    age_label: String,
+    ip: String,
+}
+
+struct HomeRecentIncident {
+    age_label: String,
+    category: String,
+    domain: String,
+    count: u64,
+}
+
 #[derive(Template)]
 #[template(path = "home.html")]
 struct HomeTemplate {
@@ -2211,6 +2223,8 @@ struct HomeTemplate {
     // Recent activity (NK-720)
     activity_log_enabled: bool,
     recent_activity: Vec<HomeRecentRow>,
+    recent_arrivals: Vec<HomeRecentArrival>,
+    recent_incidents: Vec<HomeRecentIncident>,
     // Network health (NK-721, NK-1009)
     healthy: bool,
     health_idle: bool,
@@ -2751,6 +2765,46 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
     } else {
         Vec::new()
     };
+    let recency_cutoff = now_unix.saturating_sub(DEVICE_RECENCY_WINDOW_SECS);
+    let saved_ip_set: std::collections::BTreeSet<IpAddr> =
+        saved_devices.iter().map(|d| d.ip).collect();
+    let mut arrivals_raw: Vec<(i64, IpAddr)> = state
+        .dns_handle
+        .as_ref()
+        .map(|h| {
+            h.seen_clients()
+                .into_iter()
+                .filter(|(ip, ts)| !saved_ip_set.contains(ip) && *ts >= recency_cutoff)
+                .map(|(ip, ts)| (ts, ip))
+                .collect()
+        })
+        .unwrap_or_default();
+    arrivals_raw.sort_by_key(|a| std::cmp::Reverse(a.0));
+    let recent_arrivals: Vec<HomeRecentArrival> = arrivals_raw
+        .into_iter()
+        .take(3)
+        .map(|(ts, ip)| HomeRecentArrival {
+            age_label: format_relative_age(ts, now_unix),
+            ip: ip.to_string(),
+        })
+        .collect();
+    let recent_incidents: Vec<HomeRecentIncident> = state
+        .dns_handle
+        .as_ref()
+        .map(|h| {
+            h.security_alerts()
+                .into_iter()
+                .filter(|a| !a.acknowledged)
+                .take(3)
+                .map(|a| HomeRecentIncident {
+                    age_label: format_relative_age(a.last_seen_unix, now_unix),
+                    category: a.category.as_str().to_owned(),
+                    domain: a.domain,
+                    count: a.count,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
 
     let profiles: Vec<HomeProfileCard> = profiles_raw
         .into_iter()
@@ -2890,6 +2944,8 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
             tracker_pack_enabled,
             activity_log_enabled,
             recent_activity,
+            recent_arrivals,
+            recent_incidents,
             healthy: recent_health.unwrap_or(false),
             health_idle: recent_health.is_none(),
             dns_available,
