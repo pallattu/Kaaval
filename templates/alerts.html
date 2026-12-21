@@ -92,6 +92,14 @@
         </form>
         {% endif %}
         {% if a.status_key != "closed" %}
+        <form class="inline-form" method="post" action="/security/exceptions">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="domain" value="{{ a.domain }}">
+          <input type="hidden" name="scope" value="household">
+          <input type="hidden" name="reason" value="False positive from threat alert">
+          <input type="hidden" name="minutes" value="30">
+          <button class="btn btn-secondary btn-sm" type="submit">Allow by mistake (30m)</button>
+        </form>
         <form class="inline-form" method="post" action="/alerts/ack">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <input type="hidden" name="id" value="{{ a.id }}">

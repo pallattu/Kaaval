@@ -1060,6 +1060,86 @@ pub(crate) async fn create_profile_submit(
     }
 }
 
+/// One-click Kids profile template (NK-932): creates `kids` profile, enables Safe Search,
+/// enables encrypted-DNS bypass blocking, and adds a Bedtime (21:00-07:00 daily) schedule.
+pub(crate) async fn create_kids_profile_template_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<CsrfForm>,
+) -> Response {
+    let session = match validate_mutation(&state, &headers, &form.csrf_token) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let Some(kids_id) = ProfileId::new("kids") else {
+        return render_profiles_page(
+            &state,
+            &session,
+            None,
+            Some("Could not initialize Kids profile ID.".to_owned()),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        );
+    };
+    let res = state
+        .store
+        .lock()
+        .map_err(|_| "Store lock poisoned.".to_owned())
+        .and_then(|mut s| {
+            s.upsert_profile(ProfilePolicy {
+                id: kids_id.clone(),
+                default_action: Action::Allow,
+            })
+            .map_err(|e| e.to_string())?;
+            s.set_service_group(
+                &RuleScope::Profile(kids_id.clone()),
+                "bypass-protection",
+                Some(Action::Block),
+            )
+            .map_err(|e| e.to_string())?;
+            let bedtime = netkaaval_scheduler::ScheduleRule {
+                id: "kids-bedtime".to_owned(),
+                profile_id: kids_id.clone(),
+                window: netkaaval_scheduler::TimeWindow {
+                    days: netkaaval_scheduler::DaySet::Daily,
+                    start_minute: 21 * 60,
+                    end_minute: 7 * 60,
+                },
+                action: Action::Block,
+            };
+            s.upsert_schedule(&bedtime).map_err(|e| e.to_string())?;
+            let mut ss = s
+                .get_setting(SAFE_SEARCH_SETTING)
+                .ok()
+                .flatten()
+                .map(|raw| parse_profile_id_set(&raw))
+                .unwrap_or_default();
+            ss.insert(kids_id.clone());
+            let encoded = ss
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            s.set_setting(SAFE_SEARCH_SETTING, &encoded)
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        });
+    match res {
+        Ok(()) => {
+            state.sync_live_state();
+            render_profiles_page(
+                &state,
+                &session,
+                Some("Created Kids profile with Safe Search, bypass protection, and Bedtime (9:00 PM to 7:00 AM daily).".to_owned()),
+                None,
+                StatusCode::OK,
+            )
+        }
+        Err(err) => {
+            render_profiles_page(&state, &session, None, Some(err), StatusCode::BAD_REQUEST)
+        }
+    }
+}
+
 pub(crate) async fn delete_profile_submit(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
@@ -3011,6 +3091,26 @@ struct ThreatFeedRow {
     last_error: String,
 }
 
+struct ProtectionPackRow {
+    id: &'static str,
+    display_name: &'static str,
+    description: &'static str,
+    license: &'static str,
+    recommended: bool,
+    enabled: bool,
+    last_success_label: String,
+    last_error: String,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct ToggleCatalogPackForm {
+    csrf_token: String,
+    id: String,
+    enabled: String,
+    #[serde(default)]
+    ca_cert_path: String,
+}
+
 #[derive(Template)]
 #[template(path = "lists.html")]
 struct ListsTemplate {
@@ -3018,6 +3118,9 @@ struct ListsTemplate {
     authenticated: bool,
     active_nav: &'static str,
     csrf_token: String,
+    upstream_servers_label: String,
+    upstream_protective_label: Option<&'static str>,
+    catalog_packs: Vec<ProtectionPackRow>,
     lists: Vec<ListRow>,
     feeds: Vec<ThreatFeedRow>,
     exceptions: Vec<SecurityExceptionRow>,
@@ -3326,12 +3429,70 @@ fn render_lists_page(
         })
         .collect();
 
+    let raw_feeds_list: Vec<netkaaval_policy::lists::ThreatFeedSource> = state
+        .store
+        .lock()
+        .ok()
+        .and_then(|s| {
+            s.get_setting(crate::security_store::THREAT_FEEDS_SETTING)
+                .ok()
+                .flatten()
+        })
+        .map(|r| crate::security_store::deserialize_feed_sources(&r))
+        .unwrap_or_default();
+
+    let catalog_packs: Vec<ProtectionPackRow> = crate::feed_catalog::CURATED_PROTECTION_PACKS
+        .iter()
+        .map(|pack| {
+            let existing = raw_feeds_list.iter().find(|f| f.id == pack.id);
+            let enabled = existing.is_some_and(|f| f.enabled);
+            let last_success_label = match existing.map(|f| f.last_success_unix).unwrap_or(0) {
+                0 => "Not downloaded yet".to_owned(),
+                ts => format_relative_age(ts as i64, now_unix_i64),
+            };
+            let last_error = existing
+                .and_then(|f| f.last_error.clone())
+                .unwrap_or_default();
+            ProtectionPackRow {
+                id: pack.id,
+                display_name: pack.display_name,
+                description: pack.description,
+                license: pack.license,
+                recommended: pack.recommended,
+                enabled,
+                last_success_label,
+                last_error,
+            }
+        })
+        .collect();
+
+    let (upstream_servers_label, upstream_protective_label) = state
+        .dns_handle
+        .as_ref()
+        .map(|h| {
+            let s = h.upstream_summary();
+            let servers = if s.servers.is_empty() {
+                "None configured".to_owned()
+            } else {
+                s.servers
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            (servers, s.protective_provider)
+        })
+        .unwrap_or_else(|| ("DNS server not attached".to_owned(), None));
+
     render_html(
         ListsTemplate {
-            title: "Blocklists",
+            title: "Network Security",
             authenticated: true,
-            active_nav: "rules",
+            active_nav: "lists",
             csrf_token: session.csrf_token.clone(),
+            upstream_servers_label,
+            upstream_protective_label,
+            catalog_packs,
             lists: rows,
             feeds,
             exceptions,
@@ -3343,6 +3504,85 @@ fn render_lists_page(
         },
         status,
     )
+}
+
+pub(crate) async fn toggle_catalog_pack_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<ToggleCatalogPackForm>,
+) -> Response {
+    let session = match validate_mutation(&state, &headers, &form.csrf_token) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let Some(pack) = crate::feed_catalog::find_pack(form.id.trim()) else {
+        return render_lists_page(
+            &state,
+            &session,
+            "",
+            None,
+            Some("Unknown protection pack.".to_owned()),
+            StatusCode::BAD_REQUEST,
+        );
+    };
+    let enable = matches!(form.enabled.trim(), "true" | "1" | "on");
+    let ca_opt = {
+        let trimmed = form.ca_cert_path.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    };
+    let res = state
+        .store
+        .lock()
+        .map_err(|_| "Store lock poisoned.".to_owned())
+        .and_then(|mut s| {
+            let mut sources = s
+                .get_setting(crate::security_store::THREAT_FEEDS_SETTING)
+                .ok()
+                .flatten()
+                .map(|r| crate::security_store::deserialize_feed_sources(&r))
+                .unwrap_or_default();
+            sources.retain(|f| f.id != pack.id);
+            if enable {
+                sources.push(pack.to_feed_source(ca_opt.clone()));
+            }
+            s.set_setting(
+                crate::security_store::THREAT_FEEDS_SETTING,
+                &crate::security_store::serialize_feed_sources(&sources),
+            )
+            .map_err(|e| e.to_string())
+        });
+    match res {
+        Ok(()) if enable => {
+            if ca_opt.is_some() {
+                refresh_due_feeds_once_async(&state).await;
+            }
+            let msg = if ca_opt.is_some() {
+                format!("Enabled '{}' and started refresh.", pack.display_name)
+            } else {
+                format!(
+                    "Enabled '{}'. Provide a CA certificate PEM path in Advanced feeds (or use Quad9 protective DNS) to download HTTPS feeds automatically.",
+                    pack.display_name
+                )
+            };
+            render_lists_page(&state, &session, "", Some(msg), None, StatusCode::OK)
+        }
+        Ok(()) => render_lists_page(
+            &state,
+            &session,
+            "",
+            Some(format!("Disabled '{}'.", pack.display_name)),
+            None,
+            StatusCode::OK,
+        ),
+        Err(err) => render_lists_page(
+            &state,
+            &session,
+            "",
+            None,
+            Some(err),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+    }
 }
 
 pub(crate) async fn add_feed_submit(

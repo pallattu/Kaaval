@@ -8,6 +8,15 @@
   <div class="notice notice-error" role="alert">{{ msg }}</div>
   {% endif %}
 
+  <div class="notice notice-ok">
+    <strong>Ready out of the box:</strong>
+    <ul>
+      <li><strong>24-hour local Activity Log</strong> (stored separately in <code>activity.db</code>, excluded from backups; pause or clear anytime).</li>
+      <li><strong>Curated Protection Packs</strong> ready on <strong>Network Security</strong> (malware, phishing, light ads, optional adult filter).</li>
+      <li><strong>Quad9 protective DNS</strong> is the default for new configs (blocks known malware, phishing, and botnets; customizable anytime).</li>
+    </ul>
+  </div>
+
   <form method="post" action="/setup" aria-labelledby="main-content">
     <div class="field">
       <label for="password">Choose a password</label>

@@ -293,3 +293,13 @@ These tasks support all four capabilities. DNS redundancy keeps lookups availabl
 - [x] **NK-003** Define CI jobs for formatting, Clippy, tests and CLI smoke checks on Linux and macOS.
 - [x] **NK-004** Verify formatting, Clippy, all five tests and CLI startup on [Ubuntu and macOS in GitHub Actions](https://github.com/pallattu/netkaaval/actions/runs/50572169464).
 - [x] **NK-005** Review the proposed Tokio, Hickory DNS, Axum, Askama and SQLite bindings. Record license compatibility, target support, build footprint and feature choices as each dependency is introduced ([ADR 0002](specs/adr/0002-runtime-dependencies.md)).
+
+### Zero-config defaults (`NK-930`–`NK-934`)
+
+Make NetKaaval safe and useful out of the box without asking regular homeowners to hunt for blocklist URLs or edit configuration files, while keeping all external sources clearly disclosed and toggleable.
+
+- [x] **NK-930** **P0 · Curated default threat & ad feed catalog.** Ship a built-in catalog of reputable, open-licensed public feeds (`Malware & Phishing` recommended, `Ads & Trackers` light option, `Adult Content` optional) with clear license labels, one-click enable/disable toggles, background refresh via `https_feed.rs`, SHA-256 verification, and rollback. Tuck manual paste/custom URL forms under an Advanced section. *(Implemented in `crates/web/src/feed_catalog.rs` and `POST /lists/catalog/toggle` on `/lists`.)*
+- [x] **NK-931** **P0 · Default protective DNS upstream (Quad9) & live switcher.** Default `netkaaval init` to malware-filtering Quad9 (`9.9.9.9:53`) with clear notice in generated config comments. Display the active protective DNS status and presets at the top of **Network Security**.
+- [x] **NK-932** **P1 · One-click `Kids` profile template & bedtime preset.** Offer a one-click **Create Kids profile** action on **Parental Controls** that turns on Safe Search and encrypted-DNS bypass protection automatically, plus a one-click **Bedtime (9 PM - 7 AM)** schedule preset. *(Implemented via `POST /profiles/template/kids`.)*
+- [x] **NK-933** **P1 · Clear first-run protection summary.** On `/setup`, show what NetKaaval enables by default (24h local `activity.db`, recommended threat protection, Quad9 protective DNS note) with plain-language opt-out info before setting the password.
+- [x] **NK-934** **P1 · One-click "Allow by mistake (30m)" recovery.** Add a direct temporary allow exception button right on grouped threat alerts (`/alerts`) so homeowners can recover from a false positive in one click.

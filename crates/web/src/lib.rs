@@ -2,6 +2,7 @@
 
 mod auth;
 mod diagnostics;
+pub mod feed_catalog;
 pub mod https_feed;
 pub mod passkeys;
 mod peer_api;
@@ -462,6 +463,10 @@ pub fn build_router(state: Arc<WebState>) -> Router {
         .route("/lists/rollback", post(routes_v2::rollback_list_submit))
         .route("/lists/delete", post(routes_v2::delete_list_submit))
         .route("/lists/feeds", post(routes_v2::add_feed_submit))
+        .route(
+            "/lists/catalog/toggle",
+            post(routes_v2::toggle_catalog_pack_submit),
+        )
         .route("/lists/feeds/refresh", post(routes_v2::refresh_feed_submit))
         .route("/lists/feeds/delete", post(routes_v2::delete_feed_submit))
         .route(
@@ -480,6 +485,10 @@ pub fn build_router(state: Arc<WebState>) -> Router {
         .route(
             "/profiles",
             get(routes_v2::profiles_page).post(routes_v2::create_profile_submit),
+        )
+        .route(
+            "/profiles/template/kids",
+            post(routes_v2::create_kids_profile_template_submit),
         )
         .route(
             "/profiles/{id}/delete",

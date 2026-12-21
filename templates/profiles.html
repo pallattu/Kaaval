@@ -16,7 +16,16 @@
 {% endif %}
 
 <section class="panel">
-  <h2 id="create-profile-heading">Create a profile</h2>
+  <h2>Quick start: Kids profile</h2>
+  <p class="hint">Creates a ready-made <strong>kids</strong> profile with <strong>Safe Search</strong>, <strong>encrypted-DNS bypass protection</strong>, and a <strong>Bedtime (9:00 PM to 7:00 AM daily)</strong> schedule. You can customize everything afterward.</p>
+  <form method="post" action="/profiles/template/kids">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button class="btn btn-primary" type="submit">Create Kids profile (recommended defaults)</button>
+  </form>
+</section>
+
+<section class="panel">
+  <h2 id="create-profile-heading">Create a custom profile</h2>
   <form method="post" action="/profiles" aria-labelledby="create-profile-heading">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <div class="field">
