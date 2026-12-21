@@ -24,3 +24,24 @@ jobs:
         run: |
           grep -q 'unsafe_code = "forbid"' Cargo.toml
           cargo +stable metadata --locked --format-version 1 > /dev/null
+      - name: Flag manifest or lockfile dependency changes (NK-962)
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          APPROVED: ${{ contains(github.event.pull_request.labels.*.name, 'deps-approved') }}
+        run: |
+          git fetch --depth=1 origin "$BASE_REF"
+          CHANGED="$(git diff --name-only "origin/$BASE_REF...HEAD" -- Cargo.toml Cargo.lock 'crates/*/Cargo.toml')"
+          if [[ -n "$CHANGED" && "$APPROVED" != "true" ]]; then
+            echo "::error::Dependency manifest or lockfile changed without the 'deps-approved' PR label (NK-962):"
+            echo "$CHANGED"
+            exit 1
+          fi
+      - name: Ensure no external antivirus engine commands in runtime code (NK-961)
+        shell: bash
+        run: |
+          if grep -rnIE '\b(clamscan|clamd|freshclam)\b' crates/ templates/ packaging/ apps/; then
+            echo "::error::External antivirus command found in runtime code or packaging (NK-961)."
+            exit 1
+          fi

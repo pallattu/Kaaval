@@ -37,15 +37,6 @@ pub(crate) fn role_display_label(role: &str) -> &'static str {
     }
 }
 
-fn detect_clamscan_installed() -> bool {
-    std::env::var_os("PATH").is_some_and(|paths| {
-        std::env::split_paths(&paths).any(|dir| {
-            let cand = dir.join("clamscan");
-            cand.is_file()
-        })
-    })
-}
-
 #[derive(Template)]
 #[template(path = "endpoint.html")]
 struct EndpointTemplate {
@@ -54,7 +45,6 @@ struct EndpointTemplate {
     active_nav: &'static str,
     csrf_token: String,
     role_label: &'static str,
-    clamscan_available: bool,
 }
 
 #[derive(Template)]
@@ -102,7 +92,6 @@ pub(crate) async fn endpoint_page(
             active_nav: "endpoint",
             csrf_token: session.csrf_token,
             role_label: role_display_label(role.trim()),
-            clamscan_available: detect_clamscan_installed(),
         },
         StatusCode::OK,
     )
@@ -457,7 +446,6 @@ struct HomeTemplate {
     resolved_alert_count: usize,
     total_alert_count: usize,
     // Endpoint & Privacy cards (NK-947)
-    clamscan_available: bool,
     upstream_encrypted: bool,
     tracker_pack_enabled: bool,
     // Recent activity (NK-720)
@@ -943,7 +931,6 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
         .saturating_mul(100)
         .checked_div(total_queries)
         .unwrap_or(0);
-    let clamscan_available = detect_clamscan_installed();
     let upstream_encrypted = state
         .dns_handle
         .as_ref()
@@ -990,7 +977,6 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
             unacked_alert_count,
             resolved_alert_count,
             total_alert_count,
-            clamscan_available,
             upstream_encrypted,
             tracker_pack_enabled,
             activity_log_enabled,

@@ -1,28 +1,27 @@
-# ADR 0007: Endpoint scanning engine evaluation (NK-949)
+# ADR 0007: Endpoint scanning engine decision (NK-949, NK-960)
 
-Status: Accepted
+Status: Superseded (external ClamAV option superseded on 2026-12-20 by first-party native Rust engine below)
 Date: 2026-12-20
 
 ## Context
 
-Kaaval is expanding from DNS-based household network protection into optional local antivirus and file scanning (`NK-949` through `NK-956`). The workspace is Apache-2.0 licensed, forbids `unsafe` Rust, and must keep DNS filtering running reliably even if endpoint scanning fails or is disabled.
+Kaaval is expanding from DNS-based household network protection into local antivirus and endpoint protection (`NK-949` through `NK-956`, `NK-960` through `NK-971`). The workspace is Apache-2.0 licensed, forbids `unsafe` Rust, and must keep DNS filtering running reliably even if endpoint scanning fails, pauses, or is not configured.
 
-## Options evaluated
+## Historical evaluation (superseded)
 
-| Option | License | Platforms | Privileges | Strengths | Limits |
-| --- | --- | --- | --- | --- | --- |
-| **ClamAV (external `clamscan` / `clamd` subprocess)** | GPL-2.0 (separate process, not linked into Kaaval) | macOS, Linux, Raspberry Pi, Windows | Unprivileged for user folders; elevated only for system paths | Mature open-source signatures, offline/scheduled scans, `freshclam` updates, cross-platform CLI output | High RAM if `clamd` runs continuously (1+ GB); weaker real-time heuristics than OS-native AV |
-| **OS-native integrations (macOS XProtect, Windows Defender `MpCmdRun`)** | Proprietary OS built-in | macOS / Windows only | Managed by OS | Zero extra signature RAM, native coexistence, already trusted by OS | No unified Linux/Pi coverage; limited third-party APIs on macOS |
-| **Custom signature engine in Rust** | Apache-2.0 | All | Unprivileged | Full control | Prohibitive maintenance to curate, update, and verify malware definitions safely |
+Earlier on 2026-12-20, an optional external ClamAV (`clamscan` / `clamd`) subprocess adapter was selected to avoid GPL-2.0 linking and initial signature maintenance. That decision is **superseded** (`NK-960`) so Kaaval owns its full scanning engine, detection logic, and signature database without bundling, invoking, or requiring any external antivirus engine.
 
-## Decision
+## Current decision (native Rust engine, `NK-949`, `NK-960` through `NK-971`)
 
-1. **Do not statically link GPL-2.0 scanning code into the Apache-2.0 Rust workspace** and do not add heavy antivirus crates to `Cargo.lock`.
-2. **Use an optional, isolated external adapter** (`clamscan` subprocess first, with optional OS-native status reporting where available) executed out-of-process with bounded CPU/memory limits and explicit cancellation.
-3. **DNS isolation invariant (`NK-945`):** Endpoint scanning runs strictly outside the DNS forwarder path. A missing, stalled, or failed scan engine never interrupts DNS filtering and **never reports a device as "Clean"** when a scan did not complete.
-4. **Testing:** Automated tests use only harmless synthetic fixtures (for example the standard EICAR test string generated in memory or temp files). Never store or test live malware in the repository.
+1. **First-party Rust implementation:** Build Kaaval's scanning engine, signature format, matching logic, and reviewed definition database independently inside this Rust workspace (`kaaval-scanner`, `kaaval-signatures`, `kaaval-intelligence`, `kaaval-updater`, `kaaval-quarantine`, `kaaval-heuristics`, `kaaval-monitor`, `kaaval-behavior`).
+2. **Offline-first, no external engines:** Do not copy ClamAV code, bundle or invoke `clamscan`/`clamd`/`freshclam`, require third-party signatures, or upload user files to a scanning service.
+3. **DNS isolation invariant (`NK-945`):** Endpoint scanning runs strictly isolated from the DNS forwarder path. A missing, stopped, crashed, or busy scanner never interrupts household DNS filtering.
+4. **Honest status reporting (`NK-961`):** Until the native scanner and local definitions are installed and a scan finishes cleanly, Home and `/endpoint` display **Scanning unavailable** and **Not scanned yet**. Never report a device as clean after an incomplete, skipped, or failed scan.
+5. **Dependencies (`NK-962`):** Prefer the Rust standard library, existing approved workspace crates, and platform APIs. Explicit repository owner approval is required before adding any new runtime, build, development, or test dependency.
+6. **Testing and coexistence:** Automated tests use only harmless synthetic fixtures and never store or execute live malware. Installing or running Kaaval must never alter or disable other antivirus software on the device.
 
-## Next steps
+## Permissions and platform scope
 
-- Detect installed `clamscan` / `freshclam` versions safely on `/endpoint`.
-- Implement on-demand folder/downloads scanning (`NK-950`), scheduling (`NK-951`), verified signature updates (`NK-952`), and separate file quarantine (`NK-953`).
+- Scans of user-selected folders run unprivileged where possible; elevated access is only requested explicitly when a user chooses broader system paths.
+- Target platforms are macOS and Ubuntu/Debian first, optional on Raspberry Pi where RAM allows, and planned for Windows (`NK-925`). Smart TVs, consoles, and other DNS-only devices never report file scans (`NK-948`).
+- Signature updates (`kaaval-updater`, `NK-966`) are signed, verified before atomic activation, and updated separately from DNS threat feeds with last-known-good rollback.
