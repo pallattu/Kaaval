@@ -56,6 +56,20 @@
       {% endif %}
     </li>
     <li><strong>External DNS provider:</strong> <code>{{ upstream_servers_label }}</code></li>
+    <li><strong>Enrolled computers (peer sync / management):</strong>
+      {% if enrolled_device_count == 0 %}
+      <span class="badge badge-allow">None enrolled</span>
+      {% else %}
+      <span class="badge badge-warn">{{ enrolled_device_count }} active enrolled computer(s)</span>
+      {% endif %}
+    </li>
+    <li><strong>Peer activity history sharing:</strong>
+      {% if peer_activity_sharing_enabled %}
+      <span class="badge badge-warn">Enabled (opt-in, 24h max, requires peer token)</span>
+      {% else %}
+      <span class="badge badge-allow">Disabled (local only)</span>
+      {% endif %}
+    </li>
   </ul>
   <div class="btn-row spacer-top">
     <a class="btn btn-secondary btn-sm" href="/activity">Review, pause, or clear activity</a>

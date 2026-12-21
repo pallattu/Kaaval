@@ -170,6 +170,8 @@ struct PrivacyTemplate {
     tracker_pack_enabled: bool,
     activity_log_enabled: bool,
     diagnostics_enabled: bool,
+    enrolled_device_count: usize,
+    peer_activity_sharing_enabled: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -1838,7 +1840,12 @@ pub(crate) async fn privacy_page(
         .ok()
         .map(|map| map.values().filter_map(|m| m.active()).count())
         .unwrap_or(0);
-    let (tracker_pack_enabled, activity_setting_on) = state
+    let (
+        tracker_pack_enabled,
+        activity_setting_on,
+        enrolled_device_count,
+        peer_activity_sharing_enabled,
+    ) = state
         .store
         .lock()
         .ok()
@@ -1859,9 +1866,23 @@ pub(crate) async fn privacy_page(
                 .flatten()
                 .map(|v| v != "false")
                 .unwrap_or(true);
-            (tracker, act_on)
+            let enrolled = s
+                .get_setting(crate::peer_api::ENROLLMENT_SETTING)
+                .ok()
+                .flatten()
+                .and_then(|raw| {
+                    kaaval_cluster::enrollment::EnrollmentRegistry::deserialize(&raw).ok()
+                })
+                .map(|reg| reg.devices().filter(|d| !d.revoked).count())
+                .unwrap_or(0);
+            let peer_act = s
+                .get_setting(crate::peer_api::ACTIVITY_SYNC_SETTING)
+                .ok()
+                .flatten()
+                .is_some_and(|v| v == "true");
+            (tracker, act_on, enrolled, peer_act)
         })
-        .unwrap_or((false, true));
+        .unwrap_or((false, true, 0, false));
     let activity_log_enabled = state
         .dns_handle
         .as_ref()
@@ -1886,6 +1907,8 @@ pub(crate) async fn privacy_page(
             tracker_pack_enabled,
             activity_log_enabled,
             diagnostics_enabled,
+            enrolled_device_count,
+            peer_activity_sharing_enabled,
         },
         StatusCode::OK,
     )
@@ -2463,6 +2486,7 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
         schedules,
         group_count,
         activity_setting_on,
+        utc_offset_secs,
     ) = state
         .store
         .lock()
@@ -2483,7 +2507,13 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
                 .flatten()
                 .map(|v| v != "false")
                 .unwrap_or(true);
-            (devs, rc, rev, pr, ov, sc, gc, act_on)
+            let tz = s
+                .get_setting(UTC_OFFSET_SETTING)
+                .ok()
+                .flatten()
+                .and_then(|v| v.parse::<i32>().ok())
+                .unwrap_or(0);
+            (devs, rc, rev, pr, ov, sc, gc, act_on, tz)
         })
         .unwrap_or_else(|_| {
             (
@@ -2495,6 +2525,7 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
                 Vec::new(),
                 0,
                 true,
+                0,
             )
         });
 
@@ -2587,7 +2618,7 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
                 .iter()
                 .filter(|f| f.enabled && f.is_stale(now_u64))
                 .count();
-            let latest = feeds.iter().map(|f| f.last_success_unix).max().unwrap_or(0);
+            let latest = latest_security_feed_success_unix(&feeds);
             (stale, latest)
         })
         .unwrap_or((0, 0));
@@ -2702,21 +2733,16 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
         })
         .collect();
 
-    let next_schedule_label = schedules
-        .first()
-        .map(|s| {
-            format!(
-                "{} {:02}:{:02} ({:?})",
-                s.profile_id,
-                s.window.start_minute / 60,
-                s.window.start_minute % 60,
-                s.window.days
-            )
-        })
-        .unwrap_or_else(|| "None scheduled".to_owned());
-    let active_restrictions_count = rule_count
-        .saturating_add(group_count)
-        .saturating_add(schedules.len());
+    let global_pause_remaining = load_global_pause_remaining(&state, now_unix);
+    let next_schedule_label = next_schedule_event_label(&schedules, now_unix, utc_offset_secs);
+    let active_restrictions_count = count_active_restrictions(
+        rule_count,
+        group_count,
+        &schedules,
+        global_pause_remaining.is_some(),
+        now_unix,
+        utc_offset_secs,
+    );
 
     let backup_configured = std::env::var(crate::peer_api::PEER_TOKEN_ENV)
         .ok()
@@ -2791,7 +2817,6 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
                 .any(|f| f.id == "ads-stevenblack" && f.enabled)
         })
         .unwrap_or(false);
-    let global_pause_remaining = load_global_pause_remaining(&state, now_unix);
     render_html(
         HomeTemplate {
             title: "Home",
@@ -2841,6 +2866,100 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
         },
         StatusCode::OK,
     )
+}
+
+/// Latest successful refresh timestamp across security-category feeds only (NK-715).
+pub(crate) fn latest_security_feed_success_unix(
+    feeds: &[kaaval_policy::lists::ThreatFeedSource],
+) -> u64 {
+    use kaaval_policy::lists::ListCategory;
+    feeds
+        .iter()
+        .filter(|f| {
+            matches!(
+                f.category,
+                ListCategory::Malware
+                    | ListCategory::Phishing
+                    | ListCategory::Botnet
+                    | ListCategory::MaliciousDomains
+            )
+        })
+        .map(|f| f.last_success_unix)
+        .max()
+        .unwrap_or(0)
+}
+
+/// Count currently active family restrictions honoring schedule windows and pause state (NK-716).
+pub(crate) fn count_active_restrictions(
+    rule_count: usize,
+    group_count: usize,
+    schedules: &[kaaval_scheduler::ScheduleRule],
+    global_paused: bool,
+    now_unix: i64,
+    utc_offset_secs: i32,
+) -> usize {
+    if global_paused {
+        return 0;
+    }
+    let instant = kaaval_scheduler::local_instant_with_offset(now_unix, utc_offset_secs);
+    let active_schedules = schedules
+        .iter()
+        .filter(|s| s.window.is_active(&instant))
+        .count();
+    rule_count
+        .saturating_add(group_count)
+        .saturating_add(active_schedules)
+}
+
+/// Find the earliest upcoming schedule start or end relative to `now_unix` regardless of storage order (NK-716).
+pub(crate) fn next_schedule_event_label(
+    schedules: &[kaaval_scheduler::ScheduleRule],
+    now_unix: i64,
+    utc_offset_secs: i32,
+) -> String {
+    if schedules.is_empty() {
+        return "None scheduled".to_owned();
+    }
+    let mut best: Option<(i64, &kaaval_scheduler::ScheduleRule, u16, &'static str)> = None;
+    for day_offset in 0..8i64 {
+        let probe_unix = now_unix.saturating_add(day_offset * 86_400);
+        let day_instant = kaaval_scheduler::local_instant_with_offset(probe_unix, utc_offset_secs);
+        let cur_min = i64::from(day_instant.minute_of_day());
+        for sched in schedules {
+            if sched.window.days.matches(day_instant.weekday) {
+                let start_min = i64::from(sched.window.start_minute);
+                let mins_until = day_offset * 1_440 + start_min - cur_min;
+                if mins_until >= 0 && best.is_none_or(|(b, _, _, _)| mins_until < b) {
+                    best = Some((mins_until, sched, sched.window.start_minute, "starts"));
+                }
+                let end_day_offset = if sched.window.is_overnight() {
+                    day_offset + 1
+                } else {
+                    day_offset
+                };
+                let end_min = i64::from(sched.window.end_minute);
+                let end_until = end_day_offset * 1_440 + end_min - cur_min;
+                if end_until >= 0 && best.is_none_or(|(b, _, _, _)| end_until < b) {
+                    best = Some((end_until, sched, sched.window.end_minute, "ends"));
+                }
+            }
+        }
+    }
+    best.or_else(|| {
+        schedules
+            .first()
+            .map(|s| (0, s, s.window.start_minute, "starts"))
+    })
+    .map(|(_, s, minute, kind)| {
+        format!(
+            "{} {kind} {:02}:{:02} ({:?})",
+            s.profile_id,
+            minute / 60,
+            minute % 60,
+            s.window.days
+        )
+    })
+    .unwrap_or_else(|| "None scheduled".to_owned())
 }
 
 fn is_smart_home_hint(name: &str) -> bool {
@@ -7641,6 +7760,85 @@ mod activity_tests {
         assert!(is_smart_home_hint("Living Room TV"));
         assert!(is_smart_home_hint("Front Door Camera"));
         assert!(!is_smart_home_hint("Jacob MacBook"));
+    }
+
+    #[test]
+    fn security_feed_timestamp_ignores_family_feeds_and_schedules_pick_nearest_event() {
+        use kaaval_policy::lists::{ListCategory, ThreatFeedSource};
+        use kaaval_scheduler::{DaySet, ScheduleRule, TimeWindow};
+
+        let mk_feed = |id: &str, cat: ListCategory, ts: u64| ThreatFeedSource {
+            id: id.to_owned(),
+            display_name: id.to_owned(),
+            category: cat,
+            license: "CC0-1.0".to_owned(),
+            url: format!("https://example.test/{id}.txt"),
+            expected_sha256: None,
+            refresh_interval_secs: 86_400,
+            max_age_secs: 7 * 86_400,
+            min_domains: 1,
+            enabled: true,
+            last_success_unix: ts,
+            last_error: None,
+            ca_cert_path: None,
+            bearer_token_env: None,
+        };
+        let feeds = vec![
+            mk_feed("sec", ListCategory::Malware, 1_000),
+            mk_feed("fam", ListCategory::AdultContent, 9_999),
+            mk_feed("edu", ListCategory::Educational, 12_000),
+        ];
+        // NK-715: Family/educational refreshes must not advance the security timestamp.
+        assert_eq!(super::latest_security_feed_success_unix(&feeds), 1_000);
+
+        // NK-716: Schedules saved out of order pick the earliest upcoming window and respect pause/time.
+        let kid = kaaval_core::ProfileId::new("kid").unwrap();
+        let schedules = vec![
+            ScheduleRule {
+                id: "late".to_owned(),
+                profile_id: kid.clone(),
+                action: kaaval_core::Action::Block,
+                window: TimeWindow::new(DaySet::Daily, 22, 0, 23, 0).unwrap(),
+            },
+            ScheduleRule {
+                id: "soon".to_owned(),
+                profile_id: kid,
+                action: kaaval_core::Action::Block,
+                window: TimeWindow::new(DaySet::Daily, 14, 30, 16, 0).unwrap(),
+            },
+        ];
+        // At 12:00 UTC, 14:30 comes before 22:00; neither window is active yet.
+        let noon_utc = 12 * 3_600;
+        assert!(super::next_schedule_event_label(&schedules, noon_utc, 0).contains("14:30"));
+        assert_eq!(
+            super::count_active_restrictions(2, 1, &schedules, false, noon_utc, 0),
+            3
+        );
+        // At 15:00 UTC, the 14:30-16:00 window is active, so its end (16:00) is the next event.
+        let three_pm_utc = 15 * 3_600;
+        assert_eq!(
+            super::count_active_restrictions(2, 1, &schedules, false, three_pm_utc, 0),
+            4
+        );
+        assert!(
+            super::next_schedule_event_label(&schedules, three_pm_utc, 0).contains("ends 16:00")
+        );
+        // During global family pause, active family restrictions report 0.
+        assert_eq!(
+            super::count_active_restrictions(2, 1, &schedules, true, three_pm_utc, 0),
+            0
+        );
+        // Overnight schedule end resolves to the next morning (07:00) when evaluated at 23:00.
+        let overnight = vec![ScheduleRule {
+            id: "night".to_owned(),
+            profile_id: kaaval_core::ProfileId::new("kid").unwrap(),
+            action: kaaval_core::Action::Block,
+            window: TimeWindow::new(DaySet::Daily, 22, 0, 7, 0).unwrap(),
+        }];
+        let eleven_pm_utc = 23 * 3_600;
+        assert!(
+            super::next_schedule_event_label(&overnight, eleven_pm_utc, 0).contains("ends 07:00")
+        );
     }
 
     #[test]

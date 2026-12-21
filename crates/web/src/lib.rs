@@ -4582,4 +4582,53 @@ mod tests {
         assert_eq!(active_v1.metadata.version, 1);
         assert!(active_v1.matches(&kaaval_core::DomainName::parse("first.test").unwrap()));
     }
+
+    #[tokio::test]
+    async fn privacy_review_reflects_enrollment_and_peer_activity_sharing() {
+        let store = Store::open_in_memory().unwrap();
+        let state = Arc::new(WebState::new(store, DEFAULT_SESSION_TTL, false));
+        state.reset_admin_password("correct-horse-battery").unwrap();
+        let session = state.sessions.lock().unwrap().create(state.clock.now());
+        let cookie = format!("{}={}", auth::SESSION_COOKIE_NAME, session.id);
+        let app = build_router(Arc::clone(&state));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let get_privacy = || {
+            let c = cookie.clone();
+            async move {
+                raw_http(
+                    addr,
+                    &format!("GET /privacy HTTP/1.1\r\nHost: {addr}\r\nCookie: {c}\r\nConnection: close\r\n\r\n"),
+                )
+                .await
+            }
+        };
+
+        let before = get_privacy().await;
+        assert!(before.contains("None enrolled"));
+        assert!(before.contains("Disabled (local only)"));
+
+        let mut reg = kaaval_cluster::enrollment::EnrollmentRegistry::new(1);
+        reg.issue_token(
+            "333-444",
+            kaaval_cluster::enrollment::EnrolledRole::EndpointOnly,
+            u64::MAX,
+        );
+        reg.enroll("333-444", "study-mac", "0.0.3", 100).unwrap();
+        {
+            let mut s = state.store.lock().unwrap();
+            s.set_setting(peer_api::ENROLLMENT_SETTING, &reg.serialize())
+                .unwrap();
+            s.set_setting(peer_api::ACTIVITY_SYNC_SETTING, "true")
+                .unwrap();
+        }
+
+        let after = get_privacy().await;
+        assert!(after.contains("1 active enrolled computer(s)"));
+        assert!(after.contains("Enabled (opt-in, 24h max, requires peer token)"));
+    }
 }
