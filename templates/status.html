@@ -85,7 +85,20 @@
   </p>
   <p>Transport: <strong>{{ upstream_transport_label }}</strong> | Active local security lists: <strong>{{ active_security_lists }}</strong> (<a href="/lists">manage lists</a>)</p>
   <p class="hint">Fallback behavior: {{ upstream_fallback_behavior }}</p>
-  <details class="confirm-inline">
+  <form class="inline-row spacer-top" method="post" action="/status/upstream">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="field">
+      <label for="upstream_preset">Switch protective DNS preset</label>
+      <select id="upstream_preset" name="preset">
+        <option value="quad9"{% if upstream_preset_key == "quad9" %} selected{% endif %}>Quad9 (malware &amp; phishing)</option>
+        <option value="cloudflare_security"{% if upstream_preset_key == "cloudflare_security" %} selected{% endif %}>Cloudflare Security (malware)</option>
+        <option value="cloudflare_family"{% if upstream_preset_key == "cloudflare_family" %} selected{% endif %}>Cloudflare Family (malware + adult)</option>
+        <option value="cloudflare_unfiltered"{% if upstream_preset_key == "cloudflare_unfiltered" %} selected{% endif %}>Cloudflare Standard (unfiltered)</option>
+      </select>
+    </div>
+    <button class="btn btn-primary btn-sm" type="submit">Switch provider</button>
+  </form>
+  <details class="confirm-inline spacer-top">
     <summary class="btn btn-secondary btn-sm">View protective upstream presets for kaaval.conf</summary>
     <div class="confirm-box">
       <p><strong>Quad9 (malware filtering):</strong> <code>upstream = 9.9.9.9:53, 149.112.112.112:53</code> (or DoT port 853 with <code>upstream_tls_server_name = dns.quad9.net</code>)</p>

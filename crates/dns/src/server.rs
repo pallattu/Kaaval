@@ -386,6 +386,7 @@ struct SharedState {
     listen_addr: SocketAddr,
     allowed_clients: Vec<ClientCidr>,
     upstream: UpstreamConfig,
+    upstream_servers: RwLock<Vec<SocketAddr>>,
     upstream_tls: Option<(TlsConnector, ServerName<'static>)>,
     block_mode: BlockResponseMode,
     security: RwLock<Arc<SecuritySnapshot>>,
@@ -476,6 +477,12 @@ impl DnsHandle {
 
     /// Describe which upstream servers receive allowed queries and how failure is handled.
     pub fn upstream_summary(&self) -> UpstreamSummary {
+        let servers = self
+            .state
+            .upstream_servers
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| self.state.upstream.servers.clone());
         let tls_server_name = self
             .state
             .upstream
@@ -483,18 +490,39 @@ impl DnsHandle {
             .as_ref()
             .map(|t| t.server_name.clone());
         let protective_provider =
-            classify_protective_upstream(&self.state.upstream.servers, tls_server_name.as_deref());
+            classify_protective_upstream(&servers, tls_server_name.as_deref());
         let fallback_behavior = if tls_server_name.is_some() {
             "Encrypted DNS-over-TLS only; retries configured servers and returns SERVFAIL on failure. Never downgrades to plaintext UDP/TCP or an unfiltered OS resolver."
         } else {
             "Tries configured upstream servers only and returns SERVFAIL on failure. Never switches silently to an unfiltered or OS resolver."
         };
         UpstreamSummary {
-            servers: self.state.upstream.servers.clone(),
+            servers,
             tls_server_name,
             protective_provider,
             fallback_behavior,
         }
+    }
+
+    /// Atomically replace the active upstream servers (rejects empty lists or self-loops, NK-931).
+    pub fn update_upstream_servers(&self, servers: Vec<SocketAddr>) -> Result<(), DnsError> {
+        if servers.is_empty() {
+            return Err(DnsError::InvalidConfig(
+                "at least one upstream server is required",
+            ));
+        }
+        for &srv in &servers {
+            if srv == self.local_addr {
+                return Err(DnsError::UpstreamLoop(srv));
+            }
+        }
+        if let Ok(mut guard) = self.state.upstream_servers.write() {
+            *guard = servers;
+        }
+        if let Ok(mut cache) = self.state.cache.lock() {
+            cache.clear();
+        }
+        Ok(())
     }
 
     /// Atomically swap in a validated policy snapshot without dropping traffic.
@@ -746,6 +774,7 @@ impl DnsServer {
         let state = Arc::new(SharedState {
             listen_addr: local_addr,
             allowed_clients: config.allowed_clients,
+            upstream_servers: RwLock::new(config.upstream.servers.clone()),
             upstream: config.upstream,
             upstream_tls,
             block_mode: config.block_mode,
@@ -1262,14 +1291,18 @@ async fn forward_to_upstreams(state: &SharedState, request: &Message) -> Option<
     let wire = encode_message(&outgoing)?;
 
     let attempts = usize::from(state.upstream.max_retries) + 1;
-    let servers = &state.upstream.servers;
+    let servers: Vec<SocketAddr> = state
+        .upstream_servers
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| state.upstream.servers.clone());
     let mut servfail_fallback: Option<Message> = None;
 
     for attempt in 0..attempts {
         if attempt > 0 && !state.upstream.retry_backoff.is_zero() {
             tokio::time::sleep(state.upstream.retry_backoff).await;
         }
-        for &server in servers {
+        for &server in &servers {
             if server == state.listen_addr {
                 state
                     .metrics

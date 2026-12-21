@@ -37,6 +37,7 @@ pub use auth::{
     ADMIN_HASH_SETTING, MIN_PASSWORD_LEN, SESSION_COOKIE_NAME,
 };
 pub use diagnostics::{DiagnosticEvent, DiagnosticsStore, MAX_RETENTION_DAYS};
+pub use routes_v2::{upstream_preset_servers, UPSTREAM_PRESET_SETTING};
 pub use tls::{load_tls_config, serve_tls_listener};
 
 /// Embedded stylesheet served without external CDNs, fonts, or JS toolchains.
@@ -331,6 +332,26 @@ impl WebState {
                 kaaval_storage::DEFAULT_ACTIVITY_MAX_ROWS,
             );
         }
+    }
+
+    /// Spawn a background task evaluating saved endpoint scan schedules (NK-1015).
+    pub fn spawn_endpoint_scheduler(self: &Arc<Self>, interval: Duration) {
+        if self.endpoint_dir.is_none() {
+            return;
+        }
+        let state = Arc::clone(self);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(interval).await;
+                let now_unix = state.wall_clock.unix_secs();
+                let on_battery = routes_v2::detect_on_battery();
+                let st = Arc::clone(&state);
+                let _ = tokio::task::spawn_blocking(move || {
+                    routes_v2::run_scheduled_endpoint_scan_tick(&st, now_unix, on_battery, None);
+                })
+                .await;
+            }
+        });
     }
 
     /// Spawn a background task checking for verified definition updates separately from DNS feeds.
@@ -748,6 +769,7 @@ pub fn build_router(state: Arc<WebState>) -> Router {
         .route("/wizard/role", post(routes_v2::wizard_role_submit))
         .route("/verify", get(routes_v2::verify_page))
         .route("/status", get(status_page))
+        .route("/status/upstream", post(routes_v2::upstream_preset_submit))
         .route("/diagnostics", post(diagnostics_update_submit))
         .route("/diagnostics/delete", post(diagnostics_delete_submit))
         .route("/passkeys/revoke", post(passkey_revoke_submit))
@@ -963,6 +985,7 @@ struct StatusTemplate {
     upstream_transport_label: String,
     upstream_protective_label: Option<&'static str>,
     upstream_fallback_behavior: String,
+    upstream_preset_key: String,
     active_security_lists: usize,
     coverage_gap_warning: Option<String>,
     activity_log_enabled: bool,
@@ -1665,7 +1688,17 @@ async fn delete_rule_submit(
     }
 }
 
-async fn status_page(State(state): State<Arc<WebState>>, headers: HeaderMap) -> Response {
+#[derive(serde::Deserialize, Default)]
+struct StatusQuery {
+    flash: Option<String>,
+    error: Option<String>,
+}
+
+async fn status_page(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Query(query): Query<StatusQuery>,
+) -> Response {
     if !state.is_configured() {
         return Redirect::to("/setup").into_response();
     }
@@ -1677,7 +1710,7 @@ async fn status_page(State(state): State<Arc<WebState>>, headers: HeaderMap) -> 
         .and_then(|v| v.to_str().ok())
         .unwrap_or("localhost");
     let in_desktop = is_desktop_app_request(&headers);
-    render_status_page(&state, &session, host, in_desktop, None, None)
+    render_status_page(&state, &session, host, in_desktop, query.flash, query.error)
 }
 
 fn render_status_page(
@@ -1761,6 +1794,17 @@ fn render_status_page(
                     .to_owned(),
             )
         });
+    let upstream_preset_key = state
+        .store
+        .lock()
+        .ok()
+        .and_then(|s| {
+            s.get_setting(routes_v2::UPSTREAM_PRESET_SETTING)
+                .ok()
+                .flatten()
+        })
+        .filter(|k| routes_v2::upstream_preset_servers(k).is_some())
+        .unwrap_or_else(|| "quad9".to_owned());
     let active_security_lists = state
         .lists
         .lock()
@@ -1860,6 +1904,7 @@ fn render_status_page(
             upstream_transport_label,
             upstream_protective_label,
             upstream_fallback_behavior,
+            upstream_preset_key,
             active_security_lists,
             coverage_gap_warning,
             activity_log_enabled,
@@ -3522,7 +3567,7 @@ mod tests {
         )
         .await;
         assert!(page_after_sched.contains("value=\"12\""));
-        assert!(page_after_sched.contains("Inactive ("));
+        assert!(page_after_sched.contains("scheduled scan"));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -3579,5 +3624,251 @@ mod tests {
         assert!(revoked.starts_with("HTTP/1.1 200"));
         assert!(revoked.contains("Enrolled computer revoked."));
         assert!(revoked.contains("Revoked"));
+    }
+
+    #[tokio::test]
+    async fn scheduled_endpoint_scan_tick_handles_battery_contention_sleep_and_restart() {
+        let tmp = std::env::temp_dir().join(format!(
+            "kaaval-sched-tick-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let endpoint_dir = tmp.join("endpoint");
+        let scan_dir = tmp.join("scan");
+        std::fs::create_dir_all(&endpoint_dir).unwrap();
+        std::fs::create_dir_all(&scan_dir).unwrap();
+        std::fs::write(scan_dir.join("notes.txt"), "benign text").unwrap();
+
+        let sig = "KVSIG1\nrevision=1\nrule\tKV-SYN-1\thigh\tSynthetic\t53594e5448\n";
+        std::fs::write(endpoint_dir.join("kaaval.kvsig"), sig).unwrap();
+
+        let db_path = tmp.join("kaaval.db");
+        let mut store = Store::open(&db_path).unwrap();
+        store
+            .set_setting(routes_v2::ENDPOINT_SCHEDULE_SETTING, "1|1|1|")
+            .unwrap();
+        let state = Arc::new(
+            WebState::new(store, DEFAULT_SESSION_TTL, false)
+                .with_endpoint_dir(endpoint_dir.clone()),
+        );
+
+        // Battery deferral leaves last_run_unix empty.
+        assert_eq!(
+            routes_v2::run_scheduled_endpoint_scan_tick(
+                &state,
+                10_000,
+                true,
+                Some(scan_dir.clone())
+            ),
+            routes_v2::ScheduledScanTick::DeferredBattery
+        );
+
+        // Active manual scan prevents duplicate scheduled run.
+        state
+            .endpoint_scan_in_progress
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            routes_v2::run_scheduled_endpoint_scan_tick(
+                &state,
+                10_000,
+                false,
+                Some(scan_dir.clone())
+            ),
+            routes_v2::ScheduledScanTick::AlreadyRunning
+        );
+        state
+            .endpoint_scan_in_progress
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+
+        // First due run completes once and persists last_run_unix.
+        assert_eq!(
+            routes_v2::run_scheduled_endpoint_scan_tick(
+                &state,
+                10_000,
+                false,
+                Some(scan_dir.clone())
+            ),
+            routes_v2::ScheduledScanTick::Completed {
+                missed_after_sleep: false
+            }
+        );
+        // Immediate re-tick is not due.
+        assert_eq!(
+            routes_v2::run_scheduled_endpoint_scan_tick(
+                &state,
+                10_060,
+                false,
+                Some(scan_dir.clone())
+            ),
+            routes_v2::ScheduledScanTick::NotDue
+        );
+
+        // Reopening state (simulating restart) preserves last_run_unix and avoids duplicate run.
+        let reopened_store = Store::open(&db_path).unwrap();
+        let reopened = Arc::new(
+            WebState::new(reopened_store, DEFAULT_SESSION_TTL, false)
+                .with_endpoint_dir(endpoint_dir),
+        );
+        assert_eq!(
+            routes_v2::run_scheduled_endpoint_scan_tick(
+                &reopened,
+                11_000,
+                false,
+                Some(scan_dir.clone())
+            ),
+            routes_v2::ScheduledScanTick::NotDue
+        );
+
+        // Clock jump past 2 intervals reports missed_after_sleep once.
+        assert_eq!(
+            routes_v2::run_scheduled_endpoint_scan_tick(&reopened, 20_000, false, Some(scan_dir)),
+            routes_v2::ScheduledScanTick::Completed {
+                missed_after_sleep: true
+            }
+        );
+        assert_eq!(
+            reopened
+                .last_endpoint_scan
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|s| s.files_scanned),
+            Some(1)
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn status_upstream_preset_switches_live_and_persists() {
+        let dns_cfg =
+            kaaval_dns::DnsConfig::loopback(0, vec![SocketAddr::from(([9, 9, 9, 9], 53))]);
+        let server =
+            kaaval_dns::DnsServer::bind(dns_cfg, kaaval_policy::PolicySnapshot::allow_all())
+                .await
+                .unwrap();
+        let handle = server.handle();
+        let bound_addr = handle.local_addr();
+        assert!(handle.update_upstream_servers(Vec::new()).is_err());
+        assert!(handle.update_upstream_servers(vec![bound_addr]).is_err());
+
+        let store = Store::open_in_memory().unwrap();
+        let state = Arc::new(WebState::with_dependencies(
+            store,
+            DEFAULT_SESSION_TTL,
+            false,
+            Arc::new(SystemClock),
+            Some(handle.clone()),
+        ));
+        state.reset_admin_password("correct-horse-battery").unwrap();
+        let session = state.sessions.lock().unwrap().create(state.clock.now());
+        let cookie = format!("{}={}", auth::SESSION_COOKIE_NAME, session.id);
+        let csrf = session.csrf_token;
+        let app = build_router(Arc::clone(&state));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let body = format!("csrf_token={csrf}&preset=cloudflare_family");
+        let resp = raw_http(
+            addr,
+            &format!(
+                "POST /status/upstream HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        )
+        .await;
+        assert!(resp.starts_with("HTTP/1.1 303"));
+        assert!(resp.contains("Cloudflare+Family"));
+
+        let summary = handle.upstream_summary();
+        assert_eq!(
+            summary.servers,
+            vec![
+                SocketAddr::from(([1, 1, 1, 3], 53)),
+                SocketAddr::from(([1, 0, 0, 3], 53)),
+            ]
+        );
+        assert_eq!(
+            state
+                .store
+                .lock()
+                .unwrap()
+                .get_setting(UPSTREAM_PRESET_SETTING)
+                .unwrap()
+                .as_deref(),
+            Some("cloudflare_family")
+        );
+
+        let page = raw_http(
+            addr,
+            &format!(
+                "GET /status?flash=Switched+upstream HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(page.contains("Switched upstream"));
+        assert!(page.contains("value=\"cloudflare_family\" selected"));
+    }
+
+    #[tokio::test]
+    async fn thirty_minute_security_exception_allows_then_expires() {
+        let store = Store::open_in_memory().unwrap();
+        let state = Arc::new(WebState::new(store, DEFAULT_SESSION_TTL, false));
+        state.reset_admin_password("correct-horse-battery").unwrap();
+        let session = state.sessions.lock().unwrap().create(state.clock.now());
+        let cookie = format!("{}={}", auth::SESSION_COOKIE_NAME, session.id);
+        let csrf = session.csrf_token;
+        let app = build_router(Arc::clone(&state));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let before = state.wall_clock.unix_secs();
+        let body = format!(
+            "csrf_token={csrf}&domain=false-pos.test&scope=household&reason=Mistaken+block&minutes=30"
+        );
+        let resp = raw_http(
+            addr,
+            &format!(
+                "POST /security/exceptions HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        )
+        .await;
+        assert!(resp.starts_with("HTTP/1.1 303") || resp.starts_with("HTTP/1.1 200"));
+        assert!(!resp.contains("Expiry must be"));
+
+        let raw = state
+            .store
+            .lock()
+            .unwrap()
+            .get_setting(security_store::SECURITY_EXCEPTIONS_SETTING)
+            .unwrap()
+            .expect("exception saved");
+        let exceptions = security_store::deserialize_security_exceptions(&raw);
+        assert_eq!(exceptions.len(), 1);
+        let exp = exceptions[0].expires_at_unix;
+        assert!(exp >= before + 1800 && exp <= before + 1810);
+
+        let domain = kaaval_core::DomainName::parse("false-pos.test").unwrap();
+        let mut snap = kaaval_policy::security::SecuritySnapshot::empty();
+        snap.insert_threat(
+            &domain,
+            kaaval_policy::security::ThreatCategory::Malware,
+            "syn-threat",
+            1,
+        );
+        for exc in exceptions {
+            snap.insert_exception(exc);
+        }
+        assert!(snap.evaluate_for(&domain, None, exp - 1).is_none());
+        assert!(snap.evaluate_for(&domain, None, exp).is_some());
     }
 }

@@ -27,6 +27,7 @@ pub const LOCAL_REWRITES_SETTING: &str = "local_dns_rewrites";
 pub const UNKNOWN_DEVICE_POLICY_SETTING: &str = "unknown_device_policy";
 pub const KAAVAL_ROLE_SETTING: &str = "kaaval_role_v1";
 pub const ENDPOINT_SCHEDULE_SETTING: &str = "endpoint_scan_schedule_v1";
+pub const UPSTREAM_PRESET_SETTING: &str = "upstream_preset_v1";
 pub const ENDPOINT_DEFS_LAST_UPDATE_SETTING: &str = "endpoint_defs_last_update_unix";
 pub const DEFAULT_DEFS_MANIFEST_URL: &str = "https://kaaval.pallattu.dev/data/kaaval-defs.json";
 
@@ -248,7 +249,7 @@ pub(crate) fn classify_endpoint_scan_status(
     )
 }
 
-fn detect_on_battery() -> bool {
+pub(crate) fn detect_on_battery() -> bool {
     #[cfg(target_os = "macos")]
     {
         std::process::Command::new("pmset")
@@ -538,11 +539,30 @@ pub(crate) async fn endpoint_page(
             "Scheduled scans are off.".to_owned()
         }
         kaaval_scanner::schedule::ScheduleDecision::DeferredBattery => {
-            "Inactive (saved; would defer while running on battery power).".to_owned()
+            "Paused while running on battery power.".to_owned()
         }
-        kaaval_scanner::schedule::ScheduleDecision::RunNow { .. }
-        | kaaval_scanner::schedule::ScheduleDecision::WaitUntil { .. } => {
-            "Inactive (schedule saved; automatic background scan timer is not yet active on this build).".to_owned()
+        kaaval_scanner::schedule::ScheduleDecision::RunNow {
+            missed_after_sleep: true,
+        } => {
+            if signatures_revision.is_some() {
+                "A scheduled scan was missed while this computer slept and is queued to run."
+                    .to_owned()
+            } else {
+                "Waiting for virus definitions before running the missed scheduled scan.".to_owned()
+            }
+        }
+        kaaval_scanner::schedule::ScheduleDecision::RunNow {
+            missed_after_sleep: false,
+        } => {
+            if signatures_revision.is_some() {
+                "Next scheduled scan is due and queued to run.".to_owned()
+            } else {
+                "Waiting for virus definitions before running scheduled scans.".to_owned()
+            }
+        }
+        kaaval_scanner::schedule::ScheduleDecision::WaitUntil { next_run_unix } => {
+            let mins = next_run_unix.saturating_sub(now_unix).max(0) / 60;
+            format!("Next scheduled scan due in about {mins} minute(s).")
         }
     };
     render_html(
@@ -706,6 +726,225 @@ fn load_endpoint_schedule(state: &WebState) -> kaaval_scanner::schedule::ScanSch
     }
 }
 
+fn save_endpoint_schedule(
+    state: &WebState,
+    schedule: &kaaval_scanner::schedule::ScanSchedule,
+) -> Result<(), String> {
+    let hours = (schedule.interval_secs / 3600).clamp(1, 168);
+    let last_str = schedule
+        .last_run_unix
+        .map(|t| t.to_string())
+        .unwrap_or_default();
+    let encoded = format!(
+        "{}|{hours}|{}|{last_str}",
+        if schedule.enabled { "1" } else { "0" },
+        if schedule.pause_on_battery { "1" } else { "0" }
+    );
+    state
+        .store
+        .lock()
+        .map_err(|_| "Store lock poisoned.".to_owned())?
+        .set_setting(ENDPOINT_SCHEDULE_SETTING, &encoded)
+        .map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub(crate) enum ScheduledScanTick {
+    Disabled,
+    DeferredBattery,
+    NotDue,
+    AlreadyRunning,
+    DefinitionsMissing,
+    NoTarget,
+    Completed { missed_after_sleep: bool },
+}
+
+/// Execute at most one due scheduled endpoint scan (NK-1015).
+/// Uses an explicit clock and battery flag so tests run deterministically without sleeping.
+pub(crate) fn run_scheduled_endpoint_scan_tick(
+    state: &Arc<WebState>,
+    now_unix: i64,
+    on_battery: bool,
+    target_override: Option<std::path::PathBuf>,
+) -> ScheduledScanTick {
+    let mut schedule = load_endpoint_schedule(state);
+    let missed_after_sleep = match schedule.evaluate(now_unix, on_battery) {
+        kaaval_scanner::schedule::ScheduleDecision::Disabled => return ScheduledScanTick::Disabled,
+        kaaval_scanner::schedule::ScheduleDecision::DeferredBattery => {
+            return ScheduledScanTick::DeferredBattery
+        }
+        kaaval_scanner::schedule::ScheduleDecision::WaitUntil { .. } => {
+            return ScheduledScanTick::NotDue
+        }
+        kaaval_scanner::schedule::ScheduleDecision::RunNow { missed_after_sleep } => {
+            missed_after_sleep
+        }
+    };
+    if state
+        .endpoint_scan_in_progress
+        .compare_exchange(
+            false,
+            true,
+            std::sync::atomic::Ordering::SeqCst,
+            std::sync::atomic::Ordering::SeqCst,
+        )
+        .is_err()
+    {
+        return ScheduledScanTick::AlreadyRunning;
+    }
+    struct ScanInProgressGuard<'a>(&'a std::sync::atomic::AtomicBool);
+    impl Drop for ScanInProgressGuard<'_> {
+        fn drop(&mut self) {
+            self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let _in_progress_guard = ScanInProgressGuard(&state.endpoint_scan_in_progress);
+    let Some(defs_path) = endpoint_defs_path(state) else {
+        return ScheduledScanTick::DefinitionsMissing;
+    };
+    let Ok(db) = kaaval_signatures::SignatureDb::load_file(&defs_path) else {
+        return ScheduledScanTick::DefinitionsMissing;
+    };
+    let target = target_override.or_else(|| {
+        discover_quick_scan_folders(state.endpoint_dir.as_deref())
+            .into_iter()
+            .next()
+            .map(|f| std::path::PathBuf::from(f.path))
+    });
+    let Some(target_path) = target else {
+        return ScheduledScanTick::NoTarget;
+    };
+    let cancel = Arc::clone(&state.endpoint_scan_cancel);
+    cancel.store(false, std::sync::atomic::Ordering::Relaxed);
+    let started = std::time::Instant::now();
+    let report = kaaval_scanner::scan_path(
+        &target_path,
+        &db,
+        &kaaval_scanner::ScanLimits::default(),
+        &cancel,
+        |_| {},
+    );
+    let matches: Vec<String> = report
+        .matches
+        .iter()
+        .map(|m| {
+            format!(
+                "{} ({:?}): {}",
+                m.finding.rule_id,
+                m.finding.severity,
+                m.path.display()
+            )
+        })
+        .collect();
+    let match_entries: Vec<(String, String)> = report
+        .matches
+        .iter()
+        .map(|m| (m.finding.rule_id.clone(), m.path.display().to_string()))
+        .collect();
+    let skipped_items: Vec<crate::EndpointSkippedView> = report
+        .skipped
+        .iter()
+        .take(50)
+        .map(|s| crate::EndpointSkippedView {
+            path: s.path.display().to_string(),
+            reason: format_skipped_reason(&s.reason),
+        })
+        .collect();
+    let status = kaaval_scanner::classify_scan_status(
+        report.files_scanned,
+        matches.len(),
+        0,
+        report.skipped.len(),
+        report.incomplete,
+        report.cancelled,
+    );
+    let summary = crate::EndpointScanSummary {
+        target_path: target_path.display().to_string(),
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        db_revision: report.db_revision,
+        files_scanned: report.files_scanned,
+        skipped_count: report.skipped.len(),
+        skipped_items,
+        matches,
+        match_entries,
+        heuristic_findings: Vec::new(),
+        incomplete: report.incomplete,
+        cancelled: report.cancelled,
+        status_label: format!(
+            "Scheduled: {} ({} file(s), rev {})",
+            status.badge_label, report.files_scanned, report.db_revision
+        ),
+    };
+    if let Ok(mut guard) = state.last_endpoint_scan.lock() {
+        *guard = Some(summary);
+    }
+    schedule.last_run_unix = Some(now_unix);
+    let _ = save_endpoint_schedule(state, &schedule);
+    ScheduledScanTick::Completed { missed_after_sleep }
+}
+
+pub fn upstream_preset_servers(preset: &str) -> Option<(&'static str, Vec<std::net::SocketAddr>)> {
+    let list: &[&str] = match preset.trim() {
+        "quad9" => &["9.9.9.9:53", "149.112.112.112:53"],
+        "cloudflare_security" => &["1.1.1.2:53", "1.0.0.2:53"],
+        "cloudflare_family" => &["1.1.1.3:53", "1.0.0.3:53"],
+        "cloudflare_unfiltered" => &["1.1.1.1:53", "1.0.0.1:53"],
+        _ => return None,
+    };
+    let label = match preset.trim() {
+        "quad9" => "Quad9 (malware & phishing)",
+        "cloudflare_security" => "Cloudflare Security (malware)",
+        "cloudflare_family" => "Cloudflare Family (malware + adult)",
+        "cloudflare_unfiltered" => "Cloudflare Standard (unfiltered)",
+        _ => unreachable!(),
+    };
+    let addrs = list.iter().filter_map(|s| s.parse().ok()).collect();
+    Some((label, addrs))
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct UpstreamPresetForm {
+    csrf_token: String,
+    preset: String,
+}
+
+pub(crate) async fn upstream_preset_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<UpstreamPresetForm>,
+) -> Response {
+    if let Err(resp) = validate_mutation(&state, &headers, &form.csrf_token) {
+        return resp;
+    }
+    let Some((label, addrs)) = upstream_preset_servers(&form.preset) else {
+        return Redirect::to("/status?error=Unknown+upstream+DNS+preset#protective-dns")
+            .into_response();
+    };
+    if let Some(ref handle) = state.dns_handle {
+        if handle.upstream_summary().tls_server_name.is_some() {
+            return Redirect::to(
+                "/status?error=Encrypted+DoT+is+pinned+in+kaaval.conf;+update+upstream+and+server+name+there#protective-dns",
+            )
+            .into_response();
+        }
+        if let Err(e) = handle.update_upstream_servers(addrs) {
+            return Redirect::to(&format!(
+                "/status?error={}#protective-dns",
+                pct_encode(&format!("Could not switch upstream: {e}"))
+            ))
+            .into_response();
+        }
+    }
+    if let Ok(mut store) = state.store.lock() {
+        let _ = store.set_setting(UPSTREAM_PRESET_SETTING, form.preset.trim());
+    }
+    Redirect::to(&format!(
+        "/status?flash={}#protective-dns",
+        pct_encode(&format!("Switched upstream DNS to {label}."))
+    ))
+    .into_response()
+}
+
 pub(crate) async fn endpoint_schedule_submit(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
@@ -724,23 +963,18 @@ pub(crate) async fn endpoint_schedule_submit(
     let hours = form.interval_hours.clamp(1, 168);
     let pause_on_battery = form.pause_on_battery == "yes";
     let existing = load_endpoint_schedule(&state);
-    let last_str = existing
-        .last_run_unix
-        .map(|t| t.to_string())
-        .unwrap_or_default();
-    let encoded = format!(
-        "{}|{hours}|{}|{last_str}",
-        if enabled { "1" } else { "0" },
-        if pause_on_battery { "1" } else { "0" }
-    );
-    if let Ok(mut store) = state.store.lock() {
-        if let Err(e) = store.set_setting(ENDPOINT_SCHEDULE_SETTING, &encoded) {
-            return Redirect::to(&format!(
-                "/endpoint?error={}",
-                pct_encode(&format!("Could not save schedule: {e}"))
-            ))
-            .into_response();
-        }
+    let updated = kaaval_scanner::schedule::ScanSchedule {
+        enabled,
+        interval_secs: hours.saturating_mul(3600),
+        pause_on_battery,
+        last_run_unix: existing.last_run_unix,
+    };
+    if let Err(e) = save_endpoint_schedule(&state, &updated) {
+        return Redirect::to(&format!(
+            "/endpoint?error={}",
+            pct_encode(&format!("Could not save schedule: {e}"))
+        ))
+        .into_response();
     }
     let msg = if enabled {
         format!("Scan schedule saved (every {hours} hour(s)).")

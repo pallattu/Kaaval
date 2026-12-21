@@ -655,6 +655,7 @@ fn run_start(config_path: &Path) -> ExitCode {
                 ),
             );
             web_state.spawn_defs_updater(std::time::Duration::from_secs(6 * 3600));
+            web_state.spawn_endpoint_scheduler(std::time::Duration::from_secs(60));
             let listener = tokio::net::TcpListener::bind(addr)
                 .await
                 .map_err(|e| format!("failed to bind dashboard listener {addr}: {e}"))?;
@@ -764,10 +765,23 @@ fn run_start(config_path: &Path) -> ExitCode {
             }
             let web_state = Arc::new(web_state);
             web_state.sync_live_state();
+            // NK-931: Apply persisted dashboard upstream preset on startup when not pinned to DoT.
+            if handle.upstream_summary().tls_server_name.is_none() {
+                if let Some(preset) = web_state.store.lock().ok().and_then(|s| {
+                    s.get_setting(kaaval_web::UPSTREAM_PRESET_SETTING)
+                        .ok()
+                        .flatten()
+                }) {
+                    if let Some((_label, addrs)) = kaaval_web::upstream_preset_servers(&preset) {
+                        let _ = handle.update_upstream_servers(addrs);
+                    }
+                }
+            }
             web_state.spawn_background_scanner(std::time::Duration::from_secs(300));
             web_state.spawn_feed_refresher(std::time::Duration::from_secs(300));
             web_state.spawn_activity_flusher(std::time::Duration::from_secs(10));
             web_state.spawn_defs_updater(std::time::Duration::from_secs(6 * 3600));
+            web_state.spawn_endpoint_scheduler(std::time::Duration::from_secs(60));
             let listener = tokio::net::TcpListener::bind(addr)
                 .await
                 .map_err(|e| format!("failed to bind dashboard listener {addr}: {e}"))?;

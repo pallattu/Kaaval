@@ -196,25 +196,25 @@ where
 
         let size = meta.len();
         if size > limits.max_file_bytes {
-            report.skipped.push(SkippedEntry {
+            push_skipped(
+                &mut report,
                 path,
-                reason: SkippedReason::TooLarge {
+                SkippedReason::TooLarge {
                     size,
                     limit: limits.max_file_bytes,
                 },
-            });
-            report.incomplete = true;
+            );
             continue;
         }
 
         let bytes = match fs::read(&path) {
             Ok(b) => b,
             Err(err) => {
-                report.skipped.push(SkippedEntry {
+                push_skipped(
+                    &mut report,
                     path,
-                    reason: SkippedReason::Unreadable(err.to_string()),
-                });
-                report.incomplete = true;
+                    SkippedReason::Unreadable(err.to_string()),
+                );
                 continue;
             }
         };
@@ -447,6 +447,33 @@ mod tests {
         assert!(!report.is_clean());
         assert_eq!(report.skipped.len(), 1);
         assert_eq!(report.skipped[0].reason, SkippedReason::FileLimit);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn caps_skipped_details_at_500_for_oversized_files() {
+        let dir = temp_dir("oversized-cap");
+        for i in 0..510 {
+            fs::write(dir.join(format!("big-{i:03}.bin")), b"12345678").expect("write");
+        }
+        let db = test_db();
+        let limits = ScanLimits {
+            max_files: 1_000,
+            max_file_bytes: 4,
+            max_depth: 4,
+        };
+        let cancel = AtomicBool::new(false);
+        let report = scan_path(&dir, &db, &limits, &cancel, |_| {});
+
+        assert_eq!(report.files_scanned, 0);
+        assert!(report.incomplete);
+        assert!(!report.is_clean());
+        assert_eq!(report.skipped.len(), 500);
+        assert!(matches!(
+            report.skipped[0].reason,
+            SkippedReason::TooLarge { size: 8, limit: 4 }
+        ));
 
         let _ = fs::remove_dir_all(&dir);
     }
