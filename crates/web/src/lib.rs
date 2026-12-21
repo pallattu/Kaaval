@@ -2711,7 +2711,8 @@ mod tests {
         assert!(home_resp.contains("Network Security"));
         assert!(home_resp.contains("Parental Controls"));
         assert!(home_resp.contains("Device Management"));
-        assert!(home_resp.contains("Threat Detection &amp; Response"));
+        assert!(home_resp.contains("Threat Detection"));
+        assert!(home_resp.contains("Automatically stops known malware, phishing, and scam sites"));
         assert!(home_resp.contains("Activity &amp; Reports"));
         assert!(home_resp.contains("Network health"));
         assert!(home_resp.contains("Not configured"));

@@ -1,11 +1,11 @@
 {% extends "base.html" %}
 {% block content %}
-<h1 id="main-content" tabindex="-1">Blocklists</h1>
-<nav class="subnav" aria-label="Protection sections">
-  <a href="/rules">Rules &amp; hostnames</a>
-  <a href="/lists" aria-current="page">Blocklists</a>
+<h1 id="main-content" tabindex="-1">Network Security</h1>
+<nav class="subnav" aria-label="Network Security sections">
+  <a href="/lists" aria-current="page">Threat lists &amp; blocklists</a>
+  <a href="/rules">Website rules &amp; hostnames</a>
 </nav>
-<p class="lead">Import and manage bulk domain lists for malware, ads, or adult content. Allow rules always override lists.</p>
+<p class="lead">Protects every device in your home from dangerous websites (malware, phishing, scams, and botnets), even when family rules are paused. You can also import bulk ad or adult-content lists below. Security blocks always win over family allow rules.</p>
 
 {% if let Some(msg) = flash %}
 <div class="notice notice-ok" role="status">{{ msg }}</div>

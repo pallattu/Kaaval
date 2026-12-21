@@ -56,8 +56,17 @@
       <span class="badge badge-warn">Incomplete</span>
       {% endif %}
     </div>
-    <div class="capability-metric">{{ malicious_blocked }}</div>
-    <p class="hint">Malicious lookups blocked (excludes family rules). {{ active_security_lists }} security list(s) active. Last feed update: {{ last_feed_update_label }}.</p>
+    <div class="capability-metric">{{ malicious_blocked }} threat(s) blocked</div>
+    <p class="hint">
+      Automatically stops known malware, phishing, and scam sites across every device at home (even when family rules are paused). Family site blocks are counted separately.
+    </p>
+    <p class="hint">
+      {% if threat_protection_active %}
+      {{ active_security_lists }} security list(s) active. Last update: {{ last_feed_update_label }}.
+      {% else %}
+      <strong>Not set up yet:</strong> add a threat list or choose a malware-filtering DNS provider (like Quad9 or Cloudflare Security).
+      {% endif %}
+    </p>
     <div class="capability-card-foot">
       <a class="btn btn-secondary btn-sm" href="/lists">Manage security</a>
     </div>
@@ -101,7 +110,7 @@
 
   <section class="capability-card">
     <div class="capability-card-head">
-      <h2>Threat Detection &amp; Response</h2>
+      <h2>Threat Detection</h2>
       {% if unacked_alert_count > 0 %}
       <span class="badge badge-block">{{ unacked_alert_count }} awaiting review</span>
       {% else %}
