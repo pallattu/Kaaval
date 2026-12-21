@@ -24,7 +24,7 @@
   <p>
     Definitions:
     {% if let Some(rev) = signatures_revision %}
-    <strong>Loaded (rev {{ rev }})</strong>
+    <strong>Loaded (rev {{ rev }}{% if let Some(cnt) = signatures_rule_count %}, {{ cnt }} rules{% endif %})</strong>
     {% else %}
     <strong>Not installed</strong> <span class="badge badge-warn">Scanning unavailable</span>
     {% endif %}
@@ -158,7 +158,7 @@
   <form method="post" action="/endpoint/defs/remote" class="compact-form spacer-top">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label for="def-url">Verified HTTPS update URL (optional)</label>
-    <input id="def-url" name="url" type="url" placeholder="https://updates.example/definitions" required>
+    <input id="def-url" name="url" type="url" value="https://kaaval.pallattu.dev/data/kaaval.kvsig" placeholder="https://kaaval.pallattu.dev/data/kaaval.kvsig" required>
     <label for="def-ca">Trusted CA certificate file path</label>
     <input id="def-ca" name="ca_path" type="text" placeholder="/path/to/ca.pem" required>
     <label for="def-remote-rev">Expected revision number</label>

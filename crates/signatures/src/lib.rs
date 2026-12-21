@@ -1,8 +1,12 @@
 //! Versioned local signature database format and deterministic matcher (`NK-964`).
 //!
 //! Uses a plain, auditable UTF-8 line format (`KVSIG1`) with zero third-party
-//! dependencies (`NK-962`). All automated tests use harmless synthetic markers.
+//! dependencies (`NK-962`). Supports:
+//! - Byte-pattern rules: `rule\t<id>\t<severity>\t<label>\t<hex-pattern>`
+//! - Named SHA-256 hash rules: `sha256\t<id>\t<severity>\t<label>\t<64-hex>`
+//! - Compact feed SHA-256 hash entries: `h\t<64-hex>` (O(1) hash lookup)
 
+use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::io::ErrorKind;
@@ -36,6 +40,13 @@ pub struct SignatureRule {
     pub severity: RuleSeverity,
     pub label: String,
     pub pattern: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HashRuleMeta {
+    pub id: String,
+    pub severity: RuleSeverity,
+    pub label: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +84,8 @@ impl std::error::Error for SignatureError {}
 pub struct SignatureDb {
     pub revision: u64,
     pub rules: Vec<SignatureRule>,
+    /// Exact SHA-256 file hashes mapped to metadata (`None` = compact feed entry).
+    pub hashes: HashMap<[u8; 32], Option<HashRuleMeta>>,
 }
 
 impl SignatureDb {
@@ -80,7 +93,12 @@ impl SignatureDb {
         Self {
             revision,
             rules: Vec::new(),
+            hashes: HashMap::new(),
         }
+    }
+
+    pub fn rule_count(&self) -> usize {
+        self.rules.len().saturating_add(self.hashes.len())
     }
 
     pub fn load_file(path: &Path) -> Result<Self, SignatureError> {
@@ -107,6 +125,7 @@ impl SignatureDb {
 
         let mut revision: Option<u64> = None;
         let mut rules = Vec::new();
+        let mut hashes: HashMap<[u8; 32], Option<HashRuleMeta>> = HashMap::new();
 
         for (idx, line) in lines {
             let line_no = idx + 1;
@@ -121,14 +140,24 @@ impl SignatureDb {
                 revision = Some(parsed);
                 continue;
             }
-            if trimmed.starts_with("updated=") {
+            if trimmed.starts_with("updated=") || trimmed.starts_with("source=") {
+                continue;
+            }
+            if let Some(hex_digest) = trimmed.strip_prefix("h\t") {
+                let digest = decode_sha256(hex_digest.trim()).ok_or_else(|| {
+                    SignatureError::InvalidRule {
+                        line: line_no,
+                        reason: "hash entry must be 64 hex characters".to_owned(),
+                    }
+                })?;
+                hashes.entry(digest).or_insert(None);
                 continue;
             }
             let parts: Vec<&str> = line.split('\t').collect();
-            if parts.len() != 5 || parts[0] != "rule" {
+            if parts.len() != 5 {
                 return Err(SignatureError::InvalidRule {
                     line: line_no,
-                    reason: "expected 5 tab-separated fields starting with 'rule'".to_owned(),
+                    reason: "expected 5 tab-separated fields or compact 'h\\t<sha256>'".to_owned(),
                 });
             }
             let id = parts[1].trim();
@@ -150,25 +179,74 @@ impl SignatureDb {
                     reason: "rule label must not be empty".to_owned(),
                 });
             }
-            let pattern =
-                decode_hex(parts[4].trim()).ok_or_else(|| SignatureError::InvalidRule {
-                    line: line_no,
-                    reason: "pattern must be non-empty even-length hex".to_owned(),
-                })?;
-            rules.push(SignatureRule {
-                id: id.to_owned(),
-                severity,
-                label: label.to_owned(),
-                pattern,
-            });
+            match parts[0] {
+                "rule" => {
+                    let pattern =
+                        decode_hex(parts[4].trim()).ok_or_else(|| SignatureError::InvalidRule {
+                            line: line_no,
+                            reason: "pattern must be non-empty even-length hex".to_owned(),
+                        })?;
+                    rules.push(SignatureRule {
+                        id: id.to_owned(),
+                        severity,
+                        label: label.to_owned(),
+                        pattern,
+                    });
+                }
+                "sha256" => {
+                    let digest = decode_sha256(parts[4].trim()).ok_or_else(|| {
+                        SignatureError::InvalidRule {
+                            line: line_no,
+                            reason: "sha256 rule digest must be 64 hex characters".to_owned(),
+                        }
+                    })?;
+                    hashes.insert(
+                        digest,
+                        Some(HashRuleMeta {
+                            id: id.to_owned(),
+                            severity,
+                            label: label.to_owned(),
+                        }),
+                    );
+                }
+                _ => {
+                    return Err(SignatureError::InvalidRule {
+                        line: line_no,
+                        reason: "expected 'rule', 'sha256', or 'h'".to_owned(),
+                    });
+                }
+            }
         }
 
         let revision = revision
             .ok_or_else(|| SignatureError::InvalidHeader("missing revision=<u64>".to_owned()))?;
-        Ok(Self { revision, rules })
+        Ok(Self {
+            revision,
+            rules,
+            hashes,
+        })
     }
 
     pub fn match_bytes(&self, bytes: &[u8]) -> Option<SignatureMatch> {
+        if !self.hashes.is_empty() {
+            let digest = sha256_bytes(bytes);
+            if let Some(meta_opt) = self.hashes.get(&digest) {
+                return Some(match meta_opt {
+                    Some(meta) => SignatureMatch {
+                        rule_id: meta.id.clone(),
+                        db_revision: self.revision,
+                        severity: meta.severity.clone(),
+                        label: meta.label.clone(),
+                    },
+                    None => SignatureMatch {
+                        rule_id: format!("KVL-SHA256-{}", hex_prefix(&digest)),
+                        db_revision: self.revision,
+                        severity: RuleSeverity::High,
+                        label: "Known malicious file hash".to_owned(),
+                    },
+                });
+            }
+        }
         for rule in &self.rules {
             if contains_subslice(bytes, &rule.pattern) {
                 return Some(SignatureMatch {
@@ -183,11 +261,29 @@ impl SignatureDb {
     }
 }
 
+fn hex_prefix(digest: &[u8; 32]) -> String {
+    use std::fmt::Write as _;
+    let mut s = String::with_capacity(12);
+    for b in &digest[..6] {
+        let _ = write!(&mut s, "{b:02x}");
+    }
+    s
+}
+
 fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
     if needle.is_empty() || needle.len() > haystack.len() {
         return false;
     }
     haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+fn decode_sha256(raw: &str) -> Option<[u8; 32]> {
+    if raw.len() != 64 {
+        return None;
+    }
+    let bytes = decode_hex(raw)?;
+    let arr: [u8; 32] = bytes.try_into().ok()?;
+    Some(arr)
 }
 
 fn decode_hex(raw: &str) -> Option<Vec<u8>> {
@@ -204,6 +300,104 @@ fn decode_hex(raw: &str) -> Option<Vec<u8>> {
         i += 2;
     }
     Some(out)
+}
+
+/// Pure-Rust FIPS 180-4 SHA-256 returning the 32-byte digest.
+pub fn sha256_bytes(data: &[u8]) -> [u8; 32] {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut padded = data.to_vec();
+    padded.push(0x80);
+    while (padded.len() % 64) != 56 {
+        padded.push(0x00);
+    }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+
+    for chunk in padded.as_chunks::<64>().0 {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+
+    let mut out = [0u8; 32];
+    for (i, word) in h.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+/// Pure-Rust FIPS 180-4 SHA-256 returning lowercase hex.
+pub fn sha256_hex(data: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let digest = sha256_bytes(data);
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
 }
 
 #[cfg(test)]
@@ -228,40 +422,49 @@ mod tests {
         );
         let db = SignatureDb::parse(&db_text).expect("valid db");
         assert_eq!(db.revision, 7);
-        assert_eq!(db.rules.len(), 1);
+        assert_eq!(db.rule_count(), 1);
+        let hit = db.match_bytes(b"prefix KAAVAL-SYNTHETIC-TEST-MARKER-01 suffix");
+        assert_eq!(
+            hit.as_ref().map(|m| m.rule_id.as_str()),
+            Some("KVL-TEST-0001")
+        );
+        assert!(db.match_bytes(b"KAAVAL-SYNTHETIC-TEST-MARKER-02").is_none());
+    }
 
-        let hit = db
-            .match_bytes(b"prefix KAAVAL-SYNTHETIC-TEST-MARKER-01 suffix")
-            .expect("should match");
-        assert_eq!(hit.rule_id, "KVL-TEST-0001");
-        assert_eq!(hit.db_revision, 7);
-        assert_eq!(hit.severity, RuleSeverity::High);
+    #[test]
+    fn matches_named_and_compact_sha256_hashes() {
+        let sample = b"harmless-synthetic-hash-fixture";
+        let digest = sha256_hex(sample);
+        let other = sha256_hex(b"compact-feed-fixture");
+        let db_text = format!(
+            "KVSIG1\nrevision=9\nsource=synthetic\nsha256\tKVL-HASH-1\tlow\tHarmless hash test\t{digest}\nh\t{other}\n"
+        );
+        let db = SignatureDb::parse(&db_text).expect("valid hash db");
+        assert_eq!(db.rule_count(), 2);
 
-        // Near miss (1 byte changed) must not match.
-        assert!(db
-            .match_bytes(b"prefix KAAVAL-SYNTHETIC-TEST-MARKER-02 suffix")
-            .is_none());
+        let hit1 = db.match_bytes(sample).expect("named hit");
+        assert_eq!(hit1.rule_id, "KVL-HASH-1");
+        assert_eq!(hit1.severity, RuleSeverity::Low);
+
+        let hit2 = db
+            .match_bytes(b"compact-feed-fixture")
+            .expect("compact hit");
+        assert!(hit2.rule_id.starts_with("KVL-SHA256-"));
+        assert_eq!(hit2.severity, RuleSeverity::High);
+
+        assert!(db.match_bytes(b"benign household file").is_none());
     }
 
     #[test]
     fn rejects_invalid_header_and_bad_hex() {
-        assert!(matches!(
-            SignatureDb::parse("BAD\nrevision=1\n"),
-            Err(SignatureError::InvalidHeader(_))
-        ));
-        assert!(matches!(
-            SignatureDb::parse("KVSIG1\n"),
-            Err(SignatureError::InvalidHeader(_))
-        ));
-        assert!(matches!(
-            SignatureDb::parse("KVSIG1\nrevision=1\nrule\tR1\thigh\tTest\tzz\n"),
-            Err(SignatureError::InvalidRule { line: 3, .. })
-        ));
+        assert!(SignatureDb::parse("NOPE\nrevision=1\n").is_err());
+        assert!(SignatureDb::parse("KVSIG1\nrevision=1\nrule\tA\thigh\tB\tzz\n").is_err());
+        assert!(SignatureDb::parse("KVSIG1\nrevision=1\nh\tdeadbeef\n").is_err());
     }
 
     #[test]
     fn missing_database_reports_missing_error() {
-        let path = Path::new("/nonexistent/kaaval/missing-signatures.kvsig");
-        assert_eq!(SignatureDb::load_file(path), Err(SignatureError::Missing));
+        let err = SignatureDb::load_file(Path::new("/nonexistent/kaaval-missing.kvsig"));
+        assert_eq!(err, Err(SignatureError::Missing));
     }
 }

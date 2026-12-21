@@ -139,6 +139,20 @@ def main() -> None:
     if catalog_bytes != api_bytes:
         fail("/api/v1/advisories.json does not match /data/advisories.json")
 
+    defs_path = SITE / "data" / "kaaval.kvsig"
+    defs_manifest_path = SITE / "data" / "kaaval-defs.json"
+    if defs_path.is_file() or defs_manifest_path.is_file():
+        import hashlib
+
+        if not (defs_path.is_file() and defs_manifest_path.is_file()):
+            fail("kaaval.kvsig and kaaval-defs.json must both exist")
+        manifest = json.loads(defs_manifest_path.read_text(encoding="utf-8"))
+        actual_sha = hashlib.sha256(defs_path.read_bytes()).hexdigest()
+        if manifest.get("sha256") != actual_sha:
+            fail("kaaval-defs.json sha256 does not match kaaval.kvsig")
+        if manifest.get("format") != "KVSIG1":
+            fail("kaaval-defs.json format must be KVSIG1")
+
     print(
         f"PASS: {len(html_files)} HTML pages, {len(active)} active + {len(withdrawn)} withdrawn {mode} advisories, "
         f"{len(sitemap_locs)} sitemap URLs, zero broken links, strict CSP assets."

@@ -1,0 +1,11 @@
+{
+  "format": "KVSIG1",
+  "revision": 1,
+  "updated": "2026-12-21T07:17:31Z",
+  "sha256": "57ed762f9f2a4d53fa5d4c7c9632e46e7a2b904c9c4bf65244f38213d56f902a",
+  "byteLength": 3350223,
+  "ruleCount": 50001,
+  "source": "romainmarcoux/malicious-hash (MIT) + EICAR test hash",
+  "license": "MIT",
+  "url": "https://kaaval.pallattu.dev/data/kaaval.kvsig"
+}

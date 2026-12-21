@@ -67,6 +67,7 @@ struct EndpointTemplate {
     role_label: &'static str,
     endpoint_configured: bool,
     signatures_revision: Option<u64>,
+    signatures_rule_count: Option<usize>,
     rollback_available: bool,
     scan_in_progress: bool,
     quick_folders: Vec<EndpointQuickFolder>,
@@ -204,17 +205,18 @@ pub(crate) async fn endpoint_page(
         .and_then(|s| s.get_setting(KAAVAL_ROLE_SETTING).ok().flatten())
         .unwrap_or_default();
     let endpoint_configured = state.endpoint_dir.is_some();
-    let (installed_rev, rollback_available) = match endpoint_defs_path(&state) {
+    let (installed_rev, installed_rules, rollback_available) = match endpoint_defs_path(&state) {
         Some(path) => {
-            let updater = kaaval_updater::DefinitionUpdater::new(&path);
             let mut prev = path.as_os_str().to_os_string();
             prev.push(".prev");
+            let loaded = kaaval_signatures::SignatureDb::load_file(&path).ok();
             (
-                updater.current_revision(),
+                loaded.as_ref().map(|db| db.revision),
+                loaded.as_ref().map(|db| db.rule_count()),
                 std::path::Path::new(&prev).exists(),
             )
         }
-        None => (None, false),
+        None => (None, None, false),
     };
     let quarantine_items = match endpoint_quarantine_dir(&state) {
         Some(qdir) => kaaval_quarantine::QuarantineStore::open(&qdir)
@@ -233,6 +235,7 @@ pub(crate) async fn endpoint_page(
     };
     let last_scan = state.last_endpoint_scan.lock().ok().and_then(|g| g.clone());
     let signatures_revision = installed_rev.or_else(|| last_scan.as_ref().map(|s| s.db_revision));
+    let signatures_rule_count = installed_rules;
     let last_scan_status = last_scan.as_ref().map(|s| s.status_label.clone());
     let last_scan_incomplete = last_scan
         .as_ref()
@@ -294,6 +297,7 @@ pub(crate) async fn endpoint_page(
             role_label: role_display_label(role.trim()),
             endpoint_configured,
             signatures_revision,
+            signatures_rule_count,
             rollback_available,
             scan_in_progress,
             quick_folders,
