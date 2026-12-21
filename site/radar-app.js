@@ -40,26 +40,90 @@
     return `EPSS ${Math.round(epss.score * 100)}% (${epss.date || "undated"})`;
   };
 
+  const parseSemver = (raw) => {
+    const cleaned = String(raw || "").trim().replace(/^v/i, "").split("+")[0];
+    if (!cleaned) return null;
+    const dash = cleaned.indexOf("-");
+    const coreStr = dash === -1 ? cleaned : cleaned.slice(0, dash);
+    const preStr = dash === -1 ? null : cleaned.slice(dash + 1);
+    const coreParts = coreStr.split(".");
+    if (coreParts.some((p) => !/^\d+$/.test(p))) return null;
+    const core = coreParts.map((p) => parseInt(p, 10));
+    if (preStr === null) return { core, pre: null };
+    const preRaw = preStr.split(".");
+    if (preRaw.some((p) => p === "")) return null;
+    const pre = preRaw.map((p) => (/^\d+$/.test(p) ? parseInt(p, 10) : p.toLowerCase()));
+    return { core, pre };
+  };
+
   const compareSemver = (a, b) => {
-    const pa = String(a).replace(/^v/, "").split(".").map((n) => parseInt(n, 10));
-    const pb = String(b).replace(/^v/, "").split(".").map((n) => parseInt(n, 10));
-    if (pa.some(Number.isNaN) || pb.some(Number.isNaN)) return null;
-    const len = Math.max(pa.length, pb.length);
+    const pa = parseSemver(a);
+    const pb = parseSemver(b);
+    if (!pa || !pb) return null;
+    const len = Math.max(pa.core.length, pb.core.length);
     for (let i = 0; i < len; i++) {
-      const da = pa[i] || 0;
-      const db = pb[i] || 0;
+      const da = pa.core[i] || 0;
+      const db = pb.core[i] || 0;
       if (da !== db) return da < db ? -1 : 1;
     }
-    return 0;
+    if (pa.pre === null && pb.pre === null) return 0;
+    if (pa.pre === null) return 1;
+    if (pb.pre === null) return -1;
+    const plen = Math.min(pa.pre.length, pb.pre.length);
+    for (let i = 0; i < plen; i++) {
+      const xa = pa.pre[i];
+      const xb = pb.pre[i];
+      if (xa === xb) continue;
+      if (typeof xa === "number" && typeof xb === "number") return xa < xb ? -1 : 1;
+      if (typeof xa === "number") return -1;
+      if (typeof xb === "number") return 1;
+      return xa < xb ? -1 : 1;
+    }
+    return pa.pre.length === pb.pre.length ? 0 : (pa.pre.length < pb.pre.length ? -1 : 1);
   };
 
   const versionMatchesAdvisory = (adv, version) => {
-    if (!version || adv.status === "withdrawn") return "unknown";
-    if (Array.isArray(adv.affectedVersions) && adv.affectedVersions.includes(version)) {
+    const target = String(version || "").trim();
+    if (!target || adv.status === "withdrawn") return "unknown";
+    if (Array.isArray(adv.affectedVersions) && adv.affectedVersions.includes(target)) {
       return "affected";
     }
+    const rawRange = String(adv.affectedRange || "").trim();
+    if (rawRange && rawRange !== "unknown" && rawRange !== "exact") {
+      const clauses = rawRange.split(";").map((c) => c.trim()).filter(Boolean);
+      let sawComparable = false;
+      for (const clause of clauses) {
+        let intro = null;
+        let fixed = null;
+        for (const part of clause.split(",").map((p) => p.trim())) {
+          if (part.startsWith(">=")) intro = part.slice(2).trim();
+          else if (part.startsWith("<") && part.slice(1).trim() !== "?") fixed = part.slice(1).trim();
+        }
+        if (intro === null && fixed === null) continue;
+        let okIntro = true;
+        let okFixed = true;
+        let comparable = false;
+        if (intro !== null) {
+          const ci = compareSemver(target, intro);
+          if (ci === null) continue;
+          comparable = true;
+          okIntro = ci >= 0;
+        }
+        if (fixed !== null) {
+          const cf = compareSemver(target, fixed);
+          if (cf === null) continue;
+          comparable = true;
+          okFixed = cf < 0;
+        }
+        if (comparable) {
+          sawComparable = true;
+          if (okIntro && okFixed) return "affected";
+        }
+      }
+      if (sawComparable) return "unaffected";
+    }
     if (adv.fixedVersion) {
-      const cmp = compareSemver(version, adv.fixedVersion);
+      const cmp = compareSemver(target, adv.fixedVersion);
       if (cmp !== null) return cmp >= 0 ? "unaffected" : "affected";
     }
     return "unknown";
@@ -507,6 +571,8 @@
       const possible = [];
       for (const adv of data.advisories.filter((a) => a.status === "active")) {
         for (const item of items) {
+          const itemEco = String(item.ecosystem || "any").toLowerCase();
+          if (itemEco !== "any" && String(adv.ecosystem || "").toLowerCase() !== itemEco) continue;
           const term = item.name.toLowerCase();
           const hit =
             adv.package.toLowerCase().includes(term) ||
@@ -668,6 +734,14 @@
   const sbomOut = document.querySelector("[data-sbom-results]");
   const sbomClear = document.getElementById("sbom-clear");
   if (sbomForm && sbomInput && sbomOut) {
+    const ecoFromPurl = (purl) => {
+      const m = String(purl || "").match(/^pkg:([a-z0-9.+-]+)\//i);
+      if (!m) return "";
+      const t = m[1].toLowerCase();
+      if (t === "cargo") return "crates.io";
+      return t;
+    };
+
     const parseInventory = (raw) => {
       const trimmed = raw.trim();
       if (!trimmed) return { items: [], incomplete: false };
@@ -676,19 +750,56 @@
           const doc = JSON.parse(trimmed);
           const items = [];
           let incomplete = false;
+          const parentOf = new Map();
+          if (Array.isArray(doc.dependencies)) {
+            for (const dep of doc.dependencies) {
+              if (dep && dep.ref && Array.isArray(dep.dependsOn)) {
+                for (const child of dep.dependsOn) {
+                  if (!parentOf.has(child)) parentOf.set(child, String(dep.ref));
+                }
+              }
+            }
+          }
           if (Array.isArray(doc.components)) {
             for (const c of doc.components) {
-              if (c && c.name) items.push({ name: String(c.name), version: c.version ? String(c.version) : "" });
-              else incomplete = true;
+              if (c && c.name) {
+                const ver = c.version ? String(c.version) : "";
+                if (!ver) incomplete = true;
+                const ref = c["bom-ref"] || c.purl || c.name;
+                const parent = parentOf.get(ref) || "";
+                items.push({
+                  name: String(c.name),
+                  version: ver,
+                  ecosystem: ecoFromPurl(c.purl),
+                  path: parent ? `${parent} -> ${c.name}` : "",
+                });
+              } else {
+                incomplete = true;
+              }
             }
           } else if (Array.isArray(doc.packages)) {
             for (const p of doc.packages) {
-              if (p && p.name) items.push({ name: String(p.name), version: p.versionInfo ? String(p.versionInfo) : "" });
-              else incomplete = true;
+              if (p && p.name) {
+                const ver = p.versionInfo ? String(p.versionInfo) : "";
+                if (!ver) incomplete = true;
+                const purlRef = Array.isArray(p.externalRefs)
+                  ? p.externalRefs.find((r) => r && r.referenceType === "purl")?.referenceLocator
+                  : "";
+                items.push({
+                  name: String(p.name),
+                  version: ver,
+                  ecosystem: ecoFromPurl(purlRef),
+                  path: "",
+                });
+              } else {
+                incomplete = true;
+              }
             }
           } else if (doc.dependencies && typeof doc.dependencies === "object") {
             for (const [name, meta] of Object.entries(doc.dependencies)) {
-              items.push({ name, version: meta && meta.version ? String(meta.version) : "" });
+              const ver = meta && meta.version ? String(meta.version) : "";
+              if (!ver) incomplete = true;
+              items.push({ name, version: ver, ecosystem: "npm", path: "" });
             }
           } else {
             incomplete = true;
@@ -704,9 +815,9 @@
         const clean = line.trim();
         if (!clean || clean.startsWith("#")) continue;
         const eq = clean.match(/^([@a-zA-Z0-9._:/-]+)(?:==|@)([0-9][0-9a-zA-Z._+-]*)$/);
-        if (eq) items.push({ name: eq[1], version: eq[2] });
+        if (eq) items.push({ name: eq[1], version: eq[2], ecosystem: "", path: "" });
         else {
-          items.push({ name: clean, version: "" });
+          items.push({ name: clean, version: "", ecosystem: "", path: "" });
           incomplete = true;
         }
       }
@@ -732,6 +843,7 @@
         for (const pkg of items) {
           const low = pkg.name.toLowerCase();
           for (const adv of active) {
+            if (pkg.ecosystem && String(adv.ecosystem || "").toLowerCase() !== pkg.ecosystem) continue;
             if (adv.package.toLowerCase() === low || adv.package.toLowerCase().endsWith(":" + low)) {
               matches.push({ pkg, adv });
             }
@@ -747,8 +859,9 @@
             const link = document.createElement("a");
             link.href = `/cve/${encodeURIComponent(adv.id)}/`;
             link.textContent = adv.id;
+            const pathNote = pkg.path ? ` [${pkg.path}]` : "";
             li.append(
-              document.createTextNode(`${pkg.name}${pkg.version ? `@${pkg.version}` : " (version missing)"} -> `),
+              document.createTextNode(`${pkg.name}${pkg.version ? `@${pkg.version}` : " (version missing)"}${pathNote} -> `),
               link,
               document.createTextNode(` (${adv.fixAvailable && adv.fixedVersion ? `upgrade to ${adv.fixedVersion}` : adv.kind === "malicious_package" ? "remove package" : "fix unknown"})`)
             );

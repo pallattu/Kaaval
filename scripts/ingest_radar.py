@@ -248,6 +248,112 @@ def load_osv_zip(
     return out
 
 
+def _parse_semver(ver: str) -> tuple[tuple[int, ...], tuple[str | int, ...] | None] | None:
+    """Parse `<major>.<minor>.<patch>[-prerelease]` (ignoring `+build`) for ordering."""
+    cleaned = ver.strip().lstrip("vV").split("+", 1)[0]
+    if not cleaned:
+        return None
+    if "-" in cleaned:
+        core_str, pre_str = cleaned.split("-", 1)
+    else:
+        core_str, pre_str = cleaned, None
+    core_parts = core_str.split(".")
+    if not all(p.isdigit() for p in core_parts):
+        return None
+    core = tuple(int(p) for p in core_parts)
+    if pre_str is None:
+        return core, None
+    pre_parts: list[str | int] = []
+    for tok in pre_str.split("."):
+        if tok == "":
+            return None
+        pre_parts.append(int(tok) if tok.isdigit() else tok.lower())
+    return core, tuple(pre_parts)
+
+
+def compare_versions(a: str, b: str) -> int | None:
+    """Compare two versions honoring SemVer prerelease precedence (`1.0.0-alpha < 1.0.0`)."""
+    pa = _parse_semver(a)
+    pb = _parse_semver(b)
+    if pa is None or pb is None:
+        return None
+    ca, prea = pa
+    cb, preb = pb
+    n = max(len(ca), len(cb))
+    ca_pad = ca + (0,) * (n - len(ca))
+    cb_pad = cb + (0,) * (n - len(cb))
+    if ca_pad != cb_pad:
+        return -1 if ca_pad < cb_pad else 1
+    if prea is None and preb is None:
+        return 0
+    if prea is None:
+        return 1
+    if preb is None:
+        return -1
+    for xa, xb in zip(prea, preb):
+        if xa == xb:
+            continue
+        if isinstance(xa, int) and isinstance(xb, int):
+            return -1 if xa < xb else 1
+        if isinstance(xa, int):
+            return -1
+        if isinstance(xb, int):
+            return 1
+        return -1 if xa < xb else 1
+    return 0 if len(prea) == len(preb) else (-1 if len(prea) < len(preb) else 1)
+
+
+def evaluate_version_status(adv: dict[str, Any], version: str) -> str:
+    """Return 'affected', 'unaffected', or 'unknown' across exact lists and multi-range clauses."""
+    target = version.strip()
+    if not target or adv.get("status") == "withdrawn":
+        return "unknown"
+    versions = adv.get("affectedVersions") or []
+    if target in versions:
+        return "affected"
+    raw_range = str(adv.get("affectedRange") or "").strip()
+    if raw_range and raw_range not in ("unknown", "exact"):
+        clauses = [c.strip() for c in raw_range.split(";") if c.strip()]
+        saw_comparable = False
+        for clause in clauses:
+            intro = None
+            fixed = None
+            for part in (p.strip() for p in clause.split(",")):
+                if part.startswith(">="):
+                    intro = part[2:].strip()
+                elif part.startswith("<") and part[1:].strip() != "?":
+                    fixed = part[1:].strip()
+            if intro is None and fixed is None:
+                continue
+            ok_intro = True
+            ok_fixed = True
+            comparable = False
+            if intro is not None:
+                cmp_i = compare_versions(target, intro)
+                if cmp_i is None:
+                    continue
+                comparable = True
+                ok_intro = cmp_i >= 0
+            if fixed is not None:
+                cmp_f = compare_versions(target, fixed)
+                if cmp_f is None:
+                    continue
+                comparable = True
+                ok_fixed = cmp_f < 0
+            if comparable:
+                saw_comparable = True
+                if ok_intro and ok_fixed:
+                    return "affected"
+        if saw_comparable:
+            return "unaffected"
+    fixed_ver = adv.get("fixedVersion")
+    if fixed_ver:
+        cmp_f = compare_versions(target, str(fixed_ver))
+        if cmp_f is not None:
+            return "unaffected" if cmp_f >= 0 else "affected"
+    return "unknown"
+
+
 def match_package_version(
     advisories: list[dict[str, Any]],
     ecosystem: str,
@@ -256,7 +362,7 @@ def match_package_version(
 ) -> list[dict[str, Any]]:
     """Return advisories matching exact normalized ecosystem, exact package name, and version.
 
-    Distinguishes exact version hits from missing/unknown fix status without fuzzy name matching.
+    Respects introduction/fix boundaries, prereleases, and gaps between affected ranges (NK-990).
     """
     target_eco = normalize_ecosystem(ecosystem)
     target_pkg = package.strip()
@@ -269,8 +375,7 @@ def match_package_version(
             continue
         if str(adv.get("package", "")).strip() != target_pkg:
             continue
-        versions = adv.get("affectedVersions") or []
-        if target_ver in versions:
+        if evaluate_version_status(adv, target_ver) == "affected":
             matches.append(
                 {
                     "id": adv["id"],

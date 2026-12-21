@@ -105,8 +105,10 @@ class IngestRadarTests(unittest.TestCase):
         self.assertFalse(pred["kev"])
         self.assertAlmostEqual(pred["epss"]["score"], 0.75)
 
-        # Malicious package stays distinct from CVEs.
+        # Malicious package stays distinct from CVEs and unrated severity stays unknown (NK-985).
         self.assertEqual(by_id["MAL-9999-0300"]["kind"], "malicious_package")
+        self.assertEqual(by_id["MAL-9999-0300"]["severity"], "unknown")
+        self.assertFalse(by_id["MAL-9999-0300"]["kev"])
 
         # Withdrawn record kept with status=withdrawn and kev=False.
         self.assertEqual(by_id["CVE-9999-0400"]["status"], "withdrawn")
@@ -163,6 +165,38 @@ class IngestRadarTests(unittest.TestCase):
         self.assertEqual(adv["sourceRevisions"], {"ghsa": "2026-12-18", "nvd": "2026-12-20"})
         self.assertEqual(len(adv["sourceLinks"]), 2)
         self.assertEqual(adv["interimMitigation"], "Disable legacy endpoint until patched.")
+
+    def test_version_boundaries_prereleases_and_range_gaps(self) -> None:
+        adv = {
+            "id": "CVE-9999-8888",
+            "status": "active",
+            "kind": "vulnerability",
+            "ecosystem": "npm",
+            "package": "widget",
+            "affectedRange": ">=1.0.0,<1.2.0; >=2.0.0,<2.1.0",
+            "affectedVersions": [],
+            "fixedVersion": "2.1.0",
+        }
+        # Before first introduction -> unaffected.
+        self.assertEqual(ingest_radar.evaluate_version_status(adv, "0.9.9"), "unaffected")
+        # At introduction boundary -> affected.
+        self.assertEqual(ingest_radar.evaluate_version_status(adv, "1.0.0"), "affected")
+        # Gap between affected ranges -> unaffected (must NOT flag everything < 2.1.0!).
+        self.assertEqual(ingest_radar.evaluate_version_status(adv, "1.2.0"), "unaffected")
+        self.assertEqual(ingest_radar.evaluate_version_status(adv, "1.5.0"), "unaffected")
+        # Prerelease before fix -> affected.
+        self.assertEqual(ingest_radar.evaluate_version_status(adv, "2.1.0-alpha.1"), "affected")
+        # At fix boundary -> unaffected.
+        self.assertEqual(ingest_radar.evaluate_version_status(adv, "2.1.0"), "unaffected")
+        # Different ecosystem with same package name -> no match.
+        self.assertEqual(
+            ingest_radar.match_package_version([adv], "PyPI", "widget", "1.0.5"),
+            [],
+        )
+        self.assertEqual(
+            len(ingest_radar.match_package_version([adv], "npm", "widget", "2.1.0-beta.2")),
+            1,
+        )
 
     def test_refuses_truncated_catalog_and_writes_atomically(self) -> None:
         now = dt.datetime(2026, 12, 20, 20, 0, 0, tzinfo=dt.timezone.utc)
