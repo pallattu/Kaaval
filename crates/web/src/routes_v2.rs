@@ -28,6 +28,7 @@ pub const UNKNOWN_DEVICE_POLICY_SETTING: &str = "unknown_device_policy";
 pub const KAAVAL_ROLE_SETTING: &str = "kaaval_role_v1";
 pub const ENDPOINT_SCHEDULE_SETTING: &str = "endpoint_scan_schedule_v1";
 pub const ENDPOINT_DEFS_LAST_UPDATE_SETTING: &str = "endpoint_defs_last_update_unix";
+pub const DEFAULT_DEFS_MANIFEST_URL: &str = "https://kaaval.pallattu.dev/data/kaaval-defs.json";
 
 pub(crate) fn role_display_label(role: &str) -> &'static str {
     match role {
@@ -761,6 +762,148 @@ async fn update_definitions_from_https(
         let _ = store.set_setting(ENDPOINT_DEFS_LAST_UPDATE_SETTING, &now);
     }
     Ok(outcome)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RemoteDefsManifest {
+    pub format: String,
+    pub revision: u64,
+    pub sha256: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DefsSyncOutcome {
+    UpToDate { revision: u64 },
+    Updated { revision: u64, rule_count: usize },
+}
+
+fn json_string_field(raw: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\"");
+    let start = raw.find(&needle)? + needle.len();
+    let rest = raw[start..].trim_start();
+    let after_colon = rest.strip_prefix(':')?.trim_start();
+    let inner = after_colon.strip_prefix('"')?;
+    let mut out = String::new();
+    let mut chars = inner.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => return Some(out),
+            '\\' => out.push(chars.next()?),
+            c => out.push(c),
+        }
+    }
+    None
+}
+
+fn json_u64_field(raw: &str, key: &str) -> Option<u64> {
+    let needle = format!("\"{key}\"");
+    let start = raw.find(&needle)? + needle.len();
+    let rest = raw[start..].trim_start();
+    let after_colon = rest.strip_prefix(':')?.trim_start();
+    let digits: String = after_colon
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    digits.parse::<u64>().ok()
+}
+
+pub(crate) fn parse_defs_manifest(raw: &str) -> Result<RemoteDefsManifest, String> {
+    let format =
+        json_string_field(raw, "format").ok_or_else(|| "Manifest is missing format.".to_owned())?;
+    if format.trim() != kaaval_signatures::FORMAT_MAGIC {
+        return Err(format!("Unsupported definition format '{format}'."));
+    }
+    let revision = json_u64_field(raw, "revision")
+        .ok_or_else(|| "Manifest is missing revision.".to_owned())?;
+    if revision == 0 {
+        return Err("Manifest revision must be at least 1.".to_owned());
+    }
+    let sha256 = json_string_field(raw, "sha256")
+        .ok_or_else(|| "Manifest is missing sha256.".to_owned())?
+        .trim()
+        .to_ascii_lowercase();
+    if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Manifest sha256 must be 64 hex characters.".to_owned());
+    }
+    let url = json_string_field(raw, "url").ok_or_else(|| "Manifest is missing url.".to_owned())?;
+    if !url.trim().starts_with("https://") {
+        return Err("Manifest download URL must use https://.".to_owned());
+    }
+    Ok(RemoteDefsManifest {
+        format,
+        revision,
+        sha256,
+        url: url.trim().to_owned(),
+    })
+}
+
+pub(crate) async fn sync_definitions_from_manifest(
+    state: &WebState,
+    manifest_url: &str,
+) -> Result<DefsSyncOutcome, String> {
+    let active_path = endpoint_defs_path(state)
+        .ok_or_else(|| "Local definition storage is not configured.".to_owned())?;
+    let ca_bundle = crate::https_feed::default_system_ca_bundle()
+        .ok_or_else(|| "No system TLS CA bundle found on this computer.".to_owned())?;
+    let manifest_bytes =
+        crate::https_feed::fetch_https_feed_with_ca(manifest_url, ca_bundle, None).await?;
+    let manifest_text = std::str::from_utf8(&manifest_bytes)
+        .map_err(|_| "Definition manifest is not valid UTF-8.".to_owned())?;
+    let remote = parse_defs_manifest(manifest_text)?;
+
+    let current = kaaval_updater::DefinitionUpdater::new(&active_path).current_revision();
+    if let Some(cur) = current {
+        if cur >= remote.revision {
+            return Ok(DefsSyncOutcome::UpToDate { revision: cur });
+        }
+    }
+    let outcome = update_definitions_from_https(
+        state,
+        &remote.url,
+        ca_bundle,
+        remote.revision,
+        &remote.sha256,
+    )
+    .await?;
+    Ok(DefsSyncOutcome::Updated {
+        revision: outcome.active_revision,
+        rule_count: outcome.rule_count,
+    })
+}
+
+pub(crate) async fn endpoint_defs_check_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<CsrfForm>,
+) -> Response {
+    if !state.is_configured() {
+        return Redirect::to("/setup").into_response();
+    }
+    let Some(session) = current_session(&state, &headers) else {
+        return Redirect::to("/login").into_response();
+    };
+    if !crate::constant_time_eq(session.csrf_token.as_bytes(), form.csrf_token.as_bytes()) {
+        return Redirect::to("/endpoint?error=Session+check+failed").into_response();
+    }
+    match sync_definitions_from_manifest(&state, DEFAULT_DEFS_MANIFEST_URL).await {
+        Ok(DefsSyncOutcome::UpToDate { revision }) => Redirect::to(&format!(
+            "/endpoint?flash={}",
+            pct_encode(&format!("Definitions are up to date (rev {revision})."))
+        ))
+        .into_response(),
+        Ok(DefsSyncOutcome::Updated {
+            revision,
+            rule_count,
+        }) => Redirect::to(&format!(
+            "/endpoint?flash={}",
+            pct_encode(&format!(
+                "Definitions updated to revision {revision} ({rule_count} rules)."
+            ))
+        ))
+        .into_response(),
+        Err(err) => Redirect::to(&format!("/endpoint?error={}", pct_encode(&err))).into_response(),
+    }
 }
 
 pub(crate) async fn endpoint_defs_remote_submit(
@@ -6266,5 +6409,28 @@ mod activity_tests {
             Some(1)
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_defs_manifest_validates_format_https_revision_and_sha256() {
+        let valid_sha = "a".repeat(64);
+        let ok = format!(
+            "{{\"format\":\"KVSIG1\",\"revision\":2,\"sha256\":\"{valid_sha}\",\"url\":\"https://kaaval.pallattu.dev/data/kaaval.kvsig\"}}"
+        );
+        let parsed = parse_defs_manifest(&ok).unwrap();
+        assert_eq!(parsed.revision, 2);
+        assert_eq!(parsed.sha256, valid_sha);
+
+        let insecure = ok.replace("https://", "http://");
+        assert!(parse_defs_manifest(&insecure).is_err());
+
+        let bad_fmt = ok.replace("KVSIG1", "BADFMT");
+        assert!(parse_defs_manifest(&bad_fmt).is_err());
+
+        let short_sha = ok.replace(&valid_sha, "deadbeef");
+        assert!(parse_defs_manifest(&short_sha).is_err());
+
+        let zero_rev = ok.replace("\"revision\":2", "\"revision\":0");
+        assert!(parse_defs_manifest(&zero_rev).is_err());
     }
 }

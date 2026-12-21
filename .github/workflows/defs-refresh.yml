@@ -1,0 +1,31 @@
+name: Endpoint definitions refresh
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "15 6 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  definitions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run offline definition builder unit tests
+        run: python3 -m unittest tests/test_build_defs.py -v
+      - name: Build KVSIG1 malware hash database and manifest
+        run: |
+          REV="$(date -u +%Y%m%d%H)"
+          mkdir -p defs-out
+          python3 scripts/build_defs.py --live --revision "$REV" --max-hashes 50000 \
+            --out-db defs-out/kaaval.kvsig \
+            --out-manifest defs-out/kaaval-defs.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kaaval-defs
+          path: defs-out/
+          retention-days: 14

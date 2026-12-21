@@ -305,6 +305,22 @@ impl WebState {
         }
     }
 
+    /// Spawn a background task checking for verified definition updates separately from DNS feeds.
+    pub fn spawn_defs_updater(self: &Arc<Self>, interval: Duration) {
+        let state = Arc::clone(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            loop {
+                let _ = routes_v2::sync_definitions_from_manifest(
+                    &state,
+                    routes_v2::DEFAULT_DEFS_MANIFEST_URL,
+                )
+                .await;
+                tokio::time::sleep(interval).await;
+            }
+        });
+    }
+
     /// Periodically persist recent DNS activity entries to `activity.db`.
     pub fn spawn_activity_flusher(self: &Arc<Self>, interval: Duration) {
         if self.activity_store.is_none() || self.dns_handle.is_none() {
@@ -603,6 +619,10 @@ pub fn build_router(state: Arc<WebState>) -> Router {
         .route(
             "/endpoint/schedule",
             post(routes_v2::endpoint_schedule_submit),
+        )
+        .route(
+            "/endpoint/defs/check",
+            post(routes_v2::endpoint_defs_check_submit),
         )
         .route(
             "/endpoint/defs/update",

@@ -17,7 +17,17 @@ use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
 
 const MAX_FEED_BYTES: usize = 8 * 1024 * 1024;
-const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
+const FETCH_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Locate the platform's standard TLS root CA bundle without extra dependencies.
+pub fn default_system_ca_bundle() -> Option<&'static Path> {
+    const CANDIDATES: &[&str] = &[
+        "/etc/ssl/cert.pem",
+        "/etc/ssl/certs/ca-certificates.crt",
+        "/etc/pki/tls/certs/ca-bundle.crt",
+    ];
+    CANDIDATES.iter().map(Path::new).find(|p| p.is_file())
+}
 
 /// Parsed components of an `https://` feed URL.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -173,11 +183,50 @@ fn extract_http_ok_body(raw: &[u8]) -> Result<Vec<u8>, String> {
     if !status_line.contains(" 200 ") && !status_line.ends_with(" 200") {
         return Err(format!("Unexpected HTTP status: {status_line}"));
     }
-    let body = &raw[split + 4..];
+    let body_raw = &raw[split + 4..];
+    let is_chunked = head.lines().any(|line| {
+        if let Some((k, v)) = line.split_once(':') {
+            k.trim().eq_ignore_ascii_case("transfer-encoding")
+                && v.to_ascii_lowercase().contains("chunked")
+        } else {
+            false
+        }
+    });
+    let body = if is_chunked {
+        decode_chunked_body(body_raw)?
+    } else {
+        body_raw.to_vec()
+    };
     if body.len() > MAX_FEED_BYTES {
         return Err("Feed body exceeds 8 MiB safety limit.".to_owned());
     }
-    Ok(body.to_vec())
+    Ok(body)
+}
+
+fn decode_chunked_body(mut input: &[u8]) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    loop {
+        let Some(pos) = input.windows(2).position(|w| w == b"\r\n") else {
+            return Err("Malformed chunked HTTP response.".to_owned());
+        };
+        let size_line = std::str::from_utf8(&input[..pos])
+            .map_err(|_| "Malformed chunk size header.".to_owned())?
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim();
+        let size = usize::from_str_radix(size_line, 16)
+            .map_err(|_| "Invalid chunk size hex.".to_owned())?;
+        input = &input[pos + 2..];
+        if size == 0 {
+            return Ok(out);
+        }
+        if input.len() < size + 2 || out.len().saturating_add(size) > MAX_FEED_BYTES {
+            return Err("Truncated or oversized chunked HTTP body.".to_owned());
+        }
+        out.extend_from_slice(&input[..size]);
+        input = &input[size + 2..];
+    }
 }
 
 #[cfg(test)]
@@ -202,5 +251,8 @@ mod tests {
         assert_eq!(extract_http_ok_body(ok).unwrap(), b"bad.example\n");
         let err = b"HTTP/1.1 403 Forbidden\r\n\r\nnope";
         assert!(extract_http_ok_body(err).is_err());
+
+        let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n6\r\nKVSIG1\r\n1\r\n\n\r\n0\r\n\r\n";
+        assert_eq!(extract_http_ok_body(chunked).unwrap(), b"KVSIG1\n");
     }
 }
