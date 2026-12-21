@@ -777,7 +777,7 @@ def page_products() -> str:
         <article class="cap-card">
           <div class="cap-head"><h3><a href="/home/">Kaaval Home</a></h3></div>
           <p>Open-source household DNS filtering, parental controls, device discovery, alerts, and local privacy controls for macOS, Ubuntu, and Raspberry Pi.</p>
-          <p class="cap-status"><span class="badge badge-live">Pre-release (v0.0.1+)</span></p>
+          <p class="cap-status"><span class="badge badge-live">Pre-release (v0.0.3)</span></p>
         </article>
         <article class="cap-card">
           <div class="cap-head"><h3><a href="/radar/">Threat Radar</a></h3></div>
@@ -929,7 +929,7 @@ def page_downloads() -> str:
       <div class="container">
         <p class="section-eyebrow">Installers &amp; checksums</p>
         <h1>Downloads</h1>
-        <p>Prebuilt installers with SHA-256 checksums are published on GitHub Releases. The current published tag is <code>v0.0.1</code> pre-release, with active development on <code>main</code>.</p>
+        <p>Prebuilt installers with SHA-256 checksums are published on GitHub Releases. The current published tag is <code>v0.0.3</code> pre-release, with active development on <code>main</code>.</p>
       </div>
     </section>
 

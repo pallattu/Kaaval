@@ -642,7 +642,7 @@ def main() -> int:
                     parsed = parse_osv_record(v, source_id="openssf-mal")
                     if parsed:
                         parsed["kind"] = "malicious_package"
-                        parsed["severity_label"] = parsed.get("severity_label") or "critical"
+                        parsed["severity_label"] = parsed.get("severity_label") or "unknown"
                         parsed["title"] = sanitize_text(parsed.get("title"))
                         parsed["summary"] = sanitize_text(parsed.get("summary"))[:600]
                         parsed["sourceLinks"] = [

@@ -4655,6 +4655,9 @@ struct ActivityTemplate {
     csrf_token: String,
     enabled: bool,
     total_count: usize,
+    allowed_count: usize,
+    blocked_count: usize,
+    blocked_pct: u64,
     device_options: Vec<ActivityDeviceOption>,
     selected_device: String,
     selected_device_label: String,
@@ -4886,6 +4889,19 @@ fn render_activity_page(
         })
         .collect();
 
+    let allowed_count = filtered
+        .iter()
+        .filter(|e| e.action == Action::Allow)
+        .count();
+    let blocked_count = filtered
+        .iter()
+        .filter(|e| e.action == Action::Block)
+        .count();
+    let filtered_total = allowed_count.saturating_add(blocked_count) as u64;
+    let blocked_pct = (blocked_count as u64)
+        .saturating_mul(100)
+        .checked_div(filtered_total)
+        .unwrap_or(0);
     let grouped_entries = group_activity_by_domain(&filtered, now_unix, utc_offset_secs);
     let grouped_by_device = group_activity_by_device(
         &filtered,
@@ -4940,6 +4956,9 @@ fn render_activity_page(
             csrf_token: session.csrf_token.clone(),
             enabled,
             total_count,
+            allowed_count,
+            blocked_count,
+            blocked_pct,
             device_options,
             selected_device,
             selected_device_label,

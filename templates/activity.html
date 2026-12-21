@@ -47,6 +47,15 @@
     {% endif %}
     | Showing: <strong>{{ entries.len() }}</strong> of {{ total_count }} entries
   </p>
+  {% if allowed_count + blocked_count > 0 %}
+  <div class="ratio-wrap spacer-top">
+    <div class="ratio-meta">
+      <span>Allowed: <strong>{{ allowed_count }}</strong></span>
+      <span>Blocked: <strong>{{ blocked_count }}</strong> ({{ blocked_pct }}%)</span>
+    </div>
+    <progress class="ratio-meter" value="{{ allowed_count }}" max="{{ allowed_count + blocked_count }}">{{ allowed_count }} of {{ allowed_count + blocked_count }} allowed</progress>
+  </div>
+  {% endif %}
   <div class="btn-row spacer-top">
     <form method="post" action="/activity/toggle">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
