@@ -560,6 +560,10 @@ fn run_control_cmd(config_path: &Path, command: &str) -> ExitCode {
     }
 }
 
+fn role_starts_dns(role: Option<&str>) -> bool {
+    !matches!(role.map(str::trim), Some("endpoint") | Some("connect"))
+}
+
 fn run_start(config_path: &Path) -> ExitCode {
     let cfg = match AppConfig::load(config_path) {
         Ok(c) => c,
@@ -593,6 +597,8 @@ fn run_start(config_path: &Path) -> ExitCode {
         overrides: store.load_overrides().unwrap_or_default(),
         utc_offset_secs: initial_utc_offset,
     };
+    let initial_role = store.get_setting("kaaval_role_v1").ok().flatten();
+    let starts_dns = role_starts_dns(initial_role.as_deref());
     let initial_registry = store.load_device_registry_with_policy().ok();
     let initial_rev = snapshot.revision();
     let socket_path = cfg.control_socket_path();
@@ -614,6 +620,70 @@ fn run_start(config_path: &Path) -> ExitCode {
     };
 
     let result = rt.block_on(async move {
+        if !starts_dns {
+            let role_name = initial_role.as_deref().unwrap_or("endpoint").trim();
+            let Some(addr) = web_listen else {
+                println!(
+                    "Role '{role_name}' does not run the local DNS resolver and no web_listen is configured; exiting."
+                );
+                return Ok::<(), String>(());
+            };
+            let tls_configured = web_tls_cert.is_some() && web_tls_key.is_some();
+            let mut web_cfg = WebConfig::loopback(addr.port());
+            web_cfg.bind_addr = addr;
+            web_cfg.allow_lan_admin = web_allow_lan;
+            web_cfg.tls_configured = tls_configured;
+            web_cfg
+                .validate()
+                .map_err(|e| format!("invalid dashboard configuration: {e}"))?;
+            let web_store =
+                Store::open(&db_path).map_err(|e| format!("dashboard database error: {e}"))?;
+            let web_state = Arc::new(
+                WebState::with_dependencies(
+                    web_store,
+                    DEFAULT_SESSION_TTL,
+                    tls_configured,
+                    Arc::new(SystemClock),
+                    None,
+                )
+                .with_endpoint_dir(
+                    db_path
+                        .parent()
+                        .unwrap_or_else(|| Path::new("."))
+                        .join("endpoint"),
+                ),
+            );
+            web_state.spawn_defs_updater(std::time::Duration::from_secs(6 * 3600));
+            let listener = tokio::net::TcpListener::bind(addr)
+                .await
+                .map_err(|e| format!("failed to bind dashboard listener {addr}: {e}"))?;
+            let router = build_router(web_state);
+            if let (Some(cert), Some(key)) = (web_tls_cert, web_tls_key) {
+                println!("Role '{role_name}': DNS resolver skipped; dashboard listening on https://{addr}");
+                let web_task = tokio::spawn(async move {
+                    if let Err(err) =
+                        kaaval_web::serve_tls_listener(listener, router, &cert, &key).await
+                    {
+                        eprintln!("Dashboard TLS error: {err}");
+                    }
+                });
+                tokio::select! {
+                    _ = web_task => {}
+                    _ = tokio::signal::ctrl_c() => {}
+                }
+            } else {
+                println!("Role '{role_name}': DNS resolver skipped; dashboard listening on http://{addr}");
+                let web_task = tokio::spawn(async move {
+                    let _ = kaaval_web::serve_listener(listener, router).await;
+                });
+                tokio::select! {
+                    _ = web_task => {}
+                    _ = tokio::signal::ctrl_c() => {}
+                }
+            }
+            return Ok::<(), String>(());
+        }
+
         let profile_resolver = Arc::new(match initial_registry {
             Some(reg) => DynamicProfileResolver::new(reg),
             None => DynamicProfileResolver::default(),
@@ -757,5 +827,21 @@ fn run_start(config_path: &Path) -> ExitCode {
             eprintln!("{err}");
             ExitCode::from(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod role_tests {
+    use super::role_starts_dns;
+
+    #[test]
+    fn starts_dns_only_for_network_both_or_legacy_unset_roles() {
+        assert!(!role_starts_dns(Some("endpoint")));
+        assert!(!role_starts_dns(Some("connect")));
+        assert!(!role_starts_dns(Some(" endpoint ")));
+        assert!(role_starts_dns(Some("network")));
+        assert!(role_starts_dns(Some("both")));
+        assert!(role_starts_dns(None));
+        assert!(role_starts_dns(Some("")));
     }
 }

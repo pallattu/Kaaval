@@ -1183,17 +1183,10 @@ async fn process_packet(
                 }
             }
         }
-        maybe_record_activity(
-            state,
-            client_ip,
-            profile_id.as_ref(),
-            domain.as_str(),
-            Action::Allow,
-            "Allowed",
-        );
     }
 
     // Step 2: Check cache only after policy allows the request.
+    let domain_for_log = domain.as_str().to_owned();
     let cache_key = CacheKey {
         name: domain,
         record_type: query.query_type,
@@ -1203,6 +1196,14 @@ async fn process_packet(
     if let Ok(mut cache) = state.cache.lock() {
         if let Some(answers) = cache.get(&cache_key, now) {
             state.metrics.cache_hits.fetch_add(1, Ordering::Relaxed);
+            maybe_record_activity(
+                state,
+                client_ip,
+                profile_id.as_ref(),
+                &domain_for_log,
+                Action::Allow,
+                "Allowed (cached)",
+            );
             let mut resp = Message::response(request.metadata.id, OpCode::Query);
             resp.metadata.recursion_desired = request.metadata.recursion_desired;
             resp.metadata.recursion_available = true;
@@ -1224,7 +1225,16 @@ async fn process_packet(
                 state.metrics.record_upstream_outcome(false, now_unix);
             } else {
                 state.metrics.record_upstream_outcome(true, now_unix);
+                // NK-1011: Record Allow only after upstream returns a successful non-empty answer.
                 if msg.metadata.response_code == ResponseCode::NoError && !msg.answers.is_empty() {
+                    maybe_record_activity(
+                        state,
+                        client_ip,
+                        profile_id.as_ref(),
+                        &domain_for_log,
+                        Action::Allow,
+                        "Allowed",
+                    );
                     if let Ok(mut cache) = state.cache.lock() {
                         cache.insert(cache_key, msg.answers.clone(), state.clock.now());
                     }
@@ -1917,5 +1927,79 @@ mod tests {
         let _ = srv_task.await;
         task1.abort();
         task2.abort();
+    }
+
+    #[tokio::test]
+    async fn allow_activity_recorded_only_after_non_empty_upstream_answer() {
+        // Fake upstream: SERVFAIL for fail.example, empty NOERROR for empty.example,
+        // NOERROR + A record for ok.example.
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let up_addr = sock.local_addr().unwrap();
+        let up_task = tokio::spawn(async move {
+            let mut buf = [0u8; 512];
+            for _ in 0..4 {
+                let Ok(Ok((len, peer))) =
+                    timeout(Duration::from_secs(2), sock.recv_from(&mut buf)).await
+                else {
+                    break;
+                };
+                let req = Message::from_bytes(&buf[..len]).unwrap();
+                let q = req.queries[0].clone();
+                let name = q.name.to_ascii();
+                let resp = if name.contains("fail.example") {
+                    build_error_response(req.metadata.id, Some(&q), ResponseCode::ServFail)
+                } else if name.contains("empty.example") {
+                    let mut m = Message::response(req.metadata.id, OpCode::Query);
+                    m.metadata.response_code = ResponseCode::NoError;
+                    m.add_query(q);
+                    m
+                } else {
+                    build_rewrite_response(&req, &q, IpAddr::V4(Ipv4Addr::new(192, 0, 2, 55)), 60)
+                };
+                let _ = sock.send_to(&encode_message(&resp).unwrap(), peer).await;
+            }
+        });
+
+        let mut cfg = DnsConfig::loopback(0, vec![up_addr]);
+        cfg.upstream.max_retries = 0;
+        let server = DnsServer::bind(cfg, PolicySnapshot::allow_all())
+            .await
+            .unwrap();
+        let handle = server.handle();
+        let srv_addr = handle.local_addr();
+        let srv_task = tokio::spawn(async move { server.serve().await });
+
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut buf = [0u8; 512];
+        for (id, domain) in [
+            (1, "fail.example."),
+            (2, "empty.example."),
+            (3, "ok.example."),
+        ] {
+            let mut q = Message::new(id, MessageType::Query, OpCode::Query);
+            q.add_query(Query::query(
+                Name::from_ascii(domain).unwrap(),
+                RecordType::A,
+            ));
+            client
+                .send_to(&encode_message(&q).unwrap(), srv_addr)
+                .await
+                .unwrap();
+            let _ = timeout(Duration::from_secs(2), client.recv_from(&mut buf))
+                .await
+                .unwrap()
+                .unwrap();
+        }
+
+        let log = handle.activity_log();
+        assert!(log.iter().all(|e| !e.domain.contains("fail.example")));
+        assert!(log.iter().all(|e| !e.domain.contains("empty.example")));
+        assert!(log
+            .iter()
+            .any(|e| e.domain == "ok.example" && e.action == Action::Allow));
+
+        handle.shutdown();
+        let _ = srv_task.await;
+        up_task.abort();
     }
 }

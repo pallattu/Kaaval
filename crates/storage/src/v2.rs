@@ -502,3 +502,34 @@ pub(crate) fn sync_profiles_preserving_fks(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod policy_registry_tests {
+    use crate::Store;
+
+    #[test]
+    fn load_device_registry_with_policy_preserves_block_all_and_loopback_safeguard() {
+        let mut store = Store::open_in_memory().unwrap();
+        let default_reg = store.load_device_registry_with_policy().unwrap();
+        assert!(
+            !default_reg
+                .resolve_client("192.0.2.99".parse().unwrap())
+                .block_all
+        );
+
+        store
+            .set_setting("unknown_device_policy", "block_all")
+            .unwrap();
+        let block_reg = store.load_device_registry_with_policy().unwrap();
+        assert!(
+            block_reg
+                .resolve_client("192.0.2.99".parse().unwrap())
+                .block_all
+        );
+        assert!(
+            !block_reg
+                .resolve_client("127.0.0.1".parse().unwrap())
+                .block_all
+        );
+    }
+}

@@ -2316,6 +2316,128 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn backup_restore_reloads_lists_and_clears_sessions_and_idle_flush_prunes_activity() {
+        use kaaval_core::DomainName;
+        use kaaval_policy::lists::{ListCategory, ListMetadata, ManagedList};
+        let dir = std::env::temp_dir().join(format!("kaaval-nk1017-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("kaaval.db");
+        let backup_path = dir.join("backup.db");
+
+        // NK-1017: Save list blocking a.example, back up, replace with b.example, restore -> a.example active.
+        let mut store = Store::open(&db_path).unwrap();
+        let mut m1 = ManagedList::new();
+        m1.try_import(
+            ListMetadata {
+                id: "sec".to_owned(),
+                category: ListCategory::Malware,
+                source_name: "test".to_owned(),
+                version: 1,
+                license: "MIT".to_owned(),
+                updated_at_unix: 100,
+                max_age_secs: 86_400,
+            },
+            "a.example\n",
+            Vec::new(),
+        )
+        .unwrap();
+        let mut map1 = std::collections::BTreeMap::new();
+        map1.insert("sec".to_owned(), m1);
+        store
+            .set_setting(
+                security_store::IMPORTED_LISTS_SETTING,
+                &security_store::serialize_lists(&map1),
+            )
+            .unwrap();
+        store.backup_to(&backup_path).unwrap();
+
+        let mut m2 = ManagedList::new();
+        m2.try_import(
+            ListMetadata {
+                id: "sec".to_owned(),
+                category: ListCategory::Malware,
+                source_name: "test".to_owned(),
+                version: 2,
+                license: "MIT".to_owned(),
+                updated_at_unix: 200,
+                max_age_secs: 86_400,
+            },
+            "b.example\n",
+            Vec::new(),
+        )
+        .unwrap();
+        let mut map2 = std::collections::BTreeMap::new();
+        map2.insert("sec".to_owned(), m2);
+        store
+            .set_setting(
+                security_store::IMPORTED_LISTS_SETTING,
+                &security_store::serialize_lists(&map2),
+            )
+            .unwrap();
+
+        let dom_a = DomainName::parse("a.example").unwrap();
+        let dom_b = DomainName::parse("b.example").unwrap();
+        let state = WebState::new(store, Duration::from_secs(3600), false);
+        assert!(state.lists.lock().unwrap()["sec"]
+            .active()
+            .unwrap()
+            .matches(&dom_b));
+        state
+            .store
+            .lock()
+            .unwrap()
+            .restore_from(&backup_path)
+            .unwrap();
+        state.reload_lists_from_store();
+        let active = state.lists.lock().unwrap();
+        assert!(active["sec"].active().unwrap().matches(&dom_a));
+        assert!(!active["sec"].active().unwrap().matches(&dom_b));
+        drop(active);
+
+        // NK-1019: Idle flush_activity_to_store() prunes expired rows even with no dns_handle traffic.
+        let mut act = kaaval_storage::ActivityStore::open_in_memory().unwrap();
+        let old_ts =
+            state.wall_clock.unix_secs() - kaaval_storage::DEFAULT_ACTIVITY_RETENTION_SECS - 120;
+        act.record_batch(
+            &[kaaval_storage::StoredActivityEntry {
+                node_id: "n1".to_owned(),
+                timestamp_unix: old_ts,
+                client_ip: "192.0.2.5".to_owned(),
+                profile_id: None,
+                domain: "expired.example".to_owned(),
+                action: "allow".to_owned(),
+                reason: "Allowed".to_owned(),
+            }],
+            old_ts,
+            kaaval_storage::DEFAULT_ACTIVITY_RETENTION_SECS * 2,
+            100,
+        )
+        .unwrap();
+        assert_eq!(act.count().unwrap(), 1);
+        let state_act = WebState::new(
+            Store::open_in_memory().unwrap(),
+            Duration::from_secs(60),
+            false,
+        )
+        .with_activity_store(act);
+        state_act.flush_activity_to_store();
+        assert_eq!(
+            state_act
+                .activity_store
+                .as_ref()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .count()
+                .unwrap(),
+            0
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     async fn raw_http(addr: SocketAddr, request: &str) -> String {
         let mut stream = TcpStream::connect(addr).await.unwrap();
         stream.write_all(request.as_bytes()).await.unwrap();
