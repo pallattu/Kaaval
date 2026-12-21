@@ -744,7 +744,10 @@ fn read_dns_name(packet: &[u8], mut pos: usize, depth: u8) -> Option<String> {
 fn read_os_neighbor_table() -> Vec<DiscoveredDevice> {
     #[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "openbsd"))]
     {
-        if let Ok(output) = Command::new("netstat").args(["-rn", "-f", "inet"]).output() {
+        if let Ok(output) = Command::new("/usr/sbin/netstat")
+            .args(["-rn", "-f", "inet"])
+            .output()
+        {
             if output.status.success() && !output.stdout.is_empty() {
                 let found = parse_macos_netstat(&String::from_utf8_lossy(&output.stdout));
                 if !found.is_empty() {

@@ -703,11 +703,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "kaaval-scanner"
+version = "0.0.2"
+dependencies = [
+ "kaaval-signatures",
+]
+
+[[package]]
 name = "kaaval-scheduler"
 version = "0.0.2"
 dependencies = [
  "kaaval-core",
 ]
+
+[[package]]
+name = "kaaval-signatures"
+version = "0.0.2"
 
 [[package]]
 name = "kaaval-storage"

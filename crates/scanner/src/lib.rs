@@ -1,0 +1,338 @@
+//! Bounded offline file and directory scanner (`NK-963`).
+//!
+//! Uses only the Rust standard library and `kaaval-signatures` (`NK-962`).
+//! Never executes scanned files, never follows symlinks into cycles, and marks
+//! coverage incomplete whenever any file is skipped or scanning is cancelled.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use kaaval_signatures::{SignatureDb, SignatureMatch};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScanLimits {
+    pub max_files: usize,
+    pub max_file_bytes: u64,
+    pub max_depth: usize,
+}
+
+impl Default for ScanLimits {
+    fn default() -> Self {
+        Self {
+            max_files: 25_000,
+            max_file_bytes: 32 * 1024 * 1024,
+            max_depth: 16,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SkippedReason {
+    Symlink,
+    TooLarge { size: u64, limit: u64 },
+    Unreadable(String),
+    NotRegularFile,
+    DepthLimit,
+    FileLimit,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedEntry {
+    pub path: PathBuf,
+    pub reason: SkippedReason,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MatchEntry {
+    pub path: PathBuf,
+    pub finding: SignatureMatch,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScanProgress {
+    pub files_scanned: usize,
+    pub current_path: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScanReport {
+    pub db_revision: u64,
+    pub files_scanned: usize,
+    pub matches: Vec<MatchEntry>,
+    pub skipped: Vec<SkippedEntry>,
+    pub cancelled: bool,
+    pub incomplete: bool,
+}
+
+impl ScanReport {
+    pub fn is_clean(&self) -> bool {
+        !self.incomplete && !self.cancelled && self.matches.is_empty()
+    }
+}
+
+/// Scan a file or directory tree without executing file contents or following symlinks.
+pub fn scan_path<F>(
+    root: &Path,
+    db: &SignatureDb,
+    limits: &ScanLimits,
+    cancel: &AtomicBool,
+    mut on_progress: F,
+) -> ScanReport
+where
+    F: FnMut(&ScanProgress),
+{
+    let mut report = ScanReport {
+        db_revision: db.revision,
+        files_scanned: 0,
+        matches: Vec::new(),
+        skipped: Vec::new(),
+        cancelled: false,
+        incomplete: false,
+    };
+
+    let mut stack: Vec<(PathBuf, usize)> = vec![(root.to_path_buf(), 0)];
+
+    while let Some((path, depth)) = stack.pop() {
+        if cancel.load(Ordering::Relaxed) {
+            report.cancelled = true;
+            report.incomplete = true;
+            break;
+        }
+
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(m) => m,
+            Err(err) => {
+                report.skipped.push(SkippedEntry {
+                    path,
+                    reason: SkippedReason::Unreadable(err.to_string()),
+                });
+                report.incomplete = true;
+                continue;
+            }
+        };
+
+        if meta.file_type().is_symlink() {
+            report.skipped.push(SkippedEntry {
+                path,
+                reason: SkippedReason::Symlink,
+            });
+            report.incomplete = true;
+            continue;
+        }
+
+        if meta.is_dir() {
+            if depth >= limits.max_depth {
+                report.skipped.push(SkippedEntry {
+                    path,
+                    reason: SkippedReason::DepthLimit,
+                });
+                report.incomplete = true;
+                continue;
+            }
+            let entries = match fs::read_dir(&path) {
+                Ok(iter) => iter,
+                Err(err) => {
+                    report.skipped.push(SkippedEntry {
+                        path,
+                        reason: SkippedReason::Unreadable(err.to_string()),
+                    });
+                    report.incomplete = true;
+                    continue;
+                }
+            };
+            let mut children = Vec::new();
+            for entry in entries {
+                match entry {
+                    Ok(e) => children.push(e.path()),
+                    Err(err) => {
+                        report.skipped.push(SkippedEntry {
+                            path: path.clone(),
+                            reason: SkippedReason::Unreadable(err.to_string()),
+                        });
+                        report.incomplete = true;
+                    }
+                }
+            }
+            // Deterministic traversal order.
+            children.sort();
+            for child in children.into_iter().rev() {
+                stack.push((child, depth + 1));
+            }
+            continue;
+        }
+
+        if !meta.is_file() {
+            report.skipped.push(SkippedEntry {
+                path,
+                reason: SkippedReason::NotRegularFile,
+            });
+            report.incomplete = true;
+            continue;
+        }
+
+        if report.files_scanned >= limits.max_files {
+            report.skipped.push(SkippedEntry {
+                path,
+                reason: SkippedReason::FileLimit,
+            });
+            report.incomplete = true;
+            continue;
+        }
+
+        let size = meta.len();
+        if size > limits.max_file_bytes {
+            report.skipped.push(SkippedEntry {
+                path,
+                reason: SkippedReason::TooLarge {
+                    size,
+                    limit: limits.max_file_bytes,
+                },
+            });
+            report.incomplete = true;
+            continue;
+        }
+
+        let bytes = match fs::read(&path) {
+            Ok(b) => b,
+            Err(err) => {
+                report.skipped.push(SkippedEntry {
+                    path,
+                    reason: SkippedReason::Unreadable(err.to_string()),
+                });
+                report.incomplete = true;
+                continue;
+            }
+        };
+
+        report.files_scanned += 1;
+        on_progress(&ScanProgress {
+            files_scanned: report.files_scanned,
+            current_path: path.clone(),
+        });
+
+        if let Some(finding) = db.match_bytes(&bytes) {
+            report.matches.push(MatchEntry { path, finding });
+        }
+    }
+
+    report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("kaaval-scanner-{tag}-{nanos}"));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    fn test_db() -> SignatureDb {
+        // Hex for "KAAVAL-SYNTHETIC-TEST"
+        let db_text = "KVSIG1\nrevision=3\nrule\tKVL-SYNTH-1\tmedium\tSynthetic\t4b414156414c2d53594e5448455449432d54455354\n";
+        SignatureDb::parse(db_text).expect("valid test db")
+    }
+
+    #[test]
+    fn scans_clean_and_synthetic_match_files() {
+        let dir = temp_dir("match");
+        fs::write(dir.join("benign.txt"), b"hello household").expect("write");
+        fs::write(dir.join("marker.txt"), b"xx KAAVAL-SYNTHETIC-TEST yy").expect("write");
+
+        let db = test_db();
+        let cancel = AtomicBool::new(false);
+        let mut progress_count = 0usize;
+        let report = scan_path(&dir, &db, &ScanLimits::default(), &cancel, |_| {
+            progress_count += 1;
+        });
+
+        assert_eq!(report.files_scanned, 2);
+        assert_eq!(progress_count, 2);
+        assert!(!report.incomplete);
+        assert!(!report.cancelled);
+        assert_eq!(report.matches.len(), 1);
+        assert_eq!(report.matches[0].finding.rule_id, "KVL-SYNTH-1");
+        assert!(!report.is_clean());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn skips_oversized_and_missing_paths_and_marks_incomplete() {
+        let dir = temp_dir("limits");
+        fs::write(dir.join("big.bin"), vec![b'a'; 64]).expect("write");
+
+        let db = test_db();
+        let limits = ScanLimits {
+            max_files: 10,
+            max_file_bytes: 16,
+            max_depth: 4,
+        };
+        let cancel = AtomicBool::new(false);
+        let report = scan_path(&dir, &db, &limits, &cancel, |_| {});
+
+        assert_eq!(report.files_scanned, 0);
+        assert!(report.incomplete);
+        assert!(!report.is_clean());
+        assert!(matches!(
+            report.skipped[0].reason,
+            SkippedReason::TooLarge {
+                size: 64,
+                limit: 16
+            }
+        ));
+
+        let missing = scan_path(&dir.join("does-not-exist"), &db, &limits, &cancel, |_| {});
+        assert!(missing.incomplete);
+        assert!(!missing.is_clean());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn honors_cancellation_without_claiming_clean() {
+        let dir = temp_dir("cancel");
+        fs::write(dir.join("a.txt"), b"clean").expect("write");
+
+        let db = test_db();
+        let cancel = AtomicBool::new(true);
+        let report = scan_path(&dir, &db, &ScanLimits::default(), &cancel, |_| {});
+
+        assert!(report.cancelled);
+        assert!(report.incomplete);
+        assert!(!report.is_clean());
+        assert_eq!(report.files_scanned, 0);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn skips_symlink_cycle_safely() {
+        let dir = temp_dir("symlink");
+        fs::write(dir.join("ok.txt"), b"benign").expect("write");
+        let loop_link = dir.join("self_loop");
+        std::os::unix::fs::symlink(&dir, &loop_link).expect("symlink");
+
+        let db = test_db();
+        let cancel = AtomicBool::new(false);
+        let report = scan_path(&dir, &db, &ScanLimits::default(), &cancel, |_| {});
+
+        assert_eq!(report.files_scanned, 1);
+        assert!(report.incomplete);
+        assert!(!report.is_clean());
+        assert!(report
+            .skipped
+            .iter()
+            .any(|s| s.reason == SkippedReason::Symlink));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

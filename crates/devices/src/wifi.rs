@@ -182,7 +182,7 @@ pub fn inspect_network_overview(local_ip: Option<Ipv4Addr>) -> NetworkOverview {
 fn detect_interface_and_prefix(local_ip: Ipv4Addr) -> (Option<String>, Option<u8>) {
     #[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "openbsd"))]
     {
-        if let Ok(out) = Command::new("ifconfig").output() {
+        if let Ok(out) = Command::new("/sbin/ifconfig").output() {
             if out.status.success() {
                 if let Some((iface, prefix)) =
                     parse_macos_ifconfig_subnet(&String::from_utf8_lossy(&out.stdout), local_ip)
@@ -220,7 +220,7 @@ fn detect_interface_and_prefix(local_ip: Ipv4Addr) -> (Option<String>, Option<u8
 fn detect_default_gateway() -> Option<Ipv4Addr> {
     #[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "openbsd"))]
     {
-        let out = Command::new("netstat")
+        let out = Command::new("/usr/sbin/netstat")
             .args(["-rn", "-f", "inet"])
             .output()
             .ok()?;
