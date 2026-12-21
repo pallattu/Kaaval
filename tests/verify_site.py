@@ -35,8 +35,9 @@ def fail(msg: str) -> None:
 
 def main() -> None:
     catalog = json.loads((SITE / "data" / "advisories.json").read_text(encoding="utf-8"))
-    if catalog.get("catalogMode") != "synthetic-demo":
-        fail("Expected synthetic-demo catalogMode until live ingestion is enabled")
+    mode = catalog.get("catalogMode")
+    if mode not in ("synthetic-demo", "live"):
+        fail(f"Unexpected catalogMode: {mode}")
 
     # Verify alias deduplication and active vs withdrawn separation.
     seen_ids: set[str] = set()
@@ -54,7 +55,9 @@ def main() -> None:
 
     active = [a for a in catalog["advisories"] if a["status"] == "active"]
     withdrawn = [a for a in catalog["advisories"] if a["status"] == "withdrawn"]
-    if not withdrawn:
+    if not active:
+        fail("Expected at least one active advisory")
+    if mode == "synthetic-demo" and not withdrawn:
         fail("Expected at least one withdrawn synthetic record for NK-999")
     if any(a["kev"] for a in withdrawn):
         fail("Withdrawn record must not be flagged KEV")
@@ -135,7 +138,7 @@ def main() -> None:
         fail("/api/v1/advisories.json does not match /data/advisories.json")
 
     print(
-        f"PASS: {len(html_files)} HTML pages, {len(active)} active + {len(withdrawn)} withdrawn synthetic advisories, "
+        f"PASS: {len(html_files)} HTML pages, {len(active)} active + {len(withdrawn)} withdrawn {mode} advisories, "
         f"{len(sitemap_locs)} sitemap URLs, zero broken links, strict CSP assets."
     )
 

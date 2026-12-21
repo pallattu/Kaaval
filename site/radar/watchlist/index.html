@@ -70,8 +70,7 @@
         <h1>Technology Watchlist</h1>
         <p>Save packages, frameworks, or AI tools strictly in this browser's <code>localStorage</code>. Nothing is uploaded, no account is needed, and this page is excluded from search indexing.</p>
     <div class="notice-banner" role="note">
-      <div><strong>Sample preview data:</strong> Records shown here use reserved demo IDs (<code>CVE-9999-*</code>, <code>MAL-9999-*</code>, <code>AI-9999-*</code>) while live NVD, OSV, GHSA, CISA KEV, FIRST EPSS, and OpenSSF feeds are being connected.</div>
-      <a href="/docs/#radar-methodology">Methodology</a>
+      <div><strong>Live public feed snapshot:</strong> Showing real advisories fetched from CISA KEV, FIRST EPSS, and OSV.dev (generated <code>2026-12-21T05:30:23Z</code>). Check upstream links on each advisory for vendor patches.</div>
     </div>
       </div>
     </section>
@@ -92,7 +91,7 @@
           </div>
           <div class="filter-field">
             <label for="wl-name">Technology or package name</label>
-            <input id="wl-name" name="name" type="text" required placeholder="e.g. Spring Boot, React, demo-spring-gateway, Cursor">
+            <input id="wl-name" name="name" type="text" required placeholder="e.g. lodash, requests, log4j-core, hyper">
           </div>
           <div class="filter-field">
             <label for="wl-ver">Version (optional)</label>
@@ -107,7 +106,7 @@
         </div>
         <div class="watchlist-items" data-watchlist-items></div>
 
-        <h2>Sample catalog matches</h2>
+        <h2>Catalog matches</h2>
         <div class="advisory-list" data-watchlist-matches></div>
       </div>
     </section>

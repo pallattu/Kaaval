@@ -1,4 +1,4 @@
-name: Threat Radar snapshot check
+name: Threat Radar snapshot refresh
 on:
   workflow_dispatch:
   schedule:
@@ -17,16 +17,14 @@ jobs:
           persist-credentials: false
       - name: Run offline normalizer unit tests
         run: python3 -m unittest tests/test_ingest_radar.py -v
+      - name: Fetch live CISA KEV, FIRST EPSS, and OSV.dev snapshot
+        run: python3 scripts/ingest_radar.py --live-kev-epss --out site/data/advisories.json
+      - name: Rebuild static site from refreshed snapshot
+        run: python3 scripts/build_site.py
       - name: Validate static site integrity
         run: python3 tests/verify_site.py
-      - name: Build live CISA KEV + FIRST EPSS snapshot artifact
-        if: github.event_name == 'workflow_dispatch'
-        run: |
-          mkdir -p radar-out
-          python3 scripts/ingest_radar.py --live-kev-epss --out radar-out/advisories.json
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'workflow_dispatch'
         with:
-          name: radar-snapshot
-          path: radar-out/advisories.json
+          name: radar-site-snapshot
+          path: site/
           retention-days: 7

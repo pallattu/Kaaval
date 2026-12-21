@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import sys
 import unittest
 from pathlib import Path
@@ -16,7 +15,44 @@ import build_briefing  # noqa: E402
 
 class BriefingTests(unittest.TestCase):
     def test_deduplicates_filters_urgent_and_respects_watchlist(self) -> None:
-        catalog = json.loads((ROOT / "site" / "data" / "advisories.json").read_text(encoding="utf-8"))
+        catalog = {
+            "generatedAt": "2026-12-20T20:00:00Z",
+            "advisories": [
+                {
+                    "id": "CVE-9999-1001",
+                    "status": "active",
+                    "title": "Spring Gateway Auth Bypass",
+                    "technology": "spring",
+                    "package": "demo-spring-gateway",
+                    "vendor": "Demo",
+                    "severity": "critical",
+                    "kev": True,
+                    "fixedVersion": "3.2.7",
+                },
+                {
+                    "id": "CVE-9999-1002",
+                    "status": "active",
+                    "title": "React Fetch Issue",
+                    "technology": "react",
+                    "package": "example-react-fetch",
+                    "vendor": "Demo",
+                    "severity": "medium",
+                    "kev": False,
+                    "fixedVersion": "1.6.3",
+                },
+                {
+                    "id": "CVE-9999-1005",
+                    "status": "withdrawn",
+                    "title": "Withdrawn Spring Record",
+                    "technology": "spring",
+                    "package": "demo-spring-gateway",
+                    "vendor": "Demo",
+                    "severity": "high",
+                    "kev": False,
+                    "fixedVersion": None,
+                },
+            ],
+        }
         wl = [{"name": "spring"}, {"name": "react"}]
 
         first = build_briefing.build_briefing(catalog=catalog, watchlist=wl, seen_ids=set())

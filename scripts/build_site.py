@@ -456,7 +456,7 @@ def page_cve_index() -> str:
         <form id="cve-search-form" class="filter-bar" role="search">
           <div class="filter-field">
             <label for="f-q">Query (ID, alias, package, version)</label>
-            <input id="f-q" name="q" type="search" placeholder="e.g. CVE-9999-1001, GHSA-demo-1001-aaaa, 3.2.7">
+            <input id="f-q" name="q" type="search" placeholder="e.g. CVE-2026-155117, lodash, requests">
           </div>
           <div class="filter-field">
             <label for="f-eco">Ecosystem</label>
@@ -520,7 +520,22 @@ def page_cve_index() -> str:
     </section>"""
 
 
-def page_advisory_detail(adv: dict) -> str:
+def catalog_notice(catalog: dict) -> str:
+    if catalog.get("catalogMode") == "live":
+        gen = esc(catalog.get("generatedAt", ""))
+        return (
+            '    <div class="notice-banner" role="note">\n'
+            f'      <div><strong>Live public feed snapshot:</strong> Showing real advisories fetched from CISA KEV, FIRST EPSS, and OSV.dev (generated <code>{gen}</code>). Check upstream links on each advisory for vendor patches.</div>\n'
+            '    </div>'
+        )
+    return (
+        '    <div class="notice-banner" role="note">\n'
+        '      <div><strong>Sample preview data:</strong> Records shown here use reserved demo IDs (<code>CVE-9999-*</code>, <code>MAL-9999-*</code>, <code>AI-9999-*</code>) while live feeds are being connected.</div>\n'
+        '    </div>'
+    )
+
+
+def page_advisory_detail(adv: dict, notice_html: str) -> str:
     aliases_html = ", ".join(f"<code>{esc(a)}</code>" for a in adv.get("aliases", [adv["id"]]))
     withdrawn_banner = ""
     if adv["status"] == "withdrawn":
@@ -545,13 +560,25 @@ def page_advisory_detail(adv: dict) -> str:
     ai_tools_row = (
         f"<dt>Tracked AI tools</dt><dd>{esc(', '.join(adv['aiTools']))}</dd>" if adv.get("aiTools") else ""
     )
+    links = adv.get("sourceLinks") or []
+    links_html = (
+        "<dt>Upstream sources</dt><dd>"
+        + ", ".join(
+            f'<a href="{esc(l["url"])}" rel="noopener noreferrer">{esc(l["label"])}</a>'
+            for l in links
+            if isinstance(l, dict) and l.get("url", "").startswith("https://")
+        )
+        + "</dd>"
+        if links
+        else ""
+    )
 
     return f"""    <section class="page-hero">
       <div class="container">
         <p class="crumb"><a href="/radar/">Threat Radar</a> / <a href="/cve/">Vulnerabilities</a> / {esc(adv['id'])}</p>
         <h1>{esc(adv['id'])}: {esc(adv['title'])}</h1>
         <p>{esc(adv['summary'])}</p>
-{SAMPLE_NOTICE}
+{notice_html}
 {withdrawn_banner}      </div>
     </section>
 
@@ -601,6 +628,7 @@ def page_advisory_detail(adv: dict) -> str:
             {ai_tools_row}
             <dt>Published / Updated</dt><dd>{esc(adv['published'])} / {esc(adv['updated'])}</dd>
             <dt>Sources</dt><dd>{esc(', '.join(s.upper() for s in adv.get('sources', [])))}</dd>
+            {links_html}
           </dl>
         </aside>
       </div>
@@ -631,7 +659,7 @@ def page_supply_chain() -> str:
           </div>
           <div class="filter-field">
             <label for="pkg-name">Exact package name</label>
-            <input id="pkg-name" name="package" type="text" placeholder="e.g. demo-lodsh-utils or example-react-fetch">
+            <input id="pkg-name" name="package" type="text" placeholder="e.g. lodash or requests">
           </div>
           <div class="filter-field">
             <label for="pkg-ver">Version (optional)</label>
@@ -649,7 +677,7 @@ def page_supply_chain() -> str:
           <p class="hint">Paste lines from a <code>requirements.txt</code>, <code>package.json</code>, SPDX, or CycloneDX JSON inventory. Parsing runs strictly inside your browser; no package lists or files leave this device.</p>
           <form id="sbom-form" style="display:flex;flex-direction:column;gap:0.75rem;margin-block-start:0.9rem">
             <label for="sbom-input" class="visually-hidden">Paste lockfile or SBOM content</label>
-            <textarea id="sbom-input" name="inventory" rows="6" placeholder="Example:&#10;example-react-fetch==1.6.2&#10;demo-lodsh-utils@0.0.1" style="inline-size:100%;padding:0.7rem;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface-muted);color:var(--text);font-family:var(--font-mono);font-size:0.88rem"></textarea>
+            <textarea id="sbom-input" name="inventory" rows="6" placeholder="Example:&#10;requests==2.31.0&#10;lodash@4.17.20" style="inline-size:100%;padding:0.7rem;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface-muted);color:var(--text);font-family:var(--font-mono);font-size:0.88rem"></textarea>
             <div class="filter-actions">
               <button type="submit" class="btn btn-primary">Compare locally</button>
               <button type="button" class="btn btn-secondary" id="sbom-clear">Clear</button>
@@ -975,7 +1003,7 @@ def page_watchlist() -> str:
           </div>
           <div class="filter-field">
             <label for="wl-name">Technology or package name</label>
-            <input id="wl-name" name="name" type="text" required placeholder="e.g. Spring Boot, React, demo-spring-gateway, Cursor">
+            <input id="wl-name" name="name" type="text" required placeholder="e.g. lodash, requests, log4j-core, hyper">
           </div>
           <div class="filter-field">
             <label for="wl-ver">Version (optional)</label>
@@ -1041,6 +1069,20 @@ def main() -> None:
 
     sitemap_urls: list[str] = []
     for rel, canonical, nav, title, desc, body, noindex, radar_js in pages:
+        notice = catalog_notice(catalog)
+        is_live = catalog.get("catalogMode") == "live"
+        body = body.replace(SAMPLE_NOTICE, notice)
+        if is_live:
+            body = (
+                body.replace("Synthetic preview", "Live feed snapshot")
+                .replace("Loading sample advisories...", "Loading live advisories...")
+                .replace("Sample package advisories", "Package advisories")
+                .replace("Sample catalog matches", "Catalog matches")
+                .replace(
+                    "Not yet. Current Radar and CVE pages run on a clearly labeled sample preview (<code>CVE-9999-*</code>) while live advisory feed ingestion is being connected.",
+                    "Yes. Threat Radar, Vulnerabilities, and Package Lookup currently serve live public snapshots from CISA KEV, FIRST EPSS, and OSV.dev.",
+                )
+            )
         write_page(
             rel,
             render_layout(
@@ -1056,6 +1098,15 @@ def main() -> None:
         if not noindex:
             sitemap_urls.append(f"{BASE_URL}{canonical}")
 
+    import shutil
+
+    cve_root = SITE / "cve"
+    if cve_root.is_dir():
+        for child in list(cve_root.iterdir()):
+            if child.is_dir() and child.name.startswith(("CVE-", "MAL-", "GHSA-", "OSV-", "AI-")):
+                shutil.rmtree(child)
+
+    notice = catalog_notice(catalog)
     for adv in catalog["advisories"]:
         adv_id = adv["id"]
         canonical = f"/cve/{quote(adv_id)}/"
@@ -1066,7 +1117,7 @@ def main() -> None:
                 description=adv["summary"],
                 canonical_path=canonical,
                 active_nav="cve",
-                body_html=page_advisory_detail(adv),
+                body_html=page_advisory_detail(adv, notice),
                 noindex=False,
                 include_radar_js=True,
             ),

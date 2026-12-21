@@ -69,8 +69,7 @@
         <h1>Vulnerabilities &amp; Advisory Search</h1>
         <p>Search deduplicated CVE, GHSA, and OSV records by ID, alias, package, version, vendor, framework, or AI tool. Filters update the URL so every public search is shareable.</p>
     <div class="notice-banner" role="note">
-      <div><strong>Sample preview data:</strong> Records shown here use reserved demo IDs (<code>CVE-9999-*</code>, <code>MAL-9999-*</code>, <code>AI-9999-*</code>) while live NVD, OSV, GHSA, CISA KEV, FIRST EPSS, and OpenSSF feeds are being connected.</div>
-      <a href="/docs/#radar-methodology">Methodology</a>
+      <div><strong>Live public feed snapshot:</strong> Showing real advisories fetched from CISA KEV, FIRST EPSS, and OSV.dev (generated <code>2026-12-21T05:30:23Z</code>). Check upstream links on each advisory for vendor patches.</div>
     </div>
         <div class="notice-banner notice-stale" data-stale-banner hidden></div>
       </div>
@@ -81,7 +80,7 @@
         <form id="cve-search-form" class="filter-bar" role="search">
           <div class="filter-field">
             <label for="f-q">Query (ID, alias, package, version)</label>
-            <input id="f-q" name="q" type="search" placeholder="e.g. CVE-9999-1001, GHSA-demo-1001-aaaa, 3.2.7">
+            <input id="f-q" name="q" type="search" placeholder="e.g. CVE-2026-155117, lodash, requests">
           </div>
           <div class="filter-field">
             <label for="f-eco">Ecosystem</label>

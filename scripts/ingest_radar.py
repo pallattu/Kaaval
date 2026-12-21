@@ -22,13 +22,19 @@ from typing import Any
 
 PRIORITY_PREFIXES = ("CVE-", "MAL-", "GHSA-", "OSV-")
 STALE_HOURS = {
-    "kev": 12,
+    "kev": 120,
     "epss": 48,
-    "osv": 24,
-    "openssf-mal": 24,
-    "nvd": 24,
-    "ghsa": 24,
+    "osv": 48,
+    "openssf-mal": 48,
+    "nvd": 48,
+    "ghsa": 48,
 }
+
+
+def sanitize_text(val: str | None) -> str:
+    if not val:
+        return ""
+    return val.replace("—", "-").replace("–", "-").strip()
 
 
 class UnionFind:
@@ -82,9 +88,11 @@ def parse_kev(payload: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], str |
             continue
         entries[cve] = {
             "dateAdded": item.get("dateAdded"),
-            "vendor": item.get("vendorProject"),
-            "product": item.get("product"),
-            "summary": item.get("shortDescription"),
+            "vendor": sanitize_text(item.get("vendorProject")),
+            "product": sanitize_text(item.get("product")),
+            "summary": sanitize_text(item.get("shortDescription")),
+            "requiredAction": sanitize_text(item.get("requiredAction")),
+            "dueDate": sanitize_text(item.get("dueDate")),
         }
     return entries, payload.get("dateReleased")
 
@@ -390,8 +398,9 @@ def normalize_records(
                 "published": published_dates[0] if published_dates else "",
                 "updated": updated_dates[-1] if updated_dates else "",
                 "sources": sorted(sources_seen),
+                "sourceLinks": primary.get("sourceLinks") or [],
                 "disagreements": disagreement,
-                "summary": primary.get("summary") or "",
+                "summary": sanitize_text(primary.get("summary")),
                 "views": primary.get(
                     "views",
                     {
@@ -502,41 +511,121 @@ def main() -> int:
         epss_text = gzip.decompress(epss_gz).decode("utf-8")
         epss_map, epss_date = parse_epss_csv(epss_text)
 
+        sorted_kev = sorted(
+            kev_map.items(),
+            key=lambda kv: (kv[1].get("dateAdded") or "", kv[0]),
+            reverse=True,
+        )
         raw = []
-        for cve_id, meta in list(kev_map.items())[:100]:
+        for cve_id, meta in sorted_kev[:60]:
+            vendor = meta.get("vendor") or "unknown"
+            product = meta.get("product") or "unknown"
+            summary = meta.get("summary") or ""
+            req_action = meta.get("requiredAction") or "Apply vendor updates promptly."
+            due = meta.get("dueDate") or ""
+            epss_hit = epss_map.get(cve_id)
+            epss_line = (
+                f"FIRST EPSS 30-day prediction: {epss_hit['score'] * 100:.1f}% (percentile {epss_hit['percentile'] * 100:.0f}%, scored {epss_hit['date']})."
+                if epss_hit
+                else "FIRST EPSS score unavailable for this identifier."
+            )
             raw.append(
                 {
                     "id": cve_id,
                     "aliases": [cve_id],
                     "source": "kev",
-                    "title": f"{meta.get('vendor', '')} {meta.get('product', '')}".strip() or cve_id,
-                    "vendor": meta.get("vendor") or "unknown",
-                    "technology": meta.get("product") or "unknown",
+                    "title": f"{vendor} {product}".strip() or cve_id,
+                    "vendor": vendor,
+                    "technology": product,
                     "ecosystem": "generic",
-                    "package": meta.get("product") or "unknown",
-                    "summary": meta.get("summary") or "",
+                    "package": product,
+                    "affectedRange": f"See vendor advisory for {product}",
+                    "summary": summary,
                     "published": meta.get("dateAdded") or "",
                     "updated": meta.get("dateAdded") or "",
+                    "sourceLinks": [
+                        {
+                            "label": "CISA KEV Catalog",
+                            "url": "https://www.cisa.gov/known-exploited-vulnerabilities-catalog",
+                        },
+                        {
+                            "label": f"NVD ({cve_id})",
+                            "url": f"https://nvd.nist.gov/vuln/detail/{cve_id}",
+                        },
+                    ],
+                    "views": {
+                        "executive": f"{summary} Listed in the CISA Known Exploited Vulnerabilities catalog on {meta.get('dateAdded') or 'unknown date'}.",
+                        "developer": f"{req_action}" + (f" Federal remediation due date: {due}." if due else ""),
+                        "evidence": f"Confirmed exploited per CISA KEV ({meta.get('dateAdded') or 'unknown'}). {epss_line}",
+                    },
+                    "verification": f"Confirm {product} is running the vendor-fixed version and recheck scanner inventory.",
+                    "uncertain": "Severity scores and exact package version ranges come from NVD and vendor advisories; follow upstream links for product-specific details.",
                 }
             )
+        source_meta = [
+            {
+                "id": "kev",
+                "name": "CISA KEV",
+                "lastRefresh": kev_released,
+                "url": "https://www.cisa.gov/known-exploited-vulnerabilities-catalog",
+            },
+            {
+                "id": "epss",
+                "name": "FIRST EPSS",
+                "lastRefresh": f"{epss_date}T00:00:00Z" if epss_date else None,
+                "url": "https://www.first.org/epss/",
+            },
+        ]
+        # Optionally enrich with recent real package advisories from public api.osv.dev (no API key required).
+        osv_ok = False
+        try:
+            osv_targets = [
+                ("npm", "lodash"),
+                ("PyPI", "requests"),
+                ("crates.io", "hyper"),
+                ("Maven", "org.apache.logging.log4j:log4j-core"),
+            ]
+            for eco, pkg in osv_targets:
+                req = urllib.request.Request(
+                    "https://api.osv.dev/v1/query",
+                    data=json.dumps({"package": {"ecosystem": eco, "name": pkg}}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "User-Agent": "Kaaval-Radar-Ingest/0.1"},
+                )
+                with urllib.request.urlopen(req, timeout=15) as resp:  # nosec B310
+                    osv_data = json.loads(resp.read().decode("utf-8"))
+                vulns = sorted(
+                    osv_data.get("vulns", []),
+                    key=lambda v: str(v.get("modified") or v.get("published") or ""),
+                    reverse=True,
+                )
+                for v in vulns[:3]:
+                    parsed = parse_osv_record(v, source_id="osv")
+                    if parsed:
+                        parsed["title"] = sanitize_text(parsed.get("title"))
+                        parsed["summary"] = sanitize_text(parsed.get("summary"))[:600]
+                        parsed["sourceLinks"] = [
+                            {
+                                "label": f"OSV ({parsed['id']})",
+                                "url": f"https://osv.dev/vulnerability/{parsed['id']}",
+                            }
+                        ]
+                        raw.append(parsed)
+            osv_ok = True
+        except Exception as exc:
+            print(f"Warning: OSV enrichment skipped ({exc})", file=sys.stderr)
+        source_meta.append(
+            {
+                "id": "osv",
+                "name": "OSV.dev",
+                "lastRefresh": now.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if osv_ok else None,
+                "url": "https://osv.dev/",
+            }
+        )
         catalog = normalize_records(
             raw_advisories=raw,
             kev_map=kev_map,
             epss_map=epss_map,
-            source_meta=[
-                {
-                    "id": "kev",
-                    "name": "CISA KEV",
-                    "lastRefresh": kev_released,
-                    "url": "https://www.cisa.gov/known-exploited-vulnerabilities-catalog",
-                },
-                {
-                    "id": "epss",
-                    "name": "FIRST EPSS",
-                    "lastRefresh": f"{epss_date}T00:00:00Z" if epss_date else None,
-                    "url": "https://www.first.org/epss/",
-                },
-            ],
+            source_meta=source_meta,
             now=now,
             catalog_mode="live",
             min_active_count=10,

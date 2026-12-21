@@ -185,7 +185,8 @@
 
     const summary = root.querySelector("[data-radar-summary]");
     if (summary) {
-      summary.textContent = `Showing ${active.length} active deduplicated sample records (${withdrawn} withdrawn record excluded from active counts). Generated ${data.generatedAt}.`;
+      const modeLabel = data.catalogMode === "live" ? "live public" : "sample";
+      summary.textContent = `Showing ${active.length} active deduplicated ${modeLabel} records${withdrawn ? ` (${withdrawn} withdrawn record excluded from active counts)` : ""}. Generated ${data.generatedAt}.`;
     }
 
     renderStaleBanner(document.querySelector("[data-stale-banner]"), data.sources);
@@ -354,8 +355,8 @@
       if (!exact.length) {
         out.append(
           el("div", { class: "empty-state" }, [
-            el("p", { text: `No exact sample record found for ${eco || "any ecosystem"} package "${name}".` }),
-            el("p", { text: "Absence from the sample catalog does not mean a package is safe." }),
+            el("p", { text: `No exact record found for ${eco || "any ecosystem"} package "${name}".` }),
+            el("p", { text: "Absence from the current catalog does not mean a package is safe." }),
           ])
         );
         return;
@@ -494,7 +495,7 @@
 
       matchEl.append(el("h3", { text: `Confirmed version matches (${confirmed.length})` }));
       if (!confirmed.length) {
-        matchEl.append(el("p", { text: "No confirmed version matches in the sample catalog." }));
+        matchEl.append(el("p", { text: "No confirmed version matches in the current catalog." }));
       } else {
         for (const m of confirmed) matchEl.append(renderAdvisoryCard(m.adv));
       }
@@ -707,7 +708,7 @@
           }
         }
         const meta = document.createElement("p");
-        meta.textContent = `Checked ${items.length} package(s) locally: ${matches.length} sample advisory match(es)${incomplete ? " (inventory incomplete or some versions missing)" : ""}.`;
+        meta.textContent = `Checked ${items.length} package(s) locally: ${matches.length} advisory match(es)${incomplete ? " (inventory incomplete or some versions missing)" : ""}.`;
         sbomOut.append(meta);
         if (matches.length) {
           const ul = document.createElement("ul");
