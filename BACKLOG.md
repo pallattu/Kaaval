@@ -1,9 +1,20 @@
 # NetKaaval backlog
 
+## Kaaval rebrand
+
+- [ ] **NK-940** **P0 · Rename the GitHub repository from `pallattu/netkaaval` to `pallattu/Kaaval`.** Confirm name availability and review naming conflicts before the rename. Keep the existing repository, history, issues, pull requests, tags and releases. Update clone instructions, remotes, badges, CI, integrations and release links. Verify a fresh clone, an existing checkout and a release download.
+- [ ] **NK-941** **P0 · Rebrand the product.** Use **Kaaval — Open-source cybersecurity for your entire household.** Update the website, README, roadmap, documentation, dashboard, desktop windows, menu bar, icons, installers and release notes. Publish a migration guide for existing NetKaaval users.
+- [ ] **NK-942** **P0 · Preserve existing installations.** Plan the CLI alias, package and service names, signing identities, configuration paths and update channels. Back up before migration. Test upgrade and rollback on macOS and Ubuntu with saved profiles, rules, schedules, credentials and paired devices. Verify one running service and uninterrupted access to the previous configuration.
+
+## Capability index
+
 NetKaaval protects a household through its network. A Mac or Linux computer can host the resolver. Phones, tablets, computers, consoles, smart TVs, cameras and other connected devices can use it without installing an app on each device.
 
 | Capability | What a household administrator can do | Start here |
 | --- | --- | --- |
+| [Unified Kaaval app](#unified-kaaval-app) | Choose which protection modules to run and manage the household from one app. | NK-943 through NK-948 |
+| [Antivirus and endpoint protection](#antivirus-and-endpoint-protection) | Scan local files, review detections and restore quarantined files. | NK-949 through NK-956 |
+| [Privacy protection](#privacy-protection) | Control trackers, encrypted DNS and activity retention. | NK-957 through NK-959 |
 | [Home Dashboard and Capability-Based Navigation](#home-dashboard-and-capability-based-navigation) | Check household coverage and act on security, family rules, devices and alerts. | NK-714 through NK-724 |
 | [Network security](#network-security) | Block known malicious destinations for the whole household. | NK-801 through NK-805 |
 | [Parental controls](#parental-controls) | Choose content, schedules and time budgets by family profile. | NK-821 and NK-206 |
@@ -33,7 +44,49 @@ Repeat with a family allow rule for `threat.example`. The security decision must
 - **P0** establishes baseline household protection. **P1** adds investigation and enforcement. **P2** covers advanced features that need further validation. These priorities describe order, not promised release dates.
 - **DNS** covers new lookups sent to NetKaaval. **Gateway** requires traffic to pass through a supported Linux gateway. **Router** requires compatible equipment. A connected device may use a different path. DNS alone cannot scan files, stop every active connection or certify a device as malware-free.
 - Use the task ID in pull requests. Check an item only after its acceptance test passes. Use synthetic data, local test resolvers and isolated gateway labs. Never use live malware or change a contributor's network during automated tests.
-- The [roadmap](ROADMAP.md) defines release gates. Existing IDs retain their milestones across sections. NK-1xx covers DNS, NK-2xx family features, NK-3xx redundancy, NK-4xx gateways, NK-5xx release readiness, NK-6xx investigations and NK-7xx dashboard improvements. NK-8xx adds household protection work. NK-9xx covers household setup, recovery and apps.
+- The [roadmap](ROADMAP.md) defines release gates. Existing IDs retain their milestones across sections. NK-1xx covers DNS, NK-2xx family features, NK-3xx redundancy, NK-4xx gateways, NK-5xx release readiness, NK-6xx investigations and NK-7xx dashboard improvements. NK-8xx adds household protection work. NK-9xx covers household setup, recovery, apps and the Kaaval expansion.
+
+## Unified Kaaval app
+
+**One application per platform, one dashboard and optional protection modules.** Keep the existing Rust workspace and shared UI. Deliver macOS and Ubuntu first, followed by Windows and optional iOS and Android companions. Each device should run only the components its owner selects.
+
+### Installation choices
+
+| Choice in setup | What runs on this computer | Household access |
+| --- | --- | --- |
+| Protect this computer | Local antivirus and endpoint monitoring | Local settings only |
+| Protect my entire home network | Network filtering and household policy service | Household administration |
+| Protect this computer and my home network | Both local endpoint and network services | Household administration |
+| Connect to an existing Kaaval household | Managed endpoint, or management console only | Explicitly granted permissions |
+
+- [ ] **NK-943** **P0 · Extend the existing apps.** Package one Kaaval app per supported OS using NK-916 through NK-927. Integrate the current Mac and Ubuntu windows, tray or menu controls and dashboard. A family should never need a separate app for each module. Publish a platform support table before offering Windows or mobile features.
+- [ ] **NK-944** **P0 · Add role selection to the wizard.** Extend NK-902 with the four choices above. Preview required permissions and network effects, allow changes later and retain current settings. Test that personal and console-only installs leave household DNS untouched.
+- [ ] **NK-945** **P0 · Separate services inside the monorepo.** Share Rust policy, storage, threat intelligence and reporting across independently managed network, antivirus, detection and synchronization components. Keep privileged work outside the UI. Test service startup, stop, restart, update and rollback independently. An antivirus failure or closed window must leave DNS filtering available.
+- [ ] **NK-946** **P1 · Manage enrolled computers centrally.** Extend NK-923 and NK-924 with authenticated enrollment, least-privilege roles, revocation, policy synchronization and last-known-good offline settings. Show device health, software versions, applied policy and last check-in. Require separate authorization for administration and backup DNS. Test a managed laptop that reconnects after missing an update.
+- [ ] **NK-947** **P0 · Expand Home to six capabilities.** Extend NK-714 through NK-724 with **Network Security**, **Antivirus & Endpoint Protection**, **Parental Controls**, **Device Management**, **Threat Detection & Response** and **Privacy Protection**. Match cards to navigation and retain Activity & Reports and Settings. Show last scan and **Run scan** on Antivirus, plus tracker protection and **Manage privacy** on Privacy. Label unsupported, disabled, stale and unverified states clearly.
+- [ ] **NK-948** **P0 · Verify coverage by device.** Show network filtering, installed endpoint protection and management access separately. Test a household with an always-on Ubuntu server, a Mac administrator, a managed laptop and a TV using only DNS. Confirm that the TV never shows a file scan, the laptop cannot change household rules and the Mac can manage the server without running a second resolver.
+
+## Antivirus and endpoint protection
+
+### Initial file scanning
+
+- [ ] **NK-949** **P0 · Evaluate an existing scanning engine.** Compare ClamAV and supported OS integrations before choosing an engine. Document licensing, distribution, platform coverage, privileges, update sources, resource use and coexistence with installed antivirus. Test with harmless fixtures. Record the decision before adding dependencies.
+- [ ] **NK-950** **P1 · Add on-demand scans.** Offer file, folder, downloads, removable drive and full scans where permitted. Show progress, cancellation, detections, skipped files and reasons. A partial or failed scan must never report a clean device.
+- [ ] **NK-951** **P1 · Schedule scans.** Support recurring scans, missed runs after sleep, battery and resource limits, and a visible next run. Test that scanning does not interrupt DNS service.
+- [ ] **NK-952** **P1 · Update malware signatures automatically.** Verify updates before activation, retain the last good database, and surface version, freshness and retry controls. Test offline operation, interrupted downloads and rollback separately from DNS feed updates.
+- [ ] **NK-953** **P1 · Quarantine and restore files.** Isolate detections safely, explain the reason and preserve original location and permissions. Require authorized confirmation for restore or permanent deletion. Test false positives and restore conflicts. Keep file quarantine separate from network device isolation (NK-866).
+- [ ] **NK-954** **P1 · Consolidate household reporting.** Link local scan history and endpoint alerts to Device Management and incident review (NK-867). Show affected device, severity, time, action and resolution. Limit shared metadata and keep file contents and full paths on the endpoint by default.
+
+### Advanced endpoint protection
+
+- [ ] **NK-955** **P2 · Add real-time protection where supported.** Evaluate OS-specific monitoring of downloaded, opened and executed files. Test permission denial, conflicts with other security tools, performance and recovery after restart. Label scan-only platforms accurately.
+- [ ] **NK-956** **P2 · Evaluate behavioral and ransomware detection.** Use synthetic events in an isolated test environment to verify alerts for unusual file changes. Measure false positives, require explicit authorization for containment and test recovery. Document limits before advertising prevention.
+
+## Privacy protection
+
+- [ ] **NK-957** **P1 · Manage tracker blocking.** Build on NK-930 with optional ad and tracker lists, per-profile controls, recent counts and reversible exceptions. Verify a site works again after an exception while threat blocking stays active.
+- [ ] **NK-958** **P1 · Show encrypted DNS status.** Extend NK-707 with provider selection, verification of the active encrypted upstream and clear failure or fallback warnings. Explain which part of the connection is encrypted and identify unverified devices.
+- [ ] **NK-959** **P1 · Offer a household privacy review.** Summarize activity retention, external providers, tracker settings and data shared by enrolled devices. Provide direct actions to review, pause or clear activity and rerun the assessment. Confirm local administration works without a cloud account or mandatory telemetry.
 
 ## Home Dashboard and Capability-Based Navigation
 
@@ -44,6 +97,8 @@ Repeat with a family allow rule for `threat.example`. The security decision must
 - [x] **NK-714** **Lead with household protection.** Show connected devices, devices with recently verified filtering, devices needing attention and the last check time. Link each count to the matching devices. Distinguish a saved device, a recent DNS request and a successful filtering test (NK-842 and NK-909). When setup is incomplete, offer **Finish setup** or **Verify a device**. Keep resolver addresses and diagnostics in Settings.
 
 ### Four interactive capability cards
+
+The original four cards below are the starting point for the [six-capability dashboard](#unified-kaaval-app) in NK-947.
 
 Place the four cards directly below the overview in a two-column grid that stacks on narrow screens. Give each card a plain-language status, a time period for event counts and a direct action. Show unavailable or stale data explicitly. Only offer controls supported by the active deployment.
 
@@ -176,7 +231,7 @@ Help an administrator understand what happened and choose a reversible response.
 
 ## Shared platform
 
-These tasks support all four capabilities. DNS redundancy keeps lookups available. Gateway failover protects a separate traffic path.
+These tasks support all household protection capabilities. DNS redundancy keeps lookups available. Gateway failover protects a separate traffic path.
 
 ### Household setup and recovery
 
