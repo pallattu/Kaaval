@@ -27,6 +27,7 @@ mkdir -p \
   "$PKG_DIR/lib/systemd/system"
 
 install -m755 "$BIN_PATH" "$PKG_DIR/usr/local/bin/netkaaval"
+ln -sf netkaaval "$PKG_DIR/usr/local/bin/kaaval"
 install -m755 "$REPO_ROOT/packaging/helpers/host-dns.sh" "$PKG_DIR/usr/local/share/netkaaval/host-dns.sh"
 install -m755 "$REPO_ROOT/apps/linux/netkaaval-desktop.py" "$PKG_DIR/usr/local/share/netkaaval/netkaaval-desktop.py"
 install -m644 "$REPO_ROOT/apps/linux/netkaaval.desktop" "$PKG_DIR/usr/local/share/applications/netkaaval.desktop"

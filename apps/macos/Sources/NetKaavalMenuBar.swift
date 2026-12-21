@@ -832,7 +832,7 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
             backing: .buffered,
             defer: false
         )
-        win.title = "NetKaaval"
+        win.title = "Kaaval"
         win.contentView = container
         win.center()
         win.isReleasedWhenClosed = false

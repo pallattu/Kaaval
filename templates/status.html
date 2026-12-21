@@ -148,7 +148,7 @@
     {% endif %}
   </p>
   <p class="hint">
-    On macOS, <strong>NetKaaval.app</strong> supports native Touch ID and Mac password sign-in via Keychain and LocalAuthentication.
+    On macOS, the <strong>Kaaval</strong> desktop app supports native Touch ID and Mac password sign-in via Keychain and LocalAuthentication.
     For browser passkeys (WebAuthn), browsers require <code>localhost</code> or a DNS hostname (such as <code>https://netkaaval.home</code>) with a trusted certificate.
     Administrator password sign-in always remains enabled as a recovery fallback.
   </p>
@@ -191,7 +191,7 @@
 
 <section class="panel" id="recovery-uninstall">
   <h2>Restore internet access and uninstall safely</h2>
-  <p>Always restore your router or device DNS settings back to Automatic (or your previous DNS servers) <strong>before</strong> stopping or removing NetKaaval so browsing continues uninterrupted.</p>
+  <p>Always restore your router or device DNS settings back to Automatic (or your previous DNS servers) <strong>before</strong> stopping or removing Kaaval so browsing continues uninterrupted.</p>
   {% if in_desktop_app %}
   <div class="btn-row spacer-top">
     <a class="btn btn-secondary btn-sm" href="netkaaval-app://restore-dns">Restore previous DNS</a>
@@ -199,7 +199,7 @@
   </div>
   {% endif %}
   <ol>
-    <li><strong>Router / device undo:</strong> Switch DHCP or device DNS back to Automatic and toggle Wi-Fi off and on. Restoring DNS removes NetKaaval filtering.</li>
+    <li><strong>Router / device undo:</strong> Switch DHCP or device DNS back to Automatic and toggle Wi-Fi off and on. Restoring DNS removes Kaaval filtering.</li>
     <li><strong>macOS service removal:</strong> <code>sudo packaging/launchd/uninstall-macos.sh</code></li>
     <li><strong>Linux service removal:</strong> <code>sudo systemctl disable --now netkaaval</code></li>
   </ol>
@@ -208,7 +208,7 @@
 
 <section class="panel" id="backup-peer">
   <h2>Backup DNS computer (redundancy preview)</h2>
-  <p>This node is serving policy revision <strong>{{ revision }}</strong> with <strong>{{ active_security_lists }}</strong> local security list(s). For uninterrupted home DNS when one computer sleeps or reboots, run a second NetKaaval host on a fixed IP (for example a Linux mini PC or Raspberry Pi) and configure both addresses in your router DHCP settings.</p>
+  <p>This node is serving policy revision <strong>{{ revision }}</strong> with <strong>{{ active_security_lists }}</strong> local security list(s). For uninterrupted home DNS when one computer sleeps or reboots, run a second Kaaval host on a fixed IP (for example a Linux mini PC or Raspberry Pi) and configure both addresses in your router DHCP settings.</p>
   <p class="hint">Full encrypted short-code peer pairing and live peer heartbeats are modeled in <code>crates/cluster</code>; multi-node transport setup requires two separate LAN hosts.</p>
 </section>
 {% endblock %}

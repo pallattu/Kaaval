@@ -18,7 +18,7 @@
 {% if !seen_dns_devices.is_empty() %}
 <section class="panel">
   <h2>New devices spotted via DNS ({{ seen_dns_devices.len() }})</h2>
-  <p>These devices sent a DNS lookup to NetKaaval recently. See requested domains on the <a href="/activity">Activity</a> page.</p>
+  <p>These devices sent a DNS lookup to Kaaval recently. See requested domains on the <a href="/activity">Activity</a> page.</p>
   <div class="device-grid">
     {% for s in seen_dns_devices %}
     <div class="device-card{% if s.is_self %} is-self{% endif %}">
@@ -112,7 +112,7 @@
         <button class="btn btn-primary btn-sm" type="submit">Scan devices on this Wi-Fi</button>
       </form>
       {% else %}
-      <div class="hint">Switch to this Wi-Fi (or add a NetKaaval node on it) to scan its devices.</div>
+      <div class="hint">Switch to this Wi-Fi (or add a Kaaval node on it) to scan its devices.</div>
       {% endif %}
     </div>
     {% endfor %}

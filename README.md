@@ -1,14 +1,16 @@
-# NetKaaval
+# Kaaval
 
-**Your network. Your rules.**
+**Open-source cybersecurity for your entire household.**
 
-NetKaaval is an open-source, local-first home network control tool written in Rust. Households can choose which websites devices can reach and when they can go online, keeping settings and recent activity at home with no required cloud account, subscription, or proprietary appliance.
+*(Formerly NetKaaval. Existing configs, rules, schedules, and services continue working automatically. See [migration guide](docs/migration-kaaval.md).)*
+
+Kaaval is an open-source, local-first home cybersecurity and network control project written in Rust. Households can block threats, manage family access, inspect devices, and keep settings and recent activity at home with no required cloud account, subscription, or proprietary appliance.
 
 **Status: active pre-release (`v0.0.2`, macOS LAN and loopback tested).** The binary provides a UDP/TCP DNS forwarder (with optional DNS-over-TLS upstreams), pure policy engine, SQLite storage, and an authenticated local dashboard (with optional LAN HTTPS). Core modules for device discovery, family profiles, schedules, service groups, Safe Search, local DNS rewrites, threat feeds, security exceptions, cluster pairing/replication, and `nftables` ruleset generation are implemented and tested. Automated tests leave host network settings unchanged.
 
 ## Download prebuilt installers
 
-Pre-release downloads (with SHA-256 checksums) are published on [GitHub Releases](https://github.com/pallattu/netkaaval/releases):
+Pre-release downloads (with SHA-256 checksums) are published on [GitHub Releases](https://github.com/pallattu/Kaaval/releases):
 
 - **macOS (Apple Silicon & Intel):** `NetKaaval-<version>-macos-<arch>.dmg`
   Open the `.dmg`, drag **NetKaaval.app** to **Applications**, and launch it. No Terminal commands are required: use the menu-bar shield icon to open the dashboard and click **Install Background Service…** (or **Update Background Service…**) to enable always-on port 53 protection using the standard macOS password prompt.

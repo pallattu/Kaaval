@@ -7,7 +7,7 @@ resolver = "2"
 version = "0.0.2"
 edition = "2021"
 license = "Apache-2.0"
-repository = "https://github.com/Pallattu/netkaaval"
+repository = "https://github.com/pallattu/Kaaval"
 publish = false
 
 [workspace.lints.rust]

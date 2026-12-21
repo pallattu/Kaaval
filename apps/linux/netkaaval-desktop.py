@@ -172,7 +172,7 @@ def main() -> int:
         )
         return 1
 
-    window = Gtk.Window(title="NetKaaval")
+    window = Gtk.Window(title="Kaaval")
     window.set_default_size(1120, 760)
     # Closing the window never stops the background systemd service (NK-920).
     window.connect("destroy", Gtk.main_quit)

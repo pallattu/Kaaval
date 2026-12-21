@@ -5,7 +5,7 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleDisplayName</key>
-    <string>NetKaaval</string>
+    <string>Kaaval</string>
     <key>CFBundleExecutable</key>
     <string>NetKaavalMenuBar</string>
     <key>CFBundleIconFile</key>
@@ -15,7 +15,7 @@
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>NetKaaval</string>
+    <string>Kaaval</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -25,10 +25,10 @@
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
     <key>NSLocationUsageDescription</key>
-    <string>NetKaaval uses Location permission only to display the name of your current and nearby Wi-Fi networks on this Mac. No location data is stored or sent anywhere.</string>
+    <string>Kaaval uses Location permission only to display the name of your current and nearby Wi-Fi networks on this Mac. No location data is stored or sent anywhere.</string>
     <key>NSLocationWhenInUseUsageDescription</key>
-    <string>NetKaaval uses Location permission only to display the name of your current and nearby Wi-Fi networks on this Mac. No location data is stored or sent anywhere.</string>
+    <string>Kaaval uses Location permission only to display the name of your current and nearby Wi-Fi networks on this Mac. No location data is stored or sent anywhere.</string>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>NetKaaval scans your home Wi-Fi network to help you find and name connected devices.</string>
+    <string>Kaaval scans your home Wi-Fi network to help you find and name connected devices.</string>
 </dict>
 </plist>

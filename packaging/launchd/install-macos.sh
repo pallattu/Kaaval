@@ -47,9 +47,13 @@ fi
 echo "Validating config '$CONFIG_PATH'..."
 "$BIN_SRC" check --config "$CONFIG_PATH"
 
-echo "Installing binary to $BIN_DEST..."
+echo "Installing binary to $BIN_DEST (with kaaval CLI alias)..."
 mkdir -p /usr/local/bin
+if [[ -f "$APP_DIR/netkaaval.db" && ! -f "$APP_DIR/netkaaval.db.pre-kaaval.bak" ]]; then
+  cp -p "$APP_DIR/netkaaval.db" "$APP_DIR/netkaaval.db.pre-kaaval.bak"
+fi
 install -m 0755 -o root -g wheel "$BIN_SRC" "$BIN_DEST"
+ln -sf netkaaval /usr/local/bin/kaaval
 
 echo "Writing LaunchDaemon plist to $PLIST_DEST..."
 cat > "$PLIST_DEST" <<EOF

@@ -23,10 +23,10 @@
   {% endif %}
   <ol>
     <li><strong>iPhone / iPad:</strong> Settings -&gt; Wi-Fi -&gt; info icon -&gt; Configure DNS -&gt; Manual -&gt; enter <code>{{ host_ip_label }}</code>, remove other entries, Save, then toggle Wi-Fi off and on.</li>
-    <li><strong>Android:</strong> Settings -&gt; Network &amp; internet -&gt; Wi-Fi -&gt; Edit -&gt; IP settings: Static (keep existing IP/gateway, set DNS 1 to <code>{{ host_ip_label }}</code>). Turn off Private DNS while testing so it does not bypass NetKaaval.</li>
+    <li><strong>Android:</strong> Settings -&gt; Network &amp; internet -&gt; Wi-Fi -&gt; Edit -&gt; IP settings: Static (keep existing IP/gateway, set DNS 1 to <code>{{ host_ip_label }}</code>). Turn off Private DNS while testing so it does not bypass Kaaval.</li>
     <li><strong>macOS:</strong> System Settings -&gt; Network -&gt; Wi-Fi/Ethernet -&gt; Details -&gt; DNS -&gt; set <code>{{ host_ip_label }}</code>.</li>
     <li><strong>Windows:</strong> Settings -&gt; Network &amp; internet -&gt; Wi-Fi/Ethernet -&gt; DNS server assignment: Edit -&gt; Manual IPv4 -&gt; Preferred DNS <code>{{ host_ip_label }}</code>.</li>
-    <li><strong>Smart TV or console without editable DNS:</strong> Use whole-home router DHCP below so it picks up NetKaaval automatically (no per-device app required).</li>
+    <li><strong>Smart TV or console without editable DNS:</strong> Use whole-home router DHCP below so it picks up Kaaval automatically (no per-device app required).</li>
   </ol>
   <p><a class="btn btn-primary btn-sm" href="/verify">Verify filtering from that device</a></p>
 </section>
@@ -46,6 +46,6 @@
 
 <section class="panel">
   <h2>4. Offline recovery</h2>
-  <p>If NetKaaval is stopped or unreachable, switch the test device or router DHCP DNS back to Automatic (or your saved addresses) and toggle Wi-Fi off and on.</p>
+  <p>If Kaaval is stopped or unreachable, switch the test device or router DHCP DNS back to Automatic (or your saved addresses) and toggle Wi-Fi off and on.</p>
 </section>
 {% endblock %}
