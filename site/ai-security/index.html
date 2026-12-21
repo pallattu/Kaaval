@@ -79,7 +79,7 @@
         <h2>Tracked sample alerts</h2>
         <div class="advisory-list" data-ai-results></div>
 
-        <div class="two-col" style="margin-block-start:2rem">
+        <div class="two-col mt-2">
           <article class="info-card">
             <h3>General hardening checklist (not incident reports)</h3>
             <ul>
@@ -92,18 +92,18 @@
           <article class="info-card">
             <h3>Local agent security self-assessment</h3>
             <p>Answers stay strictly in this browser. No prompts, credentials, or repository details are ever sent anywhere.</p>
-            <form id="agent-assess-form" style="display:flex;flex-direction:column;gap:0.55rem;margin-block-start:0.5rem">
-              <label style="display:flex;gap:0.5rem;align-items:flex-start"><input type="checkbox" name="check" value="approval"> <span>Require human approval before agents run shell commands or edit sensitive files.</span></label>
-              <label style="display:flex;gap:0.5rem;align-items:flex-start"><input type="checkbox" name="check" value="trust"> <span>Use only reviewed, pinned MCP servers, plugins, and extensions.</span></label>
-              <label style="display:flex;gap:0.5rem;align-items:flex-start"><input type="checkbox" name="check" value="secrets"> <span>Keep credentials, API tokens, and private customer data outside prompts and repos.</span></label>
-              <label style="display:flex;gap:0.5rem;align-items:flex-start"><input type="checkbox" name="check" value="deps"> <span>Require explicit review before adding any new third-party dependency.</span></label>
-              <label style="display:flex;gap:0.5rem;align-items:flex-start"><input type="checkbox" name="check" value="least_priv"> <span>Limit agent filesystem and network permissions to the active workspace only.</span></label>
-              <div class="filter-actions" style="margin-block-start:0.4rem">
+            <form id="agent-assess-form" class="assess-form">
+              <label class="assess-check"><input type="checkbox" name="check" value="approval"> <span>Require human approval before agents run shell commands or edit sensitive files.</span></label>
+              <label class="assess-check"><input type="checkbox" name="check" value="trust"> <span>Use only reviewed, pinned MCP servers, plugins, and extensions.</span></label>
+              <label class="assess-check"><input type="checkbox" name="check" value="secrets"> <span>Keep credentials, API tokens, and private customer data outside prompts and repos.</span></label>
+              <label class="assess-check"><input type="checkbox" name="check" value="deps"> <span>Require explicit review before adding any new third-party dependency.</span></label>
+              <label class="assess-check"><input type="checkbox" name="check" value="least_priv"> <span>Limit agent filesystem and network permissions to the active workspace only.</span></label>
+              <div class="filter-actions mt-04">
                 <button type="submit" class="btn btn-primary">Check readiness</button>
                 <button type="button" class="btn btn-secondary" id="assess-reset">Reset</button>
               </div>
             </form>
-            <div data-assess-result role="status" aria-live="polite" style="margin-block-start:0.65rem"></div>
+            <div data-assess-result role="status" aria-live="polite" class="mt-065"></div>
           </article>
         </div>
       </div>

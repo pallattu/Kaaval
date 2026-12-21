@@ -431,7 +431,7 @@ def page_radar() -> str:
           <p>Loading sample advisories...</p>
         </div>
 
-        <h2 style="margin-block-start:2.5rem">Source status &amp; freshness</h2>
+        <h2 class="mt-2-5">Source status &amp; freshness</h2>
         <div class="sources-grid" data-sources-grid></div>
         <p class="table-footnote">
           Want to track specific technologies locally? Open your <a href="/radar/watchlist/">local technology watchlist</a> (stored only in this browser, no account).
@@ -545,7 +545,7 @@ def page_advisory_detail(adv: dict, notice_html: str) -> str:
             'It is excluded from active Threat Radar counts.</div>\n'
         )
     epss_text = (
-        f"{round(adv['epss']['score'] * 100)}% ({adv['epss']['date']}, 30-day prediction)"
+        f"{adv['epss']['score'] * 100:.1f}% ({adv['epss']['date']}, 30-day prediction)"
         if adv.get("epss")
         else "Unknown (not available)"
     )
@@ -669,21 +669,21 @@ def page_supply_chain() -> str:
         </form>
         <div data-pkg-results></div>
 
-        <h2 style="margin-block-start:2rem">Sample package advisories</h2>
+        <h2 class="mt-2">Sample package advisories</h2>
         <div class="advisory-list" data-malicious-list></div>
 
-        <section class="panel" style="margin-block-start:2.5rem;padding:1.35rem;border:1px solid var(--border-soft);border-radius:var(--radius-md);background:var(--surface);" aria-labelledby="sbom-title">
+        <section class="panel sbom-panel" aria-labelledby="sbom-title">
           <h2 id="sbom-title">Compare a local lockfile or SBOM (never uploaded)</h2>
           <p class="hint">Paste lines from a <code>requirements.txt</code>, <code>package.json</code>, SPDX, or CycloneDX JSON inventory. Parsing runs strictly inside your browser; no package lists or files leave this device.</p>
-          <form id="sbom-form" style="display:flex;flex-direction:column;gap:0.75rem;margin-block-start:0.9rem">
+          <form id="sbom-form" class="sbom-form">
             <label for="sbom-input" class="visually-hidden">Paste lockfile or SBOM content</label>
-            <textarea id="sbom-input" name="inventory" rows="6" placeholder="Example:&#10;requests==2.31.0&#10;lodash@4.17.20" style="inline-size:100%;padding:0.7rem;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface-muted);color:var(--text);font-family:var(--font-mono);font-size:0.88rem"></textarea>
+            <textarea id="sbom-input" name="inventory" rows="6" placeholder="Example:&#10;requests==2.31.0&#10;lodash@4.17.20" class="sbom-textarea"></textarea>
             <div class="filter-actions">
               <button type="submit" class="btn btn-primary">Compare locally</button>
               <button type="button" class="btn btn-secondary" id="sbom-clear">Clear</button>
             </div>
           </form>
-          <div data-sbom-results style="margin-block-start:1rem"></div>
+          <div data-sbom-results class="mt-1"></div>
         </section>
       </div>
     </section>"""
@@ -704,7 +704,7 @@ def page_ai_security() -> str:
         <h2>Tracked sample alerts</h2>
         <div class="advisory-list" data-ai-results></div>
 
-        <div class="two-col" style="margin-block-start:2rem">
+        <div class="two-col mt-2">
           <article class="info-card">
             <h3>General hardening checklist (not incident reports)</h3>
             <ul>
@@ -717,18 +717,18 @@ def page_ai_security() -> str:
           <article class="info-card">
             <h3>Local agent security self-assessment</h3>
             <p>Answers stay strictly in this browser. No prompts, credentials, or repository details are ever sent anywhere.</p>
-            <form id="agent-assess-form" style="display:flex;flex-direction:column;gap:0.55rem;margin-block-start:0.5rem">
-              <label style="display:flex;gap:0.5rem;align-items:flex-start"><input type="checkbox" name="check" value="approval"> <span>Require human approval before agents run shell commands or edit sensitive files.</span></label>
-              <label style="display:flex;gap:0.5rem;align-items:flex-start"><input type="checkbox" name="check" value="trust"> <span>Use only reviewed, pinned MCP servers, plugins, and extensions.</span></label>
-              <label style="display:flex;gap:0.5rem;align-items:flex-start"><input type="checkbox" name="check" value="secrets"> <span>Keep credentials, API tokens, and private customer data outside prompts and repos.</span></label>
-              <label style="display:flex;gap:0.5rem;align-items:flex-start"><input type="checkbox" name="check" value="deps"> <span>Require explicit review before adding any new third-party dependency.</span></label>
-              <label style="display:flex;gap:0.5rem;align-items:flex-start"><input type="checkbox" name="check" value="least_priv"> <span>Limit agent filesystem and network permissions to the active workspace only.</span></label>
-              <div class="filter-actions" style="margin-block-start:0.4rem">
+            <form id="agent-assess-form" class="assess-form">
+              <label class="assess-check"><input type="checkbox" name="check" value="approval"> <span>Require human approval before agents run shell commands or edit sensitive files.</span></label>
+              <label class="assess-check"><input type="checkbox" name="check" value="trust"> <span>Use only reviewed, pinned MCP servers, plugins, and extensions.</span></label>
+              <label class="assess-check"><input type="checkbox" name="check" value="secrets"> <span>Keep credentials, API tokens, and private customer data outside prompts and repos.</span></label>
+              <label class="assess-check"><input type="checkbox" name="check" value="deps"> <span>Require explicit review before adding any new third-party dependency.</span></label>
+              <label class="assess-check"><input type="checkbox" name="check" value="least_priv"> <span>Limit agent filesystem and network permissions to the active workspace only.</span></label>
+              <div class="filter-actions mt-04">
                 <button type="submit" class="btn btn-primary">Check readiness</button>
                 <button type="button" class="btn btn-secondary" id="assess-reset">Reset</button>
               </div>
             </form>
-            <div data-assess-result role="status" aria-live="polite" style="margin-block-start:0.65rem"></div>
+            <div data-assess-result role="status" aria-live="polite" class="mt-065"></div>
           </article>
         </div>
       </div>
@@ -820,7 +820,7 @@ def page_kaaval_home() -> str:
     <section class="section">
       <div class="container">
         <h2>Six household capabilities</h2>
-        <div class="cap-grid" style="margin-block-start:1.25rem">
+        <div class="cap-grid mt-1-25">
           <article class="cap-card">
             <div class="cap-head"><h3>Network Security</h3></div>
             <p>Quad9 or Cloudflare Security upstreams (with optional DoT), SHA-256 verified feeds, wildcard rules, and rollback revisions.</p>
@@ -853,7 +853,7 @@ def page_kaaval_home() -> str:
           </article>
         </div>
 
-        <h2 style="margin-block-start:2.5rem">Four installation roles</h2>
+        <h2 class="mt-2-5">Four installation roles</h2>
         <div tabindex="0" role="region" aria-labelledby="roles-caption" class="table-wrapper">
           <table class="platform-table">
             <caption id="roles-caption" class="visually-hidden">Kaaval installation choices</caption>
@@ -1035,7 +1035,7 @@ def page_404() -> str:
           <input id="nf-search" name="q" type="search" placeholder="Search CVE ID, package, or product...">
           <button type="submit" class="btn btn-primary">Search</button>
         </form>
-        <div class="hero-actions" style="margin-block-start:1rem">
+        <div class="hero-actions mt-1">
           <a class="btn btn-primary" href="/">Go home</a>
           <a class="btn btn-secondary" href="/radar/">Open Threat Radar</a>
           <a class="btn btn-secondary" href="/downloads/">Downloads</a>

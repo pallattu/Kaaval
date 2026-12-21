@@ -1301,6 +1301,56 @@ pre code {
   color: var(--warn-text);
 }
 
+[hidden] {
+  display: none !important;
+}
+
+.mt-1 { margin-block-start: 1rem; }
+.mt-1-25 { margin-block-start: 1.25rem; }
+.mt-2 { margin-block-start: 2rem; }
+.mt-2-5 { margin-block-start: 2.5rem; }
+.mt-04 { margin-block-start: 0.4rem; }
+.mt-065 { margin-block-start: 0.65rem; }
+
+.sbom-panel {
+  margin-block-start: 2.5rem;
+  padding: 1.35rem;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.sbom-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin-block-start: 0.9rem;
+}
+
+.sbom-textarea {
+  inline-size: 100%;
+  padding: 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-muted);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 0.88rem;
+}
+
+.assess-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  margin-block-start: 0.5rem;
+}
+
+.assess-check {
+  display: flex;
+  gap: 0.5rem;
+  align-items: flex-start;
+}
+
 .search-bar {
   display: flex;
   flex-wrap: wrap;

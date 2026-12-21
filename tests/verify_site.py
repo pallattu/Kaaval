@@ -99,6 +99,8 @@ def main() -> None:
             fail(f"{rel}: contains forbidden em dash")
         if "data:image/svg+xml" in text:
             fail(f"{rel}: contains inline data:image/svg+xml URI")
+        if ' style="' in text:
+            fail(f"{rel}: contains inline style attribute violating style-src 'self' CSP")
         if "127.0.0.1:8080/api" in text or "kaaval.home" in text:
             fail(f"{rel}: public page references private household endpoint")
 
