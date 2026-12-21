@@ -414,3 +414,100 @@ async fn malware_phishing_botnet_and_paused_logging_preserve_protection() {
     let _ = server_task.await;
     upstream_task.abort();
 }
+
+#[tokio::test]
+async fn tracker_exception_allows_site_while_threat_stays_blocked() {
+    // NK-957: Reversible tracker exception lets a site work again while threat blocking stays active.
+    let (upstream_addr, _hits, upstream_task) = spawn_fake_upstream().await;
+    let wall_clock = Arc::new(ManualWallClock(AtomicI64::new(50_000)));
+    let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+
+    let mut security = SecuritySnapshot::empty();
+    security.insert_threat(
+        &DomainName::parse("threat.example").unwrap(),
+        ThreatCategory::Malware,
+        "threat-feed",
+        1,
+    );
+
+    let tracker_policy = PolicySnapshot::new(
+        1,
+        Action::Allow,
+        vec![],
+        vec![Rule {
+            id: RuleId::new("block-tracker").unwrap(),
+            scope: RuleScope::Household,
+            pattern: DomainPattern::parse("tracker.example").unwrap(),
+            action: Action::Block,
+            note: Some("optional tracker pack".to_owned()),
+        }],
+    )
+    .unwrap();
+
+    let resolver = Arc::new(PortProfileResolver {
+        child_port: 0,
+        child_profile: ProfileId::new("unused").unwrap(),
+    });
+    let server = DnsServer::bind_with_clocks(
+        DnsConfig::loopback(0, vec![upstream_addr]),
+        tracker_policy,
+        resolver,
+        Arc::new(SystemClock),
+        wall_clock,
+    )
+    .await
+    .unwrap();
+    let handle = server.handle();
+    handle.update_security(security);
+    let server_addr = handle.local_addr();
+    let server_task = tokio::spawn(server.serve());
+
+    // Initially both tracker and threat are blocked.
+    assert_eq!(
+        query_a(&client, server_addr, "tracker.example.").await,
+        ResponseCode::NXDomain
+    );
+    assert_eq!(
+        query_a(&client, server_addr, "threat.example.").await,
+        ResponseCode::NXDomain
+    );
+
+    // Reversible exception allows tracker.example while threat.example remains blocked.
+    handle.update_policy(
+        PolicySnapshot::new(
+            2,
+            Action::Allow,
+            vec![],
+            vec![
+                Rule {
+                    id: RuleId::new("allow-tracker-exc").unwrap(),
+                    scope: RuleScope::Household,
+                    pattern: DomainPattern::parse("tracker.example").unwrap(),
+                    action: Action::Allow,
+                    note: Some("reversible exception".to_owned()),
+                },
+                Rule {
+                    id: RuleId::new("family-allow-threat").unwrap(),
+                    scope: RuleScope::Household,
+                    pattern: DomainPattern::parse("threat.example").unwrap(),
+                    action: Action::Allow,
+                    note: Some("must not bypass security".to_owned()),
+                },
+            ],
+        )
+        .unwrap(),
+    );
+
+    assert_eq!(
+        query_a(&client, server_addr, "tracker.example.").await,
+        ResponseCode::NoError
+    );
+    assert_eq!(
+        query_a(&client, server_addr, "threat.example.").await,
+        ResponseCode::NXDomain
+    );
+
+    handle.shutdown();
+    let _ = server_task.await;
+    upstream_task.abort();
+}

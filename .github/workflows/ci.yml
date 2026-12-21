@@ -45,3 +45,6 @@ jobs:
             echo "::error::External antivirus command found in runtime code or packaging (NK-961)."
             exit 1
           fi
+      - name: Check dependency licenses and generate CycloneDX SBOM (NK-501)
+        shell: bash
+        run: python3 scripts/generate_sbom.py --check-licenses --out target/kaaval-sbom.cdx.json

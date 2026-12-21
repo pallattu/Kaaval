@@ -1,5 +1,6 @@
 //! Pair trusted peers and replicate versioned configuration snapshots.
 
+pub mod enrollment;
 pub mod pairing;
 
 use std::collections::BTreeMap;

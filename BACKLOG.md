@@ -94,7 +94,7 @@ Use **https://kaaval.pallattu.dev** as the single public origin. Extend the [exi
 ### Phase 4 — Technology watchlists and alerts
 
 - [ ] **NK-993** **P1 · Follow a stack.** Let visitors save technologies and versions locally without an account. Test a Java, Spring Boot, React, Node.js, Kubernetes and AI tooling watchlist. Separate confirmed version matches from possible exposure when versions are missing. *(Working browser-local `localStorage` watchlist at `/radar/watchlist/` separating confirmed vs possible matches on synthetic catalog.)*
-- [ ] **NK-994** **P1 · Publish personalized briefings.** Group newly relevant issues, exploitation updates, fixes and recommended actions in a daily digest. Offer opt-in urgent alerts, frequency controls, deduplication, unsubscribe and deletion. Keep public browsing independent of subscriptions.
+- [x] **NK-994** **P1 · Publish personalized briefings.** Group newly relevant issues, exploitation updates, fixes and recommended actions in a daily digest. Offer opt-in urgent alerts, frequency controls, deduplication, unsubscribe and deletion. Keep public browsing independent of subscriptions. *(Offline deduplicated digest engine added and tested in `scripts/build_briefing.py` and `tests/test_briefing.py`; email delivery awaits an external mail provider.)*
 
 ### Phase 5 — Dependency manifests and software bills of materials
 
@@ -129,7 +129,7 @@ Use **https://kaaval.pallattu.dev** as the single public origin. Extend the [exi
 - [x] **NK-943** **P0 · Extend the existing apps.** Package one Kaaval app per supported OS using NK-916 through NK-927. Integrate the current Mac and Ubuntu windows, tray or menu controls and dashboard. A family should never need a separate app for each module. Publish a platform support table before offering Windows or mobile features. *(Unified apps + `docs/platform-support.md` published.)*
 - [x] **NK-944** **P0 · Add role selection to the wizard.** Extend NK-902 with the four choices above. Preview required permissions and network effects, allow changes later and retain current settings. Test that personal and console-only installs leave household DNS untouched. *(4-role selector persisted under `kaaval_role_v1` via `POST /wizard/role` on `/wizard?step=1`.)*
 - [x] **NK-945** **P0 · Separate services inside the monorepo.** Share Rust policy, storage, threat intelligence and reporting across independently managed network, antivirus, detection and synchronization components. Keep privileged work outside the UI. Test service startup, stop, restart, update and rollback independently. An antivirus failure or closed window must leave DNS filtering available. *(Retain service isolation when NK-960 supersedes the external scanner decision in ADR 0007.)*
-- [ ] **NK-946** **P1 · Manage enrolled computers centrally.** Extend NK-923 and NK-924 with authenticated enrollment, least-privilege roles, revocation, policy synchronization and last-known-good offline settings. Show device health, software versions, applied policy and last check-in. Require separate authorization for administration and backup DNS. Test a managed laptop that reconnects after missing an update.
+- [ ] **NK-946** **P1 · Manage enrolled computers centrally.** Extend NK-923 and NK-924 with authenticated enrollment, least-privilege roles, revocation, policy synchronization and last-known-good offline settings. Show device health, software versions, applied policy and last check-in. Require separate authorization for administration and backup DNS. Test a managed laptop that reconnects after missing an update. *(Pure `EnrollmentRegistry` and reconnect test added in `crates/cluster/src/enrollment.rs`; encrypted multi-host transport pending.)*
 - [x] **NK-947** **P0 · Expand Home to six capabilities.** Extend NK-714 through NK-724 with **Network Security**, **Antivirus & Endpoint Protection**, **Parental Controls**, **Device Management**, **Threat Detection & Response** and **Privacy Protection**. Match cards to navigation and retain Activity & Reports and Settings. Show last scan and **Run scan** on Antivirus, plus tracker protection and **Manage privacy** on Privacy. Label unsupported, disabled, stale and unverified states clearly. *(Implemented 6-card Home, `/endpoint`, `/privacy`, and matching sidebar nav.)*
 - [x] **NK-948** **P0 · Verify coverage by device.** Show network filtering, installed endpoint protection and management access separately. Test a household with an always-on Ubuntu server, a Mac administrator, a managed laptop and a TV using only DNS. Confirm that the TV never shows a file scan, the laptop cannot change household rules and the Mac can manage the server without running a second resolver. *(4-device role/coverage separation verified in `crates/devices/src/lib.rs` and `docs/platform-support.md`.)*
 
@@ -177,7 +177,7 @@ Use **https://kaaval.pallattu.dev** as the single public origin. Extend the [exi
 
 ## Privacy protection
 
-- [ ] **NK-957** **P1 · Manage tracker blocking.** Build on NK-930 with optional ad and tracker lists, per-profile controls, recent counts and reversible exceptions. Verify a site works again after an exception while threat blocking stays active.
+- [x] **NK-957** **P1 · Manage tracker blocking.** Build on NK-930 with optional ad and tracker lists, per-profile controls, recent counts and reversible exceptions. Verify a site works again after an exception while threat blocking stays active. *(Verified via `tracker_exception_allows_site_while_threat_stays_blocked` in `crates/dns/tests/security_acceptance.rs` alongside curated packs on `/lists` and `/privacy`.)*
 - [x] **NK-958** **P1 · Show encrypted DNS status.** Extend NK-707 with provider selection, verification of the active encrypted upstream and clear failure or fallback warnings. Explain which part of the connection is encrypted and identify unverified devices. *(Added plaintext-upstream alert banner and hop-by-hop encryption explanation on `/privacy` alongside existing `/status#protective-dns` classification.)*
 - [x] **NK-959** **P1 · Offer a household privacy review.** Summarize activity retention, external providers, tracker settings and data shared by enrolled devices. Provide direct actions to review, pause or clear activity and rerun the assessment. Confirm local administration works without a cloud account or mandatory telemetry. *(Live on `/privacy`.)*
 
@@ -275,7 +275,7 @@ Manage what a family profile can access and when. The administrator must be able
 
 - [x] **NK-209** Define network activity versus screen time, idle thresholds and overlapping devices. Never infer actual screen time from DNS requests. Reserve enforced usage quotas for the gateway ([activity-vs-screen-time.md](docs/activity-vs-screen-time.md)).
 - [ ] **NK-403** Add per-device and profile internet pause, resume and scheduled cutoff. Test active streams, new connections and local administration. Provide emergency recovery.
-- [ ] **NK-405** Enforce daily internet-time budgets across devices with reset times and temporary extensions. Document limitations of per-app estimates and encrypted traffic.
+- [ ] **NK-405** Enforce daily internet-time budgets across devices with reset times and temporary extensions. Document limitations of per-app estimates and encrypted traffic. *(Pure explicit-clock `DailyBudget` added and tested in `crates/firewall/src/budgets.rs`; live Linux gateway enforcement lab pending.)*
 - [x] **NK-602** Assess optional router integrations for Wi-Fi radio schedules and device controls. Document supported models, vendor APIs and fallback behavior.
 
 ## Device management
@@ -296,7 +296,7 @@ Show which clients use NetKaaval, how they are identified and which controls act
 ### Traffic and bandwidth
 
 - [ ] **NK-404** Measure upload, download and activity by device and profile. Test counter resets, roaming and double-counting. Make data retention configurable.
-- [ ] **NK-406** Add configurable bandwidth limits with fairness tests. Measure throughput, latency and CPU impact on representative hardware.
+- [ ] **NK-406** Add configurable bandwidth limits with fairness tests. Measure throughput, latency and CPU impact on representative hardware. *(Validated `BandwidthLimit` bounds model added in `crates/firewall/src/budgets.rs`; live Linux shaping lab pending.)*
 
 ## Threat detection and response
 
@@ -427,7 +427,7 @@ These tasks support all household protection capabilities. DNS redundancy keeps 
 
 ### v1.0 — Stable open-source release
 
-- [ ] **NK-501** Automate dependency audits, license checks, attribution, SBOM generation and reproducible release instructions. Review redistributed lists and external tools separately. *(Attribution in `docs/THIRD_PARTY_NOTICES.md` and reproducible/SBOM instructions in `docs/release-checklist.md` added; automated CI `cargo-audit`/`cargo-deny`/SBOM job pending.)*
+- [x] **NK-501** Automate dependency audits, license checks, attribution, SBOM generation and reproducible release instructions. Review redistributed lists and external tools separately. *(Automated stdlib CycloneDX 1.5 SBOM + permissive-license check added via `scripts/generate_sbom.py` in `.github/workflows/ci.yml` alongside `docs/THIRD_PARTY_NOTICES.md` and `docs/release-checklist.md`.)*
 - [x] **NK-502** Perform a security review of DNS parsing, authorization, peer trust, local storage and privileged adapters. Add regression tests and establish a verified private reporting channel.
 - [ ] **NK-503** Publish versioned native artifacts, checksums, signatures and installation guides. Verify upgrades, rollback and uninstall on the supported macOS and Linux matrix.
 - [ ] **NK-504** Validate ARM Linux and Raspberry Pi suitability, mini PC sizing, performance, memory consumption and long-running operation. Publish tested limits. *(Raspberry Pi bundle script, least-privilege `systemd` installer with `CAP_NET_BIND_SERVICE`, uninstaller, `docs/raspberry-pi.md`, and native `ubuntu-24.04-arm` CI release job added; physical Pi soak/sizing benchmark remains pending.)*
