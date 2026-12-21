@@ -12,6 +12,7 @@ NetKaaval protects a household through its network. A Mac or Linux computer can 
 
 | Capability | What a household administrator can do | Start here |
 | --- | --- | --- |
+| [Kaaval public website and Threat Radar](#kaaval-public-website-and-threat-radar) | Search security advisories, follow technologies and find Kaaval products. | NK-980 through NK-999 |
 | [Unified Kaaval app](#unified-kaaval-app) | Choose which protection modules to run and manage the household from one app. | NK-943 through NK-948 |
 | [Antivirus and endpoint protection](#antivirus-and-endpoint-protection) | Build the [native Rust antivirus engine](#native-rust-antivirus-engine), scan files and review detections. | NK-949 through NK-956 and NK-960 through NK-971 |
 | [Privacy protection](#privacy-protection) | Control trackers, encrypted DNS and activity retention. | NK-957 through NK-959 |
@@ -44,7 +45,73 @@ Repeat with a family allow rule for `threat.example`. The security decision must
 - **P0** establishes baseline household protection. **P1** adds investigation and enforcement. **P2** covers advanced features that need further validation. These priorities describe order, not promised release dates.
 - **DNS** covers new lookups sent to NetKaaval. **Gateway** requires traffic to pass through a supported Linux gateway. **Router** requires compatible equipment. A connected device may use a different path. DNS alone cannot scan files, stop every active connection or certify a device as malware-free.
 - Use the task ID in pull requests. Check an item only after its acceptance test passes. Use synthetic data, local test resolvers and isolated gateway labs. Never use live malware or change a contributor's network during automated tests.
-- The [roadmap](ROADMAP.md) defines release gates. Existing IDs retain their milestones across sections. NK-1xx covers DNS, NK-2xx family features, NK-3xx redundancy, NK-4xx gateways, NK-5xx release readiness, NK-6xx investigations and NK-7xx dashboard improvements. NK-8xx adds household protection work. NK-9xx covers household setup, recovery, apps and the Kaaval expansion.
+- The [roadmap](ROADMAP.md) defines release gates. Existing IDs retain their milestones across sections. NK-1xx covers DNS, NK-2xx family features, NK-3xx redundancy, NK-4xx gateways, NK-5xx release readiness, NK-6xx investigations and NK-7xx dashboard improvements. NK-8xx adds household protection work. NK-9xx covers household setup, recovery, apps, the Kaaval expansion and public security intelligence.
+
+## Kaaval public website and Threat Radar
+
+**Kaaval by Pallattu** — Open-source cybersecurity for households, developers and AI-powered systems.
+
+Use **https://kaaval.pallattu.dev** as the single public origin. Extend the [existing product site](site/README.md) with path-based navigation. Keep public intelligence free to read and search without registration. The local household dashboard stays private. Public pages must never expose home administration, device inventories, browsing history or household credentials.
+
+### Public routes
+
+| Navigation or feature | Path | Purpose |
+| --- | --- | --- |
+| Home | `/` | Introduce Kaaval, search security advisories and choose a product or research area. |
+| Threat Radar | `/radar` | Show current threats, exploitation evidence, malicious packages and AI alerts. |
+| Vulnerabilities | `/cve`, `/cve/{id}` | Search CVEs and open a permanent advisory page. |
+| Supply Chain | `/supply-chain` | Explore package versions, compromised releases and dependency advisories. |
+| AI Security | `/ai-security` | Track coding agents, extensions, skills and MCP servers. |
+| Research | `/research` | Publish incident reviews, original research and Kaaval advisories. |
+| Products | `/products`, `/home` | List available products and open the Kaaval Home household security overview. |
+| Docs | `/docs` | Find setup, compatibility, troubleshooting, methodology and API guides. |
+| Downloads | `/downloads` | Select an OS and verify release artifacts. |
+| Watchlist | `/radar/watchlist` | Follow relevant products, packages and versions. |
+| Public API | `/api/v1` | Provide versioned, read-only access to public records. |
+
+### Phase 1 — Public site, vulnerability search and advisories
+
+- [ ] **NK-980** **P0 · Unify the site.** Use the first eight navigation labels above in order, plus a prominent Download action. Preserve existing product content and links such as `#download` and `#faq`. Link Kaaval Home, Radar, docs and releases from the landing page. Keep proposed products clearly labeled until available.
+- [ ] **NK-981** **P0 · Make every public page directly accessible.** Test direct visits, refresh, back navigation, keyboard access, narrow screens and useful 404s. Use canonical URLs, descriptive titles, source links, share previews, robots rules and a sitemap. Index public advisories and exclude private watchlist state.
+- [ ] **NK-982** **P0 · Publish product and support pages.** Explain the six household capabilities, installation modes and limitations on `/home`. Link supported builds, versions, release notes, checksums and signing status from `/downloads`. Test the path from a clean browser to the correct installer and setup guide (NK-503 and NK-506).
+- [ ] **NK-983** **P0 · Define publishing and data ownership.** Document how the static site and a separately deployable Rust service share the same origin. Evaluate the proposed `pallattu/kaaval-radar` repository for independent releases. Keep website publishing separate from household software updates. Follow NK-962 for dependencies. Record source terms, attribution, redistribution rights and refresh limits before publishing data.
+- [ ] **NK-984** **P0 · Build the advisory catalog.** Reconcile NVD, OSV, GitHub Security Advisories and vendor notices. Preserve source IDs, aliases, affected versions, fixes, publication and revision times. Deduplicate matching CVE, GHSA and OSV entries. Handle withdrawals, disagreements and records without CVEs. Show last successful refresh and stale sources.
+- [ ] **NK-985** **P0 · Show what needs attention.** Display severity, CISA Known Exploited Vulnerabilities catalog status and dated FIRST EPSS 30-day exploitation probability separately. Explain the evidence behind urgency. Label missing data as unknown. Never treat a prediction as confirmed exploitation or absence from KEV as evidence of safety.
+- [ ] **NK-986** **P0 · Build the Threat Radar overview.** Show critical CVEs, known exploited vulnerabilities, malicious packages and AI security alerts with time windows, freshness and links to matching results. Populate each metric only when its source is available. List recent advisories by technology, threat, priority and date.
+- [ ] **NK-987** **P0 · Search across technologies.** Support CVE and advisory IDs, packages, versions, vendors, applications, frameworks and agents. Filter by ecosystem, severity, exploitation evidence, fix availability and date. Make public searches shareable and distinguish no matches from unavailable data.
+- [ ] **NK-988** **P0 · Explain each advisory.** Offer executive impact, developer remediation and security evidence views. Answer what happened, who is affected, what remains uncertain, how urgent it is, which versions fix it, how to mitigate when upgrades must wait and how to verify the fix. Link to original sources and corrections.
+
+### Phase 2 — Supply chain and package intelligence
+
+- [ ] **NK-989** **P1 · Track malicious packages and incidents.** Integrate reviewed OpenSSF Malicious Packages reports and maintainer notices. Distinguish a confirmed malicious release, a vulnerable package and an unverified report. Publish affected versions, incident timelines, verified recovery guidance and retractions.
+- [ ] **NK-990** **P1 · Add package lookup.** Cover npm, PyPI, Maven and Rust crates. Match exact ecosystem, name and version. Test similarly named packages, unaffected versions, conflicting ranges and unknown fix status. Link to upstream advisories and explain the limits of each result.
+
+### Phase 3 — AI agent security
+
+- [ ] **NK-991** **P1 · Track AI tooling.** Organize sourced advisories for Claude Code, Codex, GitHub Copilot, Cursor, Google Antigravity, MCP servers, plugins, skills and agent frameworks. Include affected versions, required conditions, safe configuration guidance and fixes. Use OWASP categories to explain risks and distinguish general guidance from confirmed product incidents.
+- [ ] **NK-992** **P2 · Offer an agent security self-assessment.** Review tool permissions, extension trust, sensitive data access and dependency approvals through a local checklist. Explain each suggested change and let users reassess. Keep credentials, private prompts and repository contents off the public service.
+
+### Phase 4 — Technology watchlists and alerts
+
+- [ ] **NK-993** **P1 · Follow a stack.** Let visitors save technologies and versions locally without an account. Test a Java, Spring Boot, React, Node.js, Kubernetes and AI tooling watchlist. Separate confirmed version matches from possible exposure when versions are missing.
+- [ ] **NK-994** **P1 · Publish personalized briefings.** Group newly relevant issues, exploitation updates, fixes and recommended actions in a daily digest. Offer opt-in urgent alerts, frequency controls, deduplication, unsubscribe and deletion. Keep public browsing independent of subscriptions.
+
+### Phase 5 — Dependency manifests and software bills of materials
+
+- [ ] **NK-995** **P2 · Compare project inventories with advisories.** Start with local parsing of lockfiles and standard SPDX or CycloneDX inventories. Show direct and transitive matches, dependency paths where known and upgrade options. Flag incomplete inventories. Test with synthetic projects and keep private package lists and files local by default.
+
+### Phase 6 — Developer integrations
+
+- [ ] **NK-996** **P2 · Publish a documented API.** Provide read-only advisory, package and change queries under `/api/v1`. Include source attribution, timestamps, pagination, rate limits, errors and schema versioning. Verify that API and website results agree for the same record.
+- [ ] **NK-997** **P2 · Connect developer and household tools.** Offer CI summaries and evaluate an optional verified intelligence feed for Kaaval Home. Publish only reviewed, redistributable data. Verify integrity and rollback on the client. Keep the local engine usable offline and household data private.
+
+### Phase 7 — Original research and advisories
+
+- [ ] **NK-998** **P2 · Launch Kaaval research.** Publish attributed incident timelines, root causes, lessons learned and defensive recommendations. Define a private reporting channel, coordinated disclosure process, editorial review, correction history and stable Kaaval advisory identifiers.
+
+### Public launch acceptance
+
+- [ ] **NK-999** **P0 · Verify the public visitor journey.** With synthetic records and no account, search by CVE and affected version, confirm aliases resolve to one advisory, distinguish predicted risk from observed exploitation, find a fixed version and reopen the shared link. Simulate a stale feed and a withdrawn advisory. Confirm the site remains readable, metrics do not double-count and no request reaches a private household service.
 
 ## Unified Kaaval app
 
@@ -365,7 +432,7 @@ These tasks support all household protection capabilities. DNS redundancy keeps 
 - [ ] **NK-503** Publish versioned native artifacts, checksums, signatures and installation guides. Verify upgrades, rollback and uninstall on the supported macOS and Linux matrix.
 - [ ] **NK-504** Validate ARM Linux and Raspberry Pi suitability, mini PC sizing, performance, memory consumption and long-running operation. Publish tested limits. *(Raspberry Pi bundle script, least-privilege `systemd` installer with `CAP_NET_BIND_SERVICE`, uninstaller, `docs/raspberry-pi.md`, and native `ubuntu-24.04-arm` CI release job added; physical Pi soak/sizing benchmark remains pending.)*
 - [ ] **NK-505** Complete a guided onboarding and accessibility review with nontechnical users. Include troubleshooting, a compatibility table and offline recovery instructions.
-- [ ] **NK-506** Publish project documentation and release notes. Review the proposed netkaaval.pallattu.dev site, contribution process and compatibility policy before launch.
+- [ ] **NK-506** Publish project documentation and release notes. Review the [kaaval.pallattu.dev site plan](#kaaval-public-website-and-threat-radar), contribution process and compatibility policy before launch (NK-980 through NK-982).
 
 ### Foundation
 
