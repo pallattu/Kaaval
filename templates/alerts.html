@@ -121,4 +121,36 @@
   </div>
   {% endif %}
 </section>
+
+{% if !endpoint_alert_summaries.is_empty() %}
+<section class="panel">
+  <h2>Endpoint scan findings (privacy-minimized)</h2>
+  <p class="hint">Shared household summaries include only device ID, rule ID, severity, action, and status. Full file paths and file contents stay on the scanned computer.</p>
+  <div class="table-wrapper" tabindex="0" role="region" aria-label="Endpoint scan findings">
+    <table>
+      <thead>
+        <tr>
+          <th scope="col">Device ID</th>
+          <th scope="col">Rule</th>
+          <th scope="col">Severity</th>
+          <th scope="col">Action</th>
+          <th scope="col">Status</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in endpoint_alert_summaries %}
+        <tr>
+          <td><code>{{ item.device_id }}</code></td>
+          <td><code>{{ item.rule_id }}</code></td>
+          <td><span class="badge badge-block">{{ item.severity_label }}</span></td>
+          <td>{{ item.action }}</td>
+          <td>{{ item.resolution }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="spacer-top"><a class="btn btn-secondary btn-sm" href="/endpoint">Open Antivirus &amp; Endpoint</a></p>
+</section>
+{% endif %}
 {% endblock %}

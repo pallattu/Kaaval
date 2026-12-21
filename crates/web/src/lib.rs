@@ -5609,4 +5609,50 @@ mod tests {
         dns_task.abort();
         up_task.abort();
     }
+
+    #[tokio::test]
+    async fn alerts_page_shows_privacy_minimized_endpoint_summary_without_paths() {
+        let store = Store::open_in_memory().unwrap();
+        let state = Arc::new(WebState::new(store, DEFAULT_SESSION_TTL, false));
+        state.reset_admin_password("admin-password-1234").unwrap();
+        *state.last_endpoint_scan.lock().unwrap() = Some(EndpointScanSummary {
+            target_path: "/Users/alice/Documents".to_owned(),
+            elapsed_ms: 42,
+            db_revision: 7,
+            files_scanned: 3,
+            skipped_count: 0,
+            skipped_items: Vec::new(),
+            matches: vec!["KVL-PRIV-1".to_owned()],
+            match_entries: vec![(
+                "KVL-PRIV-1".to_owned(),
+                "/Users/alice/Documents/secret-tax.bin".to_owned(),
+            )],
+            heuristic_findings: Vec::new(),
+            incomplete: false,
+            cancelled: false,
+            status_label: "Match found".to_owned(),
+        });
+
+        let session = state.sessions.lock().unwrap().create(state.clock.now());
+        let cookie = format!("{}={}", auth::SESSION_COOKIE_NAME, session.id);
+        let app = build_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let html = raw_http(
+            addr,
+            &format!(
+                "GET /alerts HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(html.starts_with("HTTP/1.1 200"));
+        assert!(html.contains("KVL-PRIV-1"));
+        assert!(html.contains("Endpoint scan findings (privacy-minimized)"));
+        assert!(!html.contains("/Users/alice"));
+        assert!(!html.contains("secret-tax.bin"));
+    }
 }

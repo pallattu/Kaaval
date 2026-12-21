@@ -511,3 +511,120 @@ async fn tracker_exception_allows_site_while_threat_stays_blocked() {
     let _ = server_task.await;
     upstream_task.abort();
 }
+
+#[tokio::test]
+async fn tracker_exception_is_scoped_to_one_profile_while_threats_stay_blocked() {
+    // NK-957: With two profiles (kids, adults), an exception on adults restores tracker.example
+    // only for adults while kids keeps blocking tracker.example and both keep blocking threat.example.
+    struct DualProfileResolver {
+        kids_port: u16,
+        adults_port: u16,
+        kids: ProfileId,
+        adults: ProfileId,
+    }
+    impl ProfileResolver for DualProfileResolver {
+        fn profile_for_client(&self, client: SocketAddr) -> Option<ProfileId> {
+            if client.port() == self.kids_port {
+                Some(self.kids.clone())
+            } else if client.port() == self.adults_port {
+                Some(self.adults.clone())
+            } else {
+                None
+            }
+        }
+    }
+
+    let (upstream_addr, _hits, upstream_task) = spawn_fake_upstream().await;
+    let kids_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let adults_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let kids_id = ProfileId::new("kids").unwrap();
+    let adults_id = ProfileId::new("adults").unwrap();
+
+    let mut security = SecuritySnapshot::empty();
+    security.insert_threat(
+        &DomainName::parse("threat.example").unwrap(),
+        ThreatCategory::Malware,
+        "threat-feed",
+        1,
+    );
+
+    let policy = PolicySnapshot::new(
+        1,
+        Action::Allow,
+        vec![
+            ProfilePolicy {
+                id: kids_id.clone(),
+                default_action: Action::Allow,
+            },
+            ProfilePolicy {
+                id: adults_id.clone(),
+                default_action: Action::Allow,
+            },
+        ],
+        vec![
+            Rule {
+                id: RuleId::new("hh-block-tracker").unwrap(),
+                scope: RuleScope::Household,
+                pattern: DomainPattern::parse("tracker.example").unwrap(),
+                action: Action::Block,
+                note: Some("tracker pack".to_owned()),
+            },
+            Rule {
+                id: RuleId::new("adults-allow-tracker").unwrap(),
+                scope: RuleScope::Profile(adults_id.clone()),
+                pattern: DomainPattern::parse("tracker.example").unwrap(),
+                action: Action::Allow,
+                note: Some("per-profile tracker exception".to_owned()),
+            },
+            Rule {
+                id: RuleId::new("adults-allow-threat").unwrap(),
+                scope: RuleScope::Profile(adults_id.clone()),
+                pattern: DomainPattern::parse("threat.example").unwrap(),
+                action: Action::Allow,
+                note: Some("must not bypass threat security".to_owned()),
+            },
+        ],
+    )
+    .unwrap();
+
+    let resolver = Arc::new(DualProfileResolver {
+        kids_port: kids_sock.local_addr().unwrap().port(),
+        adults_port: adults_sock.local_addr().unwrap().port(),
+        kids: kids_id,
+        adults: adults_id,
+    });
+    let server = DnsServer::bind_with_clocks(
+        DnsConfig::loopback(0, vec![upstream_addr]),
+        policy,
+        resolver,
+        Arc::new(SystemClock),
+        Arc::new(ManualWallClock(AtomicI64::new(60_000))),
+    )
+    .await
+    .unwrap();
+    let handle = server.handle();
+    handle.update_security(security);
+    let server_addr = handle.local_addr();
+    let server_task = tokio::spawn(server.serve());
+
+    assert_eq!(
+        query_a(&adults_sock, server_addr, "tracker.example.").await,
+        ResponseCode::NoError
+    );
+    assert_eq!(
+        query_a(&kids_sock, server_addr, "tracker.example.").await,
+        ResponseCode::NXDomain
+    );
+    assert_eq!(
+        query_a(&adults_sock, server_addr, "threat.example.").await,
+        ResponseCode::NXDomain
+    );
+    assert_eq!(
+        query_a(&kids_sock, server_addr, "threat.example.").await,
+        ResponseCode::NXDomain
+    );
+
+    handle.shutdown();
+    let _ = server_task.await;
+    upstream_task.abort();
+}

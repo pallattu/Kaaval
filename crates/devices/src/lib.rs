@@ -782,6 +782,53 @@ malformed line\n";
     }
 
     #[test]
+    fn reconciles_dual_stack_observations_and_refuses_mac_mismatch_transfer() {
+        let kids = ProfileId::new("kids").unwrap();
+        let mac = MacAddr::parse("00:11:22:33:44:77").unwrap();
+        let other_mac = MacAddr::parse("00:11:22:33:44:88").unwrap();
+        let mut reg = DeviceRegistry::new(UnknownDevicePolicy::UseHouseholdDefault);
+
+        let dev_id = DeviceId::new("phone-ds").unwrap();
+        reg.register_device(Device {
+            id: dev_id.clone(),
+            display_name: "Dual-Stack Phone".to_owned(),
+            profile_id: Some(kids.clone()),
+            mac: Some(mac),
+            reserved_ips: [IpAddr::V4(Ipv4Addr::new(192, 0, 2, 40))].into(),
+            observed_ips: BTreeSet::new(),
+            is_shared_proxy: false,
+            is_new: false,
+        });
+
+        // Same MAC appearing on a new IPv6 address attaches to the existing device (no duplicate).
+        let ipv6 = IpAddr::V6("2001:db8::40".parse().unwrap());
+        let created_v6 = reg.ingest_observation(DeviceObservation {
+            ip: ipv6,
+            mac: Some(mac),
+            hostname: None,
+            source: ObservationSource::NeighborTable,
+            observed_at_unix: 10_000,
+        });
+        assert!(!created_v6);
+        let resolved_v6 = reg.resolve_client(ipv6);
+        assert_eq!(resolved_v6.device_id, Some(dev_id.clone()));
+        assert_eq!(resolved_v6.profile_id, Some(kids));
+
+        // Different MAC appearing on the same IPv4 does NOT silently inherit the kids profile.
+        let created_spoof = reg.ingest_observation(DeviceObservation {
+            ip: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 40)),
+            mac: Some(other_mac),
+            hostname: None,
+            source: ObservationSource::NeighborTable,
+            observed_at_unix: 10_001,
+        });
+        assert!(created_spoof);
+        assert_eq!(reg.devices.len(), 2);
+        let amb = reg.resolve_client(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 40)));
+        assert!(amb.used_unknown_policy);
+    }
+
+    #[test]
     fn classifies_coverage_for_phone_laptop_console_tv_camera_and_router_proxy() {
         let public_mac = MacAddr::parse("00:11:22:33:44:55").unwrap();
         let private_mac = MacAddr::parse("02:11:22:33:44:55").unwrap();

@@ -7183,6 +7183,14 @@ struct AlertRow {
     status_label: &'static str,
 }
 
+struct EndpointAlertSummaryRow {
+    device_id: String,
+    rule_id: String,
+    severity_label: &'static str,
+    action: String,
+    resolution: String,
+}
+
 #[derive(Template)]
 #[template(path = "alerts.html")]
 struct AlertsTemplate {
@@ -7193,6 +7201,7 @@ struct AlertsTemplate {
     activity_enabled: bool,
     unacked_count: usize,
     alerts: Vec<AlertRow>,
+    endpoint_alert_summaries: Vec<EndpointAlertSummaryRow>,
     flash: Option<String>,
     error: Option<String>,
 }
@@ -7278,6 +7287,46 @@ pub(crate) async fn alerts_page(
             }
         })
         .collect();
+    let endpoint_alert_summaries: Vec<EndpointAlertSummaryRow> = state
+        .last_endpoint_scan
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .map(|scan| {
+            scan.match_entries
+                .iter()
+                .map(|(rule_id, full_path)| {
+                    let finding = kaaval_signatures::SignatureMatch {
+                        rule_id: rule_id.clone(),
+                        db_revision: scan.db_revision,
+                        severity: kaaval_signatures::RuleSeverity::High,
+                        label: "Confirmed match".to_owned(),
+                    };
+                    let shared = kaaval_scanner::reporting::summarize_for_household(
+                        &state.node_id,
+                        std::path::Path::new(full_path),
+                        &finding,
+                        now_unix,
+                        "detected",
+                        false,
+                    );
+                    let severity_label = match shared.severity {
+                        kaaval_signatures::RuleSeverity::Low => "Low",
+                        kaaval_signatures::RuleSeverity::Medium => "Medium",
+                        kaaval_signatures::RuleSeverity::High => "High",
+                        kaaval_signatures::RuleSeverity::Critical => "Critical",
+                    };
+                    EndpointAlertSummaryRow {
+                        device_id: shared.device_id,
+                        rule_id: shared.rule_id,
+                        severity_label,
+                        action: shared.action,
+                        resolution: shared.resolution,
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     render_html(
         AlertsTemplate {
             title: "Security alerts",
@@ -7287,6 +7336,7 @@ pub(crate) async fn alerts_page(
             activity_enabled,
             unacked_count,
             alerts,
+            endpoint_alert_summaries,
             flash: None,
             error: None,
         },
