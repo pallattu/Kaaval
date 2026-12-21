@@ -29,34 +29,40 @@
             </a>
           </li>
           <li>
-            <a href="/activity"{% if active_nav == "activity" || active_nav == "alerts" %} aria-current="page"{% endif %}>
-              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 20 9 4 6 12 2 12"/></svg>
-              <span>Activity</span>
-            </a>
-          </li>
-          <li>
-            <a href="/devices"{% if active_nav == "devices" || active_nav == "profiles" || active_nav == "schedules" %} aria-current="page"{% endif %}>
-              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="14" height="10" rx="2"/><path d="M7 18h6"/><rect x="17" y="8" width="4" height="10" rx="1"/></svg>
-              <span>Devices</span>
-            </a>
-          </li>
-          <li>
-            <a href="/rules"{% if active_nav == "rules" || active_nav == "lists" %} aria-current="page"{% endif %}>
+            <a href="/lists"{% if active_nav == "lists" || active_nav == "rules" %} aria-current="page"{% endif %}>
               <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2.5L4.5 5.8v5.9c0 5.1 3.2 8.9 7.5 10.3 4.3-1.4 7.5-5.2 7.5-10.3V5.8L12 2.5z"/><polyline points="9 12 11 14 15.5 9.5"/></svg>
-              <span>Protection</span>
+              <span>Network Security</span>
+            </a>
+          </li>
+          <li>
+            <a href="/profiles"{% if active_nav == "profiles" || active_nav == "schedules" %} aria-current="page"{% endif %}>
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14.5a5 5 0 0 1 5.5 5"/></svg>
+              <span>Parental Controls</span>
+            </a>
+          </li>
+          <li>
+            <a href="/devices"{% if active_nav == "devices" %} aria-current="page"{% endif %}>
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="14" height="10" rx="2"/><path d="M7 18h6"/><rect x="17" y="8" width="4" height="10" rx="1"/></svg>
+              <span>Device Management</span>
+            </a>
+          </li>
+          <li>
+            <a href="/alerts"{% if active_nav == "alerts" %} aria-current="page"{% endif %}>
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><line x1="12" y1="9" x2="12" y2="13"/><circle cx="12" cy="17" r="0.6" fill="currentColor"/></svg>
+              <span>Threat Detection &amp; Response</span>
+            </a>
+          </li>
+          <li>
+            <a href="/activity"{% if active_nav == "activity" %} aria-current="page"{% endif %}>
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 20 9 4 6 12 2 12"/></svg>
+              <span>Activity &amp; Reports</span>
             </a>
           </li>
         </ul>
         <div class="sidebar-divider" aria-hidden="true"></div>
         <ul class="nav-list nav-utility">
           <li>
-            <a href="/guide"{% if active_nav == "guide" || active_nav == "wizard" || active_nav == "verify" %} aria-current="page"{% endif %}>
-              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 0 1 4.9.7c0 1.8-2.4 2.2-2.4 3.8"/><circle cx="12" cy="17" r="0.6" fill="currentColor"/></svg>
-              <span>Setup</span>
-            </a>
-          </li>
-          <li>
-            <a href="/status"{% if active_nav == "status" %} aria-current="page"{% endif %}>
+            <a href="/status"{% if active_nav == "status" || active_nav == "guide" || active_nav == "wizard" || active_nav == "verify" %} aria-current="page"{% endif %}>
               <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"/></svg>
               <span>Settings</span>
             </a>

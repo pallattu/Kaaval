@@ -208,6 +208,22 @@ struct HomeProfileCard {
     pause_status: Option<String>,
 }
 
+struct HomeRecommendation {
+    severity_warn: bool,
+    title: String,
+    detail: String,
+    action_label: &'static str,
+    action_href: &'static str,
+}
+
+struct HomeRecentRow {
+    age_label: String,
+    device_label: String,
+    domain: String,
+    is_allow: bool,
+    reason: String,
+}
+
 #[derive(Template)]
 #[template(path = "home.html")]
 struct HomeTemplate {
@@ -215,22 +231,48 @@ struct HomeTemplate {
     authenticated: bool,
     active_nav: &'static str,
     csrf_token: String,
-    healthy: bool,
-    dns_listen_label: String,
-    device_count: usize,
-    profile_count: usize,
-    rule_count: usize,
-    new_dns_device_count: usize,
-    dns_observed_count: usize,
-    active_security_lists: usize,
+    // Household overview (NK-714)
+    connected_count: usize,
+    verified_count: usize,
+    needs_attention_count: usize,
+    last_check_label: String,
+    setup_incomplete: bool,
+    // Network Security card (NK-715)
     threat_protection_active: bool,
+    malicious_blocked: u64,
+    active_security_lists: usize,
+    last_feed_update_label: String,
     stale_feed_count: usize,
+    // Parental Controls card (NK-716)
+    profile_count: usize,
+    active_restrictions_count: usize,
+    global_pause_remaining: Option<String>,
+    next_schedule_label: String,
+    // Device Management card (NK-717)
+    device_count: usize,
+    new_dns_device_count: usize,
+    smart_home_count: usize,
+    // Threat Detection & Response card (NK-718)
+    unacked_alert_count: usize,
+    resolved_alert_count: usize,
+    total_alert_count: usize,
+    // Recent activity (NK-720)
+    activity_log_enabled: bool,
+    recent_activity: Vec<HomeRecentRow>,
+    // Network health (NK-721)
+    healthy: bool,
+    dns_available: bool,
+    backup_status_label: &'static str,
+    backup_configured: bool,
+    policy_revision: u64,
+    // Traffic balance & profiles
     allowed_queries: u64,
     blocked_queries: u64,
     total_queries: u64,
     blocked_pct: u64,
-    global_pause_remaining: Option<String>,
     profiles: Vec<HomeProfileCard>,
+    // Recommendations (NK-722)
+    recommendations: Vec<HomeRecommendation>,
 }
 
 struct GroupToggleRow {
@@ -438,41 +480,104 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
     };
     let now_unix = state.wall_clock.unix_secs();
     let metrics = state.metrics();
-    let dns_listen_label = state
-        .dns_handle
-        .as_ref()
-        .map(|h| h.local_addr().to_string())
-        .unwrap_or_else(|| "Not attached".to_owned());
+    let dns_available = state.dns_handle.is_some();
 
-    let (device_count, saved_ips, rule_count, profiles_raw, overrides) = state
+    let (
+        saved_devices,
+        rule_count,
+        policy_revision,
+        profiles_raw,
+        overrides,
+        schedules,
+        group_count,
+        activity_setting_on,
+    ) = state
         .store
         .lock()
         .map(|s| {
             let devs = s.load_devices().unwrap_or_default();
-            let dc = devs.len();
-            let ips: std::collections::BTreeSet<IpAddr> = devs.iter().map(|d| d.ip).collect();
+            let rev = s.active_revision().unwrap_or(0);
             let rc = s
                 .load_active_snapshot()
                 .map(|sn| sn.rules().len())
                 .unwrap_or(0);
             let pr = s.load_profiles().unwrap_or_default();
             let ov = s.load_overrides().unwrap_or_default();
-            (dc, ips, rc, pr, ov)
+            let sc = s.load_schedules().unwrap_or_default();
+            let gc = s.load_service_groups().unwrap_or_default().len();
+            let act_on = s
+                .get_setting(ACTIVITY_LOG_SETTING)
+                .ok()
+                .flatten()
+                .map(|v| v != "false")
+                .unwrap_or(true);
+            (devs, rc, rev, pr, ov, sc, gc, act_on)
         })
-        .unwrap_or_default();
-    let (dns_observed_count, new_dns_device_count) = state
+        .unwrap_or_else(|_| {
+            (
+                Vec::new(),
+                0,
+                0,
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                0,
+                true,
+            )
+        });
+
+    let device_count = saved_devices.len();
+    let saved_ips: std::collections::BTreeSet<IpAddr> =
+        saved_devices.iter().map(|d| d.ip).collect();
+    let smart_home_count = saved_devices
+        .iter()
+        .filter(|d| is_smart_home_hint(&d.display_name))
+        .count();
+
+    let (dns_observed_ips, new_dns_device_count, last_dns_ts) = state
         .dns_handle
         .as_ref()
         .map(|h| {
             let clients = h.seen_clients();
-            let observed = clients.len();
-            let new_cnt = clients
-                .into_iter()
-                .filter(|(ip, _)| !saved_ips.contains(ip))
-                .count();
-            (observed, new_cnt)
+            let mut ips = std::collections::BTreeSet::new();
+            let mut max_ts = 0i64;
+            let mut new_cnt = 0usize;
+            for (ip, ts) in clients {
+                ips.insert(ip);
+                if ts > max_ts {
+                    max_ts = ts;
+                }
+                if !saved_ips.contains(&ip) {
+                    new_cnt += 1;
+                }
+            }
+            (ips, new_cnt, max_ts)
         })
-        .unwrap_or((0, 0));
+        .unwrap_or_default();
+
+    let scan_count = state
+        .last_scan
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|r| r.devices.len()))
+        .unwrap_or(0);
+    let last_scan_ts = state
+        .last_scan_unix
+        .load(std::sync::atomic::Ordering::Relaxed);
+    let connected_count = device_count
+        .max(scan_count)
+        .saturating_add(new_dns_device_count);
+    let verified_count = dns_observed_ips.len();
+    let needs_attention_count = connected_count
+        .saturating_sub(verified_count)
+        .max(new_dns_device_count);
+    let last_check_ts = last_dns_ts.max(last_scan_ts);
+    let last_check_label = if last_check_ts > 0 {
+        format_relative_age(last_check_ts, now_unix)
+    } else {
+        "Not checked yet".to_owned()
+    };
+
     let active_security_lists = state
         .lists
         .lock()
@@ -500,7 +605,7 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
         .is_some();
     let threat_protection_active = active_security_lists > 0 || has_protective_upstream;
     let now_u64 = now_unix.max(0) as u64;
-    let stale_feed_count = state
+    let (stale_feed_count, last_feed_ts) = state
         .store
         .lock()
         .ok()
@@ -510,12 +615,71 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
                 .flatten()
         })
         .map(|r| {
-            crate::security_store::deserialize_feed_sources(&r)
-                .into_iter()
+            let feeds = crate::security_store::deserialize_feed_sources(&r);
+            let stale = feeds
+                .iter()
                 .filter(|f| f.enabled && f.is_stale(now_u64))
-                .count()
+                .count();
+            let latest = feeds.iter().map(|f| f.last_success_unix).max().unwrap_or(0);
+            (stale, latest)
         })
-        .unwrap_or(0);
+        .unwrap_or((0, 0));
+    let last_feed_update_label = if last_feed_ts > 0 {
+        format_relative_age(last_feed_ts as i64, now_unix)
+    } else {
+        "Never updated".to_owned()
+    };
+
+    let (unacked_alert_count, resolved_alert_count, total_alert_count) = state
+        .dns_handle
+        .as_ref()
+        .map(|h| {
+            let alerts = h.security_alerts();
+            let unacked = alerts.iter().filter(|a| !a.acknowledged).count();
+            let closed = alerts
+                .iter()
+                .filter(|a| a.status == netkaaval_dns::AlertStatus::Closed)
+                .count();
+            (unacked, closed, alerts.len())
+        })
+        .unwrap_or((0, 0, 0));
+
+    let activity_log_enabled = state
+        .dns_handle
+        .as_ref()
+        .map(|h| h.activity_log_enabled())
+        .unwrap_or(activity_setting_on);
+    let device_name_map: std::collections::BTreeMap<IpAddr, String> = saved_devices
+        .iter()
+        .map(|d| (d.ip, d.display_name.clone()))
+        .collect();
+    let recent_activity: Vec<HomeRecentRow> = if activity_log_enabled {
+        state
+            .dns_handle
+            .as_ref()
+            .map(|h| {
+                h.activity_log()
+                    .into_iter()
+                    .take(6)
+                    .map(|e| {
+                        let device_label = device_name_map
+                            .get(&e.client_ip)
+                            .cloned()
+                            .unwrap_or_else(|| e.client_ip.to_string());
+                        HomeRecentRow {
+                            age_label: format_relative_age(e.timestamp_unix, now_unix),
+                            device_label,
+                            domain: e.domain,
+                            is_allow: e.action == Action::Allow,
+                            reason: e.reason,
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
 
     let profiles: Vec<HomeProfileCard> = profiles_raw
         .into_iter()
@@ -533,6 +697,40 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
         })
         .collect();
 
+    let next_schedule_label = schedules
+        .first()
+        .map(|s| {
+            format!(
+                "{} {:02}:{:02} ({:?})",
+                s.profile_id,
+                s.window.start_minute / 60,
+                s.window.start_minute % 60,
+                s.window.days
+            )
+        })
+        .unwrap_or_else(|| "None scheduled".to_owned());
+    let active_restrictions_count = rule_count
+        .saturating_add(group_count)
+        .saturating_add(schedules.len());
+
+    let backup_configured = std::env::var(crate::peer_api::PEER_TOKEN_ENV)
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty());
+    let backup_status_label = if backup_configured {
+        "Token configured (peer API enabled)"
+    } else {
+        "Not configured"
+    };
+
+    let setup_incomplete = !threat_protection_active || verified_count == 0;
+    let recommendations = build_home_recommendations(
+        !threat_protection_active,
+        stale_feed_count,
+        unacked_alert_count,
+        new_dns_device_count,
+        needs_attention_count,
+    );
+
     let total_queries = metrics
         .allowed_queries
         .saturating_add(metrics.blocked_queries);
@@ -548,25 +746,122 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
             authenticated: true,
             active_nav: "home",
             csrf_token: session.csrf_token,
-            healthy: metrics.upstream_failures == 0,
-            dns_listen_label,
-            device_count,
-            profile_count: profiles.len(),
-            rule_count,
-            new_dns_device_count,
-            dns_observed_count,
-            active_security_lists,
+            connected_count,
+            verified_count,
+            needs_attention_count,
+            last_check_label,
+            setup_incomplete,
             threat_protection_active,
+            malicious_blocked: metrics.security_blocks,
+            active_security_lists,
+            last_feed_update_label,
             stale_feed_count,
+            profile_count: profiles.len(),
+            active_restrictions_count,
+            global_pause_remaining,
+            next_schedule_label,
+            device_count,
+            new_dns_device_count,
+            smart_home_count,
+            unacked_alert_count,
+            resolved_alert_count,
+            total_alert_count,
+            activity_log_enabled,
+            recent_activity,
+            healthy: metrics.upstream_failures == 0,
+            dns_available,
+            backup_status_label,
+            backup_configured,
+            policy_revision,
             allowed_queries: metrics.allowed_queries,
             blocked_queries: metrics.blocked_queries,
             total_queries,
             blocked_pct,
-            global_pause_remaining,
             profiles,
+            recommendations,
         },
         StatusCode::OK,
     )
+}
+
+fn is_smart_home_hint(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    [
+        "tv",
+        "roku",
+        "cam",
+        "camera",
+        "nest",
+        "hue",
+        "echo",
+        "sonos",
+        "smart",
+        "plug",
+        "iot",
+        "ring",
+        "appletv",
+        "chromecast",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+}
+
+fn build_home_recommendations(
+    missing_threat_protection: bool,
+    stale_feed_count: usize,
+    unacked_alert_count: usize,
+    new_dns_device_count: usize,
+    needs_attention_count: usize,
+) -> Vec<HomeRecommendation> {
+    let mut recs = Vec::new();
+    if unacked_alert_count > 0 {
+        recs.push(HomeRecommendation {
+            severity_warn: true,
+            title: format!("{unacked_alert_count} security alert(s) awaiting review"),
+            detail: "Review grouped threat blocks and confirm the affected devices.".to_owned(),
+            action_label: "Review threats",
+            action_href: "/alerts",
+        });
+    }
+    if missing_threat_protection {
+        recs.push(HomeRecommendation {
+            severity_warn: true,
+            title: "Threat protection is incomplete".to_owned(),
+            detail: "Import a malware/phishing list or choose a protective DNS upstream."
+                .to_owned(),
+            action_label: "Finish setup",
+            action_href: "/wizard?step=3",
+        });
+    }
+    if stale_feed_count > 0 {
+        recs.push(HomeRecommendation {
+            severity_warn: true,
+            title: format!("{stale_feed_count} threat feed(s) are stale"),
+            detail: "Refresh your blocklists to keep malicious-domain blocking current.".to_owned(),
+            action_label: "Manage security",
+            action_href: "/lists",
+        });
+    }
+    if new_dns_device_count > 0 {
+        recs.push(HomeRecommendation {
+            severity_warn: false,
+            title: format!("{new_dns_device_count} new device(s) spotted via DNS"),
+            detail: "Name them and assign a household profile so rules apply cleanly.".to_owned(),
+            action_label: "Manage devices",
+            action_href: "/devices",
+        });
+    }
+    if needs_attention_count > 0 && new_dns_device_count == 0 {
+        recs.push(HomeRecommendation {
+            severity_warn: false,
+            title: format!("{needs_attention_count} device(s) need filtering verification"),
+            detail: "Confirm each device actually sends its DNS lookups through NetKaaval."
+                .to_owned(),
+            action_label: "Verify a device",
+            action_href: "/verify",
+        });
+    }
+    recs
 }
 
 pub(crate) async fn profiles_page(
@@ -4427,6 +4722,26 @@ mod activity_tests {
         assert_eq!(devs[0].label, "Kids iPad (192.0.2.10)");
         assert_eq!(devs[0].allowed, 1);
         assert_eq!(devs[0].blocked, 2);
+    }
+
+    #[test]
+    fn home_recommendations_rank_alerts_protection_stale_and_devices() {
+        assert!(build_home_recommendations(false, 0, 0, 0, 0).is_empty());
+
+        let recs = build_home_recommendations(true, 2, 1, 3, 4);
+        assert_eq!(recs[0].action_href, "/alerts");
+        assert_eq!(recs[1].action_href, "/wizard?step=3");
+        assert_eq!(recs[2].action_href, "/lists");
+        assert_eq!(recs[3].action_href, "/devices");
+        assert_eq!(recs.len(), 4);
+
+        let verify_only = build_home_recommendations(false, 0, 0, 0, 2);
+        assert_eq!(verify_only.len(), 1);
+        assert_eq!(verify_only[0].action_href, "/verify");
+
+        assert!(is_smart_home_hint("Living Room TV"));
+        assert!(is_smart_home_hint("Front Door Camera"));
+        assert!(!is_smart_home_hint("Jacob MacBook"));
     }
 
     #[test]

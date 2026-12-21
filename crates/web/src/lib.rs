@@ -2227,7 +2227,7 @@ mod tests {
         )
         .await;
         assert!(home.starts_with("HTTP/1.1 200"));
-        assert!(home.contains("Scan my Wi-Fi network"));
+        assert!(home.contains("Scan devices"));
 
         let guide = raw_http(
             addr,
@@ -2707,7 +2707,13 @@ mod tests {
         )
         .await;
         assert!(home_resp.starts_with("HTTP/1.1 200"));
-        assert!(home_resp.contains("Service health and household coverage"));
-        assert!(home_resp.contains("Threat protection:"));
+        assert!(home_resp.contains("Household overview"));
+        assert!(home_resp.contains("Network Security"));
+        assert!(home_resp.contains("Parental Controls"));
+        assert!(home_resp.contains("Device Management"));
+        assert!(home_resp.contains("Threat Detection &amp; Response"));
+        assert!(home_resp.contains("Activity &amp; Reports"));
+        assert!(home_resp.contains("Network health"));
+        assert!(home_resp.contains("Not configured"));
     }
 }

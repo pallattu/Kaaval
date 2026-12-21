@@ -1,14 +1,7 @@
 {% extends "base.html" %}
 {% block content %}
-<h1 id="main-content" tabindex="-1">Welcome to NetKaaval</h1>
-<p class="lead">Your home network rules stay private on this computer. No account, no subscription.</p>
-
-{% if new_dns_device_count > 0 %}
-<div class="notice notice-warn" role="status">
-  <strong>{{ new_dns_device_count }} new device(s)</strong> spotted using NetKaaval DNS.
-  <a href="/devices">Name and assign them</a>.
-</div>
-{% endif %}
+<h1 id="main-content" tabindex="-1">Household overview</h1>
+<p class="lead">Check verified device coverage, act on alerts, and manage protection across your home.</p>
 
 {% if let Some(pause_text) = global_pause_remaining %}
 <div class="notice notice-warn" role="status">
@@ -22,42 +15,120 @@
 </div>
 {% endif %}
 
-<section class="panel">
-  <h2>Service health and household coverage</h2>
-  <p>
-    Resolver service:
-    {% if global_pause_remaining.is_some() %}
-    <span class="badge badge-warn">Family paused</span>
-    {% else if healthy %}
-    <span class="badge badge-allow">Running</span>
+<section class="panel" aria-label="Household protection overview">
+  <div class="stats-grid">
+    <a class="stat-card" href="/devices">
+      <span class="stat-label">Connected devices</span>
+      <span class="stat-value">{{ connected_count }}</span>
+    </a>
+    <a class="stat-card" href="/verify">
+      <span class="stat-label">Recently verified (DNS)</span>
+      <span class="stat-value">{{ verified_count }}</span>
+    </a>
+    <a class="stat-card" href="/devices">
+      <span class="stat-label">Needing attention</span>
+      <span class="stat-value">{{ needs_attention_count }}</span>
+    </a>
+    <div class="stat-card">
+      <span class="stat-label">Last check</span>
+      <span class="stat-value">{{ last_check_label }}</span>
+    </div>
+  </div>
+  <p class="hint spacer-top">
+    A saved device, a recent DNS lookup, and a successful filtering test are tracked separately.
+    {% if setup_incomplete %}
+    Setup is not complete yet: <a href="/wizard">Finish setup</a> or <a href="/verify">Verify a device</a>.
     {% else %}
-    <span class="badge badge-warn">Needs attention</span>
+    <a href="/verify">Verify a device</a> or check resolver addresses in <a href="/status">Settings</a>.
     {% endif %}
-    | Threat protection:
-    {% if threat_protection_active %}
-    <span class="badge badge-allow">Active ({{ active_security_lists }} list(s))</span>
-    {% else %}
-    <span class="badge badge-warn">Incomplete</span>
-    {% endif %}
-    {% if stale_feed_count > 0 %}
-    | <span class="badge badge-warn">{{ stale_feed_count }} stale feed(s)</span>
-    {% endif %}
-    | DNS address: <strong>{{ dns_listen_label }}</strong>
   </p>
-  <p class="hint">A running resolver does not guarantee every device uses it. Found {{ device_count }} saved device(s), {{ dns_observed_count }} currently sending DNS to NetKaaval. <a href="/verify">Verify a device</a> or <a href="/wizard">open the setup wizard</a>.</p>
+</section>
+
+<div class="capability-grid" aria-label="Core capabilities">
+  <section class="capability-card">
+    <div class="capability-card-head">
+      <h2>Network Security</h2>
+      {% if stale_feed_count > 0 %}
+      <span class="badge badge-warn">{{ stale_feed_count }} stale feed(s)</span>
+      {% else if threat_protection_active %}
+      <span class="badge badge-allow">Active</span>
+      {% else %}
+      <span class="badge badge-warn">Incomplete</span>
+      {% endif %}
+    </div>
+    <div class="capability-metric">{{ malicious_blocked }}</div>
+    <p class="hint">Malicious lookups blocked (excludes family rules). {{ active_security_lists }} security list(s) active. Last feed update: {{ last_feed_update_label }}.</p>
+    <div class="capability-card-foot">
+      <a class="btn btn-secondary btn-sm" href="/lists">Manage security</a>
+    </div>
+  </section>
+
+  <section class="capability-card">
+    <div class="capability-card-head">
+      <h2>Parental Controls</h2>
+      {% if global_pause_remaining.is_some() %}
+      <span class="badge badge-warn">Paused</span>
+      {% else %}
+      <span class="badge badge-allow">Active</span>
+      {% endif %}
+    </div>
+    <div class="capability-metric">{{ profile_count }} profile(s)</div>
+    <p class="hint">
+      {{ active_restrictions_count }} active restriction(s).
+      Next schedule: {{ next_schedule_label }}.
+      Tracks DNS lookups, not device screen time.
+    </p>
+    <div class="capability-card-foot">
+      <a class="btn btn-secondary btn-sm" href="/profiles">Manage family</a>
+    </div>
+  </section>
+
+  <section class="capability-card">
+    <div class="capability-card-head">
+      <h2>Device Management</h2>
+      {% if new_dns_device_count > 0 %}
+      <span class="badge badge-warn">{{ new_dns_device_count }} new</span>
+      {% else %}
+      <span class="badge badge-allow">Tracked</span>
+      {% endif %}
+    </div>
+    <div class="capability-metric">{{ connected_count }} device(s)</div>
+    <p class="hint">{{ device_count }} saved, {{ new_dns_device_count }} unknown/new via DNS, {{ smart_home_count }} smart-home hint(s).</p>
+    <div class="capability-card-foot">
+      <a class="btn btn-secondary btn-sm" href="/devices">Manage devices</a>
+    </div>
+  </section>
+
+  <section class="capability-card">
+    <div class="capability-card-head">
+      <h2>Threat Detection &amp; Response</h2>
+      {% if unacked_alert_count > 0 %}
+      <span class="badge badge-block">{{ unacked_alert_count }} awaiting review</span>
+      {% else %}
+      <span class="badge badge-allow">Clear</span>
+      {% endif %}
+    </div>
+    <div class="capability-metric">{{ unacked_alert_count }} alert(s)</div>
+    <p class="hint">{{ total_alert_count }} grouped incident(s) (10-min window), {{ resolved_alert_count }} resolved.</p>
+    <div class="capability-card-foot">
+      <a class="btn btn-secondary btn-sm" href="/alerts">Review threats</a>
+    </div>
+  </section>
+</div>
+
+<section class="panel">
+  <h2>Quick actions</h2>
   <div class="quick-actions">
+    <a class="btn btn-primary" href="/rules">Block a website</a>
     <form class="inline-form" method="post" action="/devices/scan">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <button class="btn btn-primary" type="submit">Scan my Wi-Fi network</button>
+      <button class="btn btn-secondary" type="submit">Scan devices</button>
     </form>
-    <a class="btn btn-secondary" href="/wizard">Setup wizard</a>
     <a class="btn btn-secondary" href="/verify">Verify a device</a>
-    <a class="btn btn-secondary" href="/rules">Block or allow a website</a>
-    <a class="btn btn-secondary" href="/profiles">Manage family profiles</a>
   </div>
   {% if global_pause_remaining.is_none() %}
   <div class="btn-row spacer-top">
-    <span class="hint">Pause family restrictions (security stays on):</span>
+    <span class="hint">Pause family restrictions (security stays active):</span>
     <form class="inline-form" method="post" action="/filtering/pause">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <input type="hidden" name="minutes" value="5">
@@ -80,41 +151,113 @@
   {% endif %}
 </section>
 
-<div class="stats-grid" aria-label="Home summary">
-  <div class="stat-card">
-    <span class="stat-label">Saved devices</span>
-    <span class="stat-value">{{ device_count }}</span>
-  </div>
-  <div class="stat-card">
-    <span class="stat-label">Family profiles</span>
-    <span class="stat-value">{{ profile_count }}</span>
-  </div>
-  <div class="stat-card">
-    <span class="stat-label">Custom rules</span>
-    <span class="stat-value">{{ rule_count }}</span>
-  </div>
-  <div class="stat-card">
-    <span class="stat-label">Blocked lookups</span>
-    <span class="stat-value">{{ blocked_queries }}</span>
-  </div>
-</div>
-
-{% if total_queries > 0 %}
+{% if !recommendations.is_empty() %}
 <section class="panel">
-  <h2>Traffic balance</h2>
-  <div class="ratio-wrap">
+  <h2>Recommendations</h2>
+  <ul class="rec-list">
+    {% for rec in recommendations %}
+    <li class="rec-item">
+      <div>
+        <strong>{{ rec.title }}</strong>
+        {% if rec.severity_warn %} <span class="badge badge-warn">Action needed</span>{% endif %}
+        <div class="hint">{{ rec.detail }}</div>
+      </div>
+      <a class="btn btn-secondary btn-sm" href="{{ rec.action_href }}">{{ rec.action_label }}</a>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+<section class="panel">
+  <h2>Recent activity</h2>
+  {% if !activity_log_enabled %}
+  <p class="hint">Activity logging is currently paused. Security blocking still runs normally. <a href="/activity">Resume logging</a>.</p>
+  {% else if recent_activity.is_empty() %}
+  <p class="hint">No DNS lookups recorded yet. <a href="/verify">Verify a device</a> or check <a href="/activity">Activity &amp; Reports</a>.</p>
+  {% else %}
+  <div class="table-wrapper" tabindex="0" role="region" aria-label="Recent activity preview">
+    <table>
+      <thead>
+        <tr>
+          <th scope="col">When</th>
+          <th scope="col">Device</th>
+          <th scope="col">Domain</th>
+          <th scope="col">Result</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in recent_activity %}
+        <tr>
+          <td>{{ row.age_label }}</td>
+          <td>{{ row.device_label }}</td>
+          <td><code>{{ row.domain }}</code></td>
+          <td>
+            {% if row.is_allow %}
+            <span class="badge badge-allow">{{ row.reason }}</span>
+            {% else %}
+            <span class="badge badge-block">{{ row.reason }}</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="btn-row spacer-top">
+    <a class="btn btn-secondary btn-sm" href="/activity">Open Activity &amp; Reports</a>
+    <a class="btn btn-secondary btn-sm" href="/alerts">View Security Alerts</a>
+  </div>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <h2>Network health</h2>
+  <div class="health-grid">
+    <div class="health-item">
+      <span class="health-label">Upstream / internet</span>
+      {% if healthy %}
+      <span class="badge badge-allow">Healthy</span>
+      {% else %}
+      <span class="badge badge-warn">Degraded</span>
+      {% endif %}
+    </div>
+    <div class="health-item">
+      <span class="health-label">DNS service</span>
+      {% if dns_available %}
+      <span class="badge badge-allow">Listening</span>
+      {% else %}
+      <span class="badge badge-warn">Not attached</span>
+      {% endif %}
+    </div>
+    <div class="health-item">
+      <span class="health-label">Backup resolver</span>
+      {% if backup_configured %}
+      <span class="badge badge-allow">{{ backup_status_label }}</span>
+      {% else %}
+      <span class="badge badge-warn">{{ backup_status_label }}</span>
+      {% endif %}
+    </div>
+    <div class="health-item">
+      <span class="health-label">Policy revision</span>
+      <strong>Rev {{ policy_revision }}</strong>
+    </div>
+  </div>
+  {% if total_queries > 0 %}
+  <div class="ratio-wrap spacer-top">
     <div class="ratio-meta">
       <span>Allowed: <strong>{{ allowed_queries }}</strong></span>
       <span>Blocked: <strong>{{ blocked_queries }}</strong> ({{ blocked_pct }}%)</span>
     </div>
     <progress class="ratio-meter" value="{{ allowed_queries }}" max="{{ total_queries }}">{{ allowed_queries }} of {{ total_queries }} allowed</progress>
   </div>
+  {% endif %}
+  <p class="hint spacer-top">Details, backups, and offline undo steps live in <a href="/status#recovery-uninstall">Settings &amp; Recovery</a>.</p>
 </section>
-{% endif %}
 
 {% if !profiles.is_empty() %}
 <section class="panel">
-  <h2>Quick pause controls</h2>
+  <h2>Family profile controls</h2>
   <div class="device-grid">
     {% for p in profiles %}
     <div class="device-card">
@@ -148,14 +291,6 @@
     </div>
     {% endfor %}
   </div>
-</section>
-{% else %}
-<section class="panel">
-  <h2>Get started in 2 steps</h2>
-  <ol>
-    <li>Click <strong>Scan my Wi-Fi network</strong> above to discover phones, tablets, TVs, and laptops automatically.</li>
-    <li>Open <a href="/profiles">Profiles</a> to create a group like <strong>Kids</strong>, then block YouTube, TikTok, or Roblox with one click.</li>
-  </ol>
 </section>
 {% endif %}
 {% endblock %}
