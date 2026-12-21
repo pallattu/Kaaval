@@ -32,31 +32,50 @@
     {% endif %}
   </p>
 
-  {% if !quick_folders.is_empty() %}
-  <div class="btn-row spacer-top">
-    {% for folder in quick_folders %}
-    <form method="post" action="/endpoint/scan" class="inline-form">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <input type="hidden" name="path" value="{{ folder.path }}">
-      <button class="btn btn-primary" type="submit">Scan {{ folder.label }}</button>
-    </form>
-    {% endfor %}
-  </div>
-  {% endif %}
-
   {% if scan_in_progress %}
-  <div class="notice notice-warn spacer-top" role="status">
-    <p><strong>Scanning now:</strong> <code>{{ active_target_path }}</code></p>
-    <p>Files scanned so far: <strong>{{ active_files_scanned }}</strong></p>
-    <p class="hint">Current item: <code>{{ active_current_path }}</code></p>
-    <div class="btn-row spacer-top">
-      <a class="btn btn-secondary btn-sm" href="/endpoint">Refresh status</a>
-      <form method="post" action="/endpoint/scan/cancel" class="inline-form">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <button class="btn btn-danger btn-sm" type="submit">Cancel active scan</button>
-      </form>
+  <div class="scan-console" role="status">
+    <form method="post" action="/endpoint/scan/cancel">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="scan-ring-wrap scan-ring-wrap-active">
+        <button class="scan-ring-btn scan-ring-stop" type="submit" aria-label="Stop active scan">
+          <svg class="scan-ring-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <rect x="6" y="6" width="12" height="12" rx="2.5"/>
+          </svg>
+          <span class="scan-ring-title">STOP</span>
+          <span class="scan-ring-sub">Scanning</span>
+        </button>
+      </div>
+    </form>
+    <div class="scan-live-meta">
+      <p><strong>Scanning:</strong> <code>{{ active_target_path }}</code></p>
+      <p class="hint">Files scanned: <strong>{{ active_files_scanned }}</strong> | Current: <code>{{ active_current_path }}</code></p>
+      <p class="spacer-top"><a class="btn btn-secondary btn-sm" href="/endpoint">Refresh status</a></p>
     </div>
   </div>
+  {% else if !quick_folders.is_empty() %}
+  <form method="post" action="/endpoint/scan" class="scan-console">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <fieldset class="scan-targets">
+      <legend class="visually-hidden">Select folder to scan</legend>
+      {% for folder in quick_folders %}
+      <label class="scan-pill">
+        <input type="radio" name="path" value="{{ folder.path }}"{% if loop.first %} checked{% endif %} required>
+        <span class="scan-pill-dot" aria-hidden="true"></span>
+        <span>{{ folder.label }}</span>
+      </label>
+      {% endfor %}
+    </fieldset>
+    <div class="scan-ring-wrap">
+      <button class="scan-ring-btn" type="submit" aria-label="Start scan of selected folder">
+        <svg class="scan-ring-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 3v7"/>
+          <path d="M7.05 6.05a7 7 0 1 0 9.9 0"/>
+        </svg>
+        <span class="scan-ring-title">START</span>
+        <span class="scan-ring-sub">Scan</span>
+      </button>
+    </div>
+  </form>
   {% endif %}
 
   <details class="spacer-top">
@@ -180,7 +199,7 @@
   {% endif %}
   <p class="hint spacer-top">{{ summary }}</p>
   {% else %}
-  <p class="hint">Not scanned yet. Click one of the scan buttons above to check a folder.</p>
+  <p class="hint">Not scanned yet. Choose a folder above and press Start Scan.</p>
   {% endif %}
 </section>
 
