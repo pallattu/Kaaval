@@ -75,10 +75,29 @@ def build_cyclonedx(metadata: dict) -> tuple[dict, list[str]]:
     return sbom, disallowed
 
 
+def check_sbom_advisories(sbom: dict, catalog: dict) -> list[dict]:
+    """Match CycloneDX Cargo components against a local advisories catalog (NK-501)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import ingest_radar  # noqa: E402
+
+    findings: list[dict] = []
+    for comp in sbom.get("components", []):
+        name = str(comp.get("name", "")).strip()
+        ver = str(comp.get("version", "")).strip()
+        if not name or not ver:
+            continue
+        for hit in ingest_radar.match_package_version(
+            catalog.get("advisories", []), "crates.io", name, ver
+        ):
+            findings.append(hit)
+    return findings
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Generate CycloneDX SBOM and check licenses.")
     parser.add_argument("--out", type=Path, help="Output CycloneDX JSON path.")
     parser.add_argument("--check-licenses", action="store_true")
+    parser.add_argument("--advisories", type=Path, help="Optional local advisories.json for automated review (NK-501).")
     args = parser.parse_args()
 
     raw = subprocess.check_output(
@@ -99,6 +118,17 @@ def main() -> int:
         for item in disallowed:
             print(f"  - {item}", file=sys.stderr)
         return 1
+    if args.advisories:
+        catalog = json.loads(args.advisories.read_text(encoding="utf-8"))
+        findings = check_sbom_advisories(sbom, catalog)
+        if findings:
+            print("Advisory matches found:", file=sys.stderr)
+            for hit in findings:
+                print(
+                    f"  - {hit['package']} {hit['version']}: {hit['id']} (fix={hit['fixedVersion']})",
+                    file=sys.stderr,
+                )
+            return 1
     return 0
 
 

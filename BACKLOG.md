@@ -181,8 +181,7 @@ Use **https://kaaval.pallattu.dev** as the single public origin. Extend the [exi
 
 ### Phase 6 — Developer integrations
 
-- [ ] **NK-996** **P2 · Publish a documented API.** Provide read-only advisory, package and change queries under `/api/v1`. Include source attribution, timestamps, pagination, rate limits, errors and schema versioning. Verify that API and website results agree for the same record. *(Contract documented in `docs/api-v1.md`; static `/api/v1/advisories.json` generated and verified byte-for-byte identical to website catalog in `tests/verify_site.py`.)*
-  - **In progress.** Add package and change queries alongside the static snapshot. Check pagination for missing or repeated records and compare each result with the website, including error and rate-limit responses.
+- [x] **NK-996** **P2 · Publish a documented API.** Provide read-only advisory, package and change queries under `/api/v1`. Include source attribution, timestamps, pagination, rate limits, errors and schema versioning. Verify that API and website results agree for the same record. *(Contract documented in `docs/api-v1.md`; `scripts/api_v1.py` implements paginated advisories, alias lookup, package/version queries, changes feed, and `400`/`404`/`429` error envelopes with `X-Kaaval-Schema: 1.0.0`; `scripts/build_site.py` emits `/api/v1/{advisories,packages,changes}.json`; verified in `tests/test_api_v1.py` and `tests/verify_site.py`.)*
 - [ ] **NK-997** **P2 · Connect developer and household tools.** Offer CI summaries and evaluate an optional verified intelligence feed for Kaaval Home. Publish only reviewed, redistributable data. Verify integrity and rollback on the client. Keep the local engine usable offline and household data private. *(Added offline stdlib `scripts/ci_summary.py`.)*
   - **In progress.** Record whether a household feed is suitable for redistribution. If adopted, verify that a client rejects a bad update, rolls back and continues filtering offline.
 
@@ -544,8 +543,7 @@ These tasks support all household protection capabilities. DNS redundancy keeps 
 
 ### v1.0 — Stable open-source release
 
-- [ ] **NK-501** Automate dependency audits, license checks, attribution, SBOM generation and reproducible release instructions. Review redistributed lists and external tools separately. *(Automated stdlib CycloneDX 1.5 SBOM + permissive-license check added via `scripts/generate_sbom.py` in `.github/workflows/ci.yml` alongside `docs/THIRD_PARTY_NOTICES.md` and `docs/release-checklist.md`.)*
-  - **In progress.** The release checklist leaves advisory review manual. Automate the review alongside the license and inventory checks and verify a synthetic advisory appears in the results.
+- [x] **NK-501** Automate dependency audits, license checks, attribution, SBOM generation and reproducible release instructions. Review redistributed lists and external tools separately. *(Stdlib CycloneDX 1.5 SBOM + permissive-license check + `--advisories` Cargo advisory review via `scripts/generate_sbom.py`, alongside `docs/THIRD_PARTY_NOTICES.md` and `docs/release-checklist.md`; verified with synthetic advisory match in `test_sbom_automated_advisory_review_flags_synthetic_match`.)*
 - [ ] **NK-502** Perform a security review of DNS parsing, authorization, peer trust, local storage and privileged adapters. Add regression tests and establish a verified private reporting channel.
   - **Awaiting verification.** Confirm the private reporting channel is enabled and reaches the maintainers. Check the instructions against the current dashboard and replace the outdated description in `SECURITY.md`.
 - [ ] **NK-503** Publish versioned native artifacts, checksums, signatures and installation guides. Verify upgrades, rollback and uninstall on the supported macOS and Linux matrix.

@@ -1162,9 +1162,31 @@ def main() -> None:
         sitemap.append(f"  <url><loc>{esc(url)}</loc><lastmod>2026-12-20</lastmod></url>")
     sitemap.append("</urlset>\n")
     (SITE / "sitemap.xml").write_text("\n".join(sitemap), encoding="utf-8")
-    api_target = SITE / "api" / "v1" / "advisories.json"
-    api_target.parent.mkdir(parents=True, exist_ok=True)
-    api_target.write_bytes(CATALOG_PATH.read_bytes())
+    api_dir = SITE / "api" / "v1"
+    api_dir.mkdir(parents=True, exist_ok=True)
+    (api_dir / "advisories.json").write_bytes(CATALOG_PATH.read_bytes())
+    import api_v1  # noqa: E402
+
+    _, _, changes_payload = api_v1.query_changes(catalog, limit=200)
+    (api_dir / "changes.json").write_text(json.dumps(changes_payload, indent=2) + "\n", encoding="utf-8")
+    pkg_rows = [
+        {
+            "ecosystem": a.get("ecosystem"),
+            "package": a.get("package"),
+            "id": a["id"],
+            "kind": a.get("kind"),
+            "affectedRange": a.get("affectedRange"),
+            "affectedVersions": a.get("affectedVersions") or [],
+            "fixedVersion": a.get("fixedVersion"),
+            "fixAvailable": bool(a.get("fixAvailable")),
+        }
+        for a in catalog.get("advisories", [])
+        if a.get("status") == "active" and a.get("package") and a.get("package") != "unknown"
+    ]
+    (api_dir / "packages.json").write_text(
+        json.dumps({"schemaVersion": api_v1.SCHEMA_VERSION, "catalogMode": catalog.get("catalogMode"), "items": pkg_rows}, indent=2) + "\n",
+        encoding="utf-8",
+    )
     print(f"Generated {len(pages)} core pages, {len(catalog['advisories'])} advisory pages, and sitemap ({len(sitemap_urls)} URLs).")
 
 

@@ -1,0 +1,499 @@
+{
+  "schemaVersion": "1.0.0",
+  "since": null,
+  "total": 82,
+  "items": [
+    {
+      "id": "MAL-2025-20690",
+      "status": "active",
+      "updated": "2025-08-14T18:52:04Z",
+      "kind": "malicious_package"
+    },
+    {
+      "id": "MAL-2026-3744",
+      "status": "active",
+      "updated": "2026-05-29T23:01:59.558681573Z",
+      "kind": "malicious_package"
+    },
+    {
+      "id": "CVE-2024-35195",
+      "status": "active",
+      "updated": "2026-09-10T03:50:13.740879755Z",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-25645",
+      "status": "active",
+      "updated": "2026-09-10T03:50:39.207922076Z",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-34477",
+      "status": "active",
+      "updated": "2026-09-10T03:50:43.570169134Z",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-55443",
+      "status": "active",
+      "updated": "2026-09-10T03:51:08.737829576Z",
+      "kind": "ai_alert"
+    },
+    {
+      "id": "CVE-2021-45046",
+      "status": "active",
+      "updated": "2026-10-02T20:30:05.438504645Z",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2021-32714",
+      "status": "active",
+      "updated": "2026-10-12T18:00:02.671544457Z",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2021-32715",
+      "status": "active",
+      "updated": "2026-10-12T18:00:03.463487342Z",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2021-21299",
+      "status": "active",
+      "updated": "2026-10-12T18:00:04.410731844Z",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-4800",
+      "status": "active",
+      "updated": "2026-10-17T02:56:15.633068434Z",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2024-47081",
+      "status": "active",
+      "updated": "2026-10-19T20:00:04.716114530Z",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-111768",
+      "status": "active",
+      "updated": "2026-10-20T20:15:05.222078887Z",
+      "kind": "ai_alert"
+    },
+    {
+      "id": "CVE-2026-34479",
+      "status": "active",
+      "updated": "2026-10-26T15:30:05.719203570Z",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2023-32785",
+      "status": "active",
+      "updated": "2026-10-27T17:45:03.878754648Z",
+      "kind": "ai_alert"
+    },
+    {
+      "id": "GHSA-f897-62hf-6gxq",
+      "status": "active",
+      "updated": "2026-10-27T19:15:22.388698300Z",
+      "kind": "ai_alert"
+    },
+    {
+      "id": "CVE-2026-116686",
+      "status": "active",
+      "updated": "2026-10-27T21:15:03.830660129Z",
+      "kind": "ai_alert"
+    },
+    {
+      "id": "CVE-2026-2950",
+      "status": "active",
+      "updated": "2026-11-03T15:45:08.465610798Z",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2025-13465",
+      "status": "active",
+      "updated": "2026-11-04T03:15:10.832238351Z",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-115563",
+      "status": "active",
+      "updated": "2026-11-19T23:00:36.665030140Z",
+      "kind": "ai_alert"
+    },
+    {
+      "id": "CVE-2026-133311",
+      "status": "active",
+      "updated": "2026-11-25",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-133323",
+      "status": "active",
+      "updated": "2026-11-25",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-133324",
+      "status": "active",
+      "updated": "2026-11-25",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-133469",
+      "status": "active",
+      "updated": "2026-11-25",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-120705",
+      "status": "active",
+      "updated": "2026-11-27",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-129243",
+      "status": "active",
+      "updated": "2026-11-27",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-136716",
+      "status": "active",
+      "updated": "2026-11-27",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-125160",
+      "status": "active",
+      "updated": "2026-11-30",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-61500",
+      "status": "active",
+      "updated": "2026-11-30",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-87887",
+      "status": "active",
+      "updated": "2026-12-03",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-139934",
+      "status": "active",
+      "updated": "2026-12-04",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-145676",
+      "status": "active",
+      "updated": "2026-12-06T02:11:21.355631068Z",
+      "kind": "ai_alert"
+    },
+    {
+      "id": "CVE-2026-145673",
+      "status": "active",
+      "updated": "2026-12-06T02:11:21.593629428Z",
+      "kind": "ai_alert"
+    },
+    {
+      "id": "CVE-2026-145693",
+      "status": "active",
+      "updated": "2026-12-07",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-131530",
+      "status": "active",
+      "updated": "2026-12-09",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-142748",
+      "status": "active",
+      "updated": "2026-12-09",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-144435",
+      "status": "active",
+      "updated": "2026-12-09",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-145717",
+      "status": "active",
+      "updated": "2026-12-09",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-23871",
+      "status": "active",
+      "updated": "2026-12-09",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-52910",
+      "status": "active",
+      "updated": "2026-12-09",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-0342",
+      "status": "active",
+      "updated": "2026-12-10",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-105519",
+      "status": "active",
+      "updated": "2026-12-10",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-136858",
+      "status": "active",
+      "updated": "2026-12-10",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-147577",
+      "status": "active",
+      "updated": "2026-12-10",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-140097",
+      "status": "active",
+      "updated": "2026-12-11",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-123903",
+      "status": "active",
+      "updated": "2026-12-15",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-142119",
+      "status": "active",
+      "updated": "2026-12-15",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2022-0342",
+      "status": "active",
+      "updated": "2026-12-16",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2022-26771",
+      "status": "active",
+      "updated": "2026-12-16",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2022-32793",
+      "status": "active",
+      "updated": "2026-12-16",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2023-45648",
+      "status": "active",
+      "updated": "2026-12-16",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2024-25608",
+      "status": "active",
+      "updated": "2026-12-16",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2024-3157",
+      "status": "active",
+      "updated": "2026-12-16",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2024-37152",
+      "status": "active",
+      "updated": "2026-12-16",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2024-38474",
+      "status": "active",
+      "updated": "2026-12-16",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2025-29927",
+      "status": "active",
+      "updated": "2026-12-16",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2025-4123",
+      "status": "active",
+      "updated": "2026-12-16",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2025-4388",
+      "status": "active",
+      "updated": "2026-12-16",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2025-4576",
+      "status": "active",
+      "updated": "2026-12-16",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2025-46337",
+      "status": "active",
+      "updated": "2026-12-16",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2025-54249",
+      "status": "active",
+      "updated": "2026-12-16",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-120017",
+      "status": "active",
+      "updated": "2026-12-16",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-131524",
+      "status": "active",
+      "updated": "2026-12-16",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-142383",
+      "status": "active",
+      "updated": "2026-12-16",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-145705",
+      "status": "active",
+      "updated": "2026-12-16",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-41225",
+      "status": "active",
+      "updated": "2026-12-16",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-58072",
+      "status": "active",
+      "updated": "2026-12-16",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-58073",
+      "status": "active",
+      "updated": "2026-12-16",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-86934",
+      "status": "active",
+      "updated": "2026-12-16",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-133146",
+      "status": "active",
+      "updated": "2026-12-17",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-151754",
+      "status": "active",
+      "updated": "2026-12-17",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-154269",
+      "status": "active",
+      "updated": "2026-12-17",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-146857",
+      "status": "active",
+      "updated": "2026-12-18",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-146859",
+      "status": "active",
+      "updated": "2026-12-18",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-146868",
+      "status": "active",
+      "updated": "2026-12-18",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-146879",
+      "status": "active",
+      "updated": "2026-12-18",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-146888",
+      "status": "active",
+      "updated": "2026-12-18",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-152070",
+      "status": "active",
+      "updated": "2026-12-18",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-152079",
+      "status": "active",
+      "updated": "2026-12-18",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-155111",
+      "status": "active",
+      "updated": "2026-12-18",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-155112",
+      "status": "active",
+      "updated": "2026-12-18",
+      "kind": "vulnerability"
+    },
+    {
+      "id": "CVE-2026-155117",
+      "status": "active",
+      "updated": "2026-12-18",
+      "kind": "vulnerability"
+    }
+  ]
+}
