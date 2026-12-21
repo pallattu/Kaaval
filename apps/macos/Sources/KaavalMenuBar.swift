@@ -956,6 +956,12 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
     }
 
     private func handleDesktopAction(_ action: String, webView: WKWebView) {
+        if action == "open-full-disk-access" {
+            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
+                NSWorkspace.shared.open(url)
+            }
+            return
+        }
         if action == "pick-scan-folder" {
             let panel = NSOpenPanel()
             panel.canChooseDirectories = true

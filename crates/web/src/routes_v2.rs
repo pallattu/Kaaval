@@ -89,6 +89,8 @@ struct EndpointTemplate {
     last_scan_matches: Vec<EndpointMatchRow>,
     last_scan_heuristics: Vec<crate::EndpointHeuristicView>,
     last_scan_skipped: Vec<crate::EndpointSkippedView>,
+    permission_blocked: bool,
+    in_desktop_app: bool,
     quarantine_items: Vec<EndpointQuarantineRow>,
     flash: Option<String>,
     error: Option<String>,
@@ -188,7 +190,14 @@ fn format_skipped_reason(reason: &kaaval_scanner::SkippedReason) -> String {
         kaaval_scanner::SkippedReason::TooLarge { size, limit } => {
             format!("File too large ({size} bytes; limit {limit} bytes)")
         }
-        kaaval_scanner::SkippedReason::Unreadable(msg) => format!("Unreadable: {msg}"),
+        kaaval_scanner::SkippedReason::Unreadable(msg) => {
+            let lower = msg.to_ascii_lowercase();
+            if lower.contains("operation not permitted") || lower.contains("os error 1") {
+                "Blocked by macOS Privacy permissions (Full Disk Access required)".to_owned()
+            } else {
+                format!("Unreadable: {msg}")
+            }
+        }
         kaaval_scanner::SkippedReason::NotRegularFile => "Not a regular file".to_owned(),
         kaaval_scanner::SkippedReason::DepthLimit => "Folder depth limit reached".to_owned(),
         kaaval_scanner::SkippedReason::FileLimit => "File count limit reached".to_owned(),
@@ -300,6 +309,10 @@ pub(crate) async fn endpoint_page(
         .map(|s| s.heuristic_findings.clone())
         .unwrap_or_default();
     let last_scan_skipped = last_scan.map(|s| s.skipped_items).unwrap_or_default();
+    let permission_blocked = last_scan_skipped
+        .iter()
+        .any(|s| s.reason.contains("Full Disk Access") || s.reason.contains("not permitted"));
+    let in_desktop_app = crate::is_desktop_app_request(&headers);
     let scan_in_progress = state
         .endpoint_scan_in_progress
         .load(std::sync::atomic::Ordering::Relaxed);
@@ -356,6 +369,8 @@ pub(crate) async fn endpoint_page(
             last_scan_matches,
             last_scan_heuristics,
             last_scan_skipped,
+            permission_blocked,
+            in_desktop_app,
             quarantine_items,
             flash: query.flash,
             error: query.error,

@@ -14,73 +14,36 @@
 {% endif %}
 
 <section class="panel">
-  <h2>Scanner readiness</h2>
+  <h2>Scanner status &amp; quick scan</h2>
   <p>
-    Current role: <strong>{{ role_label }}</strong> |
+    Role: <strong>{{ role_label }}</strong> |
     Scanner:
     {% if scan_in_progress %}
     <span class="badge badge-warn">Scanning</span>
     {% else %}
     <span class="badge badge-allow">Ready</span>
     {% endif %}
-  </p>
-  <p>
+    |
     Definitions:
     {% if let Some(rev) = signatures_revision %}
     <strong>Loaded (rev {{ rev }}{% if let Some(cnt) = signatures_rule_count %}, {{ cnt }} rules{% endif %})</strong>
     {% else %}
     <strong>Not installed</strong> <span class="badge badge-warn">Scanning unavailable</span>
     {% endif %}
-    |
-    Last scan:
-    {% if let Some(summary) = last_scan_status %}
-    <strong>{{ summary }}</strong>
-    {% if last_scan_clean %}
-    <span class="badge badge-allow">Clean</span>
-    {% else if last_scan_incomplete %}
-    <span class="badge badge-warn">Incomplete</span>
-    {% else %}
-    <span class="badge badge-block">Needs review</span>
-    {% endif %}
-    {% else %}
-    <strong>Not scanned yet</strong> <span class="badge badge-warn">Unverified</span>
-    {% endif %}
   </p>
-  <p class="hint">Kaaval scans files directly on this device without uploading them to any cloud service. It never reports a device as clean unless a full scan finishes with no skipped files. Network-only devices (such as smart TVs or consoles) do not have file scanning.</p>
-</section>
 
-<section class="panel">
-  <h2>Run an on-demand scan</h2>
   {% if !quick_folders.is_empty() %}
-  <div class="btn-row">
+  <div class="btn-row spacer-top">
     {% for folder in quick_folders %}
     <form method="post" action="/endpoint/scan" class="inline-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <input type="hidden" name="path" value="{{ folder.path }}">
-      <button class="btn btn-secondary" type="submit">Scan {{ folder.label }}</button>
+      <button class="btn btn-primary" type="submit">Scan {{ folder.label }}</button>
     </form>
     {% endfor %}
   </div>
   {% endif %}
-  <form method="post" action="/endpoint/scan" class="compact-form spacer-top">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <label for="scan-path">Folder or file path on this computer</label>
-    <input id="scan-path" name="path" type="text" placeholder="/path/to/folder" required>
-    {% if signatures_revision.is_some() %}
-    <details class="spacer-top">
-      <summary>Advanced scan options</summary>
-      <label for="scan-sigs" class="spacer-top">Custom definition file path (optional)</label>
-      <input id="scan-sigs" name="signatures" type="text" placeholder="/path/to/definitions">
-    </details>
-    {% else %}
-    <label for="scan-sigs">Definition file path (optional when installed below)</label>
-    <input id="scan-sigs" name="signatures" type="text" placeholder="/path/to/definitions">
-    {% endif %}
-    <div class="btn-row spacer-top">
-      <button class="btn btn-primary" type="submit">Run scan</button>
-      <a class="btn btn-secondary" href="kaaval-app://pick-scan-folder">Choose folder (desktop app)</a>
-    </div>
-  </form>
+
   {% if scan_in_progress %}
   <div class="notice notice-warn spacer-top" role="status">
     <p><strong>Scanning now:</strong> <code>{{ active_target_path }}</code></p>
@@ -95,11 +58,32 @@
     </div>
   </div>
   {% endif %}
+
+  <details class="spacer-top">
+    <summary>Scan a custom folder or file</summary>
+    <form method="post" action="/endpoint/scan" class="compact-form spacer-top">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label for="scan-path">Folder or file path on this computer</label>
+      <input id="scan-path" name="path" type="text" placeholder="/path/to/folder" required>
+      {% if signatures_revision.is_some() %}
+      <label for="scan-sigs">Custom definition file path (optional)</label>
+      <input id="scan-sigs" name="signatures" type="text" placeholder="/path/to/definitions">
+      {% else %}
+      <label for="scan-sigs">Definition file path (required until definitions load)</label>
+      <input id="scan-sigs" name="signatures" type="text" placeholder="/path/to/definitions">
+      {% endif %}
+      <div class="btn-row spacer-top">
+        <button class="btn btn-primary" type="submit">Run scan</button>
+        <a class="btn btn-secondary" href="kaaval-app://pick-scan-folder">Choose folder (desktop app)</a>
+      </div>
+    </form>
+  </details>
+  <p class="hint spacer-top">Files are scanned locally and never uploaded. Kaaval never reports a scan as clean unless every file finishes without being skipped.</p>
 </section>
 
-{% if let Some(summary) = last_scan_status %}
 <section class="panel" id="last-scan-results">
   <h2>Last scan results</h2>
+  {% if let Some(summary) = last_scan_status %}
   <p>
     Scanned: <code>{{ last_scan_target }}</code> |
     Duration: <strong>{{ last_scan_elapsed_label }}</strong> |
@@ -112,7 +96,6 @@
     <span class="badge badge-block">Needs review</span>
     {% endif %}
   </p>
-  <p class="hint">{{ summary }}</p>
   <div class="stats-grid spacer-top">
     <div class="stat-card">
       <span class="stat-label">Files scanned</span>
@@ -131,6 +114,21 @@
       <span class="stat-value">{{ last_scan_skipped_count }}</span>
     </div>
   </div>
+  {% if permission_blocked %}
+  <div class="notice notice-warn spacer-top" role="note">
+    <p><strong>macOS blocked access to this folder.</strong> On macOS, Downloads, Documents, and Desktop require Full Disk Access permission before the background service can scan them.</p>
+    <ol>
+      <li>Open <strong>System Settings &gt; Privacy &amp; Security &gt; Full Disk Access</strong>.</li>
+      <li>Add and enable <code>/usr/local/bin/kaaval</code> (click <strong>+</strong>, press <code>Cmd+Shift+G</code>, and paste <code>/usr/local/bin/kaaval</code>).</li>
+      <li>Return here and click the scan button again.</li>
+    </ol>
+    {% if in_desktop_app %}
+    <div class="btn-row spacer-top">
+      <a class="btn btn-secondary btn-sm" href="kaaval-app://open-full-disk-access">Open Full Disk Access Settings</a>
+    </div>
+    {% endif %}
+  </div>
+  {% endif %}
   {% if last_scan_clean && last_scan_heuristics.is_empty() %}
   <p class="notice notice-ok spacer-top" role="status">No threats found in the files scanned.</p>
   {% endif %}
@@ -180,8 +178,11 @@
     </ul>
   </div>
   {% endif %}
+  <p class="hint spacer-top">{{ summary }}</p>
+  {% else %}
+  <p class="hint">Not scanned yet. Click one of the scan buttons above to check a folder.</p>
+  {% endif %}
 </section>
-{% endif %}
 
 <section class="panel">
   <h2>Scheduled scans</h2>
