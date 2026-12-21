@@ -204,7 +204,13 @@
 </section>
 
 <section class="panel">
-  <h2>Saved devices by profile ({{ devices.len() }})</h2>
+  <div class="btn-row">
+    <span class="hint">Filter:</span>
+    <a class="btn btn-sm {% if active_filter.is_empty() %}btn-primary{% else %}btn-secondary{% endif %}" href="/devices">All</a>
+    <a class="btn btn-sm {% if active_filter == "new" %}btn-primary{% else %}btn-secondary{% endif %}" href="/devices?filter=new">New via DNS ({{ seen_dns_devices.len() }})</a>
+    <a class="btn btn-sm {% if active_filter == "unverified" %}btn-primary{% else %}btn-secondary{% endif %}" href="/devices?filter=unverified">Needs verification</a>
+  </div>
+  <h2 class="spacer-top">Saved devices by profile ({% if active_filter == "new" %}0 shown{% else %}{{ devices.len() }}{% endif %})</h2>
   {% if device_groups.is_empty() %}
   <p>No devices saved yet. Click <strong>Scan my Wi-Fi network</strong> above to add one in a single click.</p>
   {% else %}

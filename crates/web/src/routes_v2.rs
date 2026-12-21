@@ -2298,6 +2298,7 @@ struct DevicesTemplate {
     wifi_networks: Vec<WifiRow>,
     wifi_note: Option<String>,
     discovered: Vec<DiscoveredRow>,
+    active_filter: String,
     flash: Option<String>,
     error: Option<String>,
 }
@@ -3469,9 +3470,16 @@ pub(crate) async fn resume_profile_submit(
     }
 }
 
+#[derive(serde::Deserialize, Default)]
+pub(crate) struct DevicesQuery {
+    #[serde(default)]
+    filter: String,
+}
+
 pub(crate) async fn devices_page(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
+    Query(query): Query<DevicesQuery>,
 ) -> Response {
     if !state.is_configured() {
         return Redirect::to("/setup").into_response();
@@ -3479,7 +3487,11 @@ pub(crate) async fn devices_page(
     let Some(session) = current_session(&state, &headers) else {
         return Redirect::to("/login").into_response();
     };
-    render_devices_page(&state, &session, None, None, StatusCode::OK)
+    let filter = match query.filter.trim() {
+        "new" | "unverified" => query.filter.trim(),
+        _ => "",
+    };
+    render_devices_page_with_filter(&state, &session, filter, None, None, StatusCode::OK)
 }
 
 #[derive(serde::Deserialize)]
@@ -3528,6 +3540,17 @@ fn host_lan_ip(state: &WebState) -> Option<IpAddr> {
 fn render_devices_page(
     state: &WebState,
     session: &Session,
+    flash: Option<String>,
+    error: Option<String>,
+    status: StatusCode,
+) -> Response {
+    render_devices_page_with_filter(state, session, "", flash, error, status)
+}
+
+fn render_devices_page_with_filter(
+    state: &WebState,
+    session: &Session,
+    active_filter: &str,
     flash: Option<String>,
     error: Option<String>,
     status: StatusCode,
@@ -3756,6 +3779,12 @@ fn render_devices_page(
     let mut grouped_map: std::collections::BTreeMap<String, Vec<DeviceRow>> =
         std::collections::BTreeMap::new();
     for r in &rows {
+        if active_filter == "unverified" && r.verified {
+            continue;
+        }
+        if active_filter == "new" {
+            continue;
+        }
         grouped_map
             .entry(r.profile_label.clone())
             .or_default()
@@ -3818,6 +3847,7 @@ fn render_devices_page(
             wifi_networks,
             wifi_note,
             discovered,
+            active_filter: active_filter.to_owned(),
             flash,
             error,
         },
@@ -6238,6 +6268,45 @@ pub(crate) async fn add_feed_submit(
     }
 }
 
+/// Persist updated list contents before feed metadata; roll back in-memory list on failure (NK-805).
+fn commit_feed_update<FL, FM>(
+    state: &WebState,
+    target_id: &str,
+    sources: &mut [kaaval_policy::lists::ThreatFeedSource],
+    idx: usize,
+    now_unix: u64,
+    write_lists: FL,
+    write_metadata: FM,
+) -> Result<(), String>
+where
+    FL: FnOnce() -> Result<(), String>,
+    FM: FnOnce(&[kaaval_policy::lists::ThreatFeedSource]) -> Result<(), String>,
+{
+    if let Err(err) = write_lists() {
+        if let Ok(mut map) = state.lists.lock() {
+            if let Some(entry) = map.get_mut(target_id) {
+                let _ = entry.rollback();
+            }
+        }
+        sources[idx].last_error = Some(format!("Failed to save list contents: {err}"));
+        let _ = write_metadata(sources);
+        return Err(format!(
+            "Failed to save updated list contents (previous list kept): {err}"
+        ));
+    }
+    let prev_success = sources[idx].last_success_unix;
+    sources[idx].last_success_unix = now_unix;
+    sources[idx].last_error = None;
+    if let Err(err) = write_metadata(sources) {
+        sources[idx].last_success_unix = prev_success;
+        sources[idx].last_error = Some(format!("Failed to save feed metadata: {err}"));
+        return Err(format!(
+            "List saved, but failed to persist feed metadata: {err}"
+        ));
+    }
+    Ok(())
+}
+
 fn apply_fetched_feed_bytes(
     state: &WebState,
     sources: &mut [kaaval_policy::lists::ThreatFeedSource],
@@ -6252,7 +6321,7 @@ fn apply_fetched_feed_bytes(
             .lists
             .lock()
             .map_err(|_| "Lists lock poisoned.".to_owned())?;
-        let entry = map.entry(target_id).or_default();
+        let entry = map.entry(target_id.clone()).or_default();
         kaaval_policy::lists::validate_and_apply_feed_update(
             entry,
             &sources[idx],
@@ -6265,25 +6334,39 @@ fn apply_fetched_feed_bytes(
     });
     match outcome {
         Ok(ver) => {
-            sources[idx].last_success_unix = now_unix;
-            sources[idx].last_error = None;
-            if let Ok(mut s) = state.store.lock() {
-                let _ = s.set_setting(
-                    crate::security_store::THREAT_FEEDS_SETTING,
-                    &crate::security_store::serialize_feed_sources(sources),
-                );
-            }
-            let _ = persist_lists_to_store(state);
+            commit_feed_update(
+                state,
+                &target_id,
+                sources,
+                idx,
+                now_unix,
+                || persist_lists_to_store(state),
+                |srcs| {
+                    let mut s = state
+                        .store
+                        .lock()
+                        .map_err(|_| "Store lock poisoned.".to_owned())?;
+                    s.set_setting(
+                        crate::security_store::THREAT_FEEDS_SETTING,
+                        &crate::security_store::serialize_feed_sources(srcs),
+                    )
+                    .map_err(|e| e.to_string())
+                },
+            )?;
             state.sync_live_state();
             Ok(ver)
         }
         Err(err) => {
             sources[idx].last_error = Some(err.clone());
             if let Ok(mut s) = state.store.lock() {
-                let _ = s.set_setting(
+                if let Err(write_err) = s.set_setting(
                     crate::security_store::THREAT_FEEDS_SETTING,
                     &crate::security_store::serialize_feed_sources(sources),
-                );
+                ) {
+                    return Err(format!(
+                        "Feed update rejected (last good list kept): {err}; metadata write also failed: {write_err}"
+                    ));
+                }
             }
             Err(format!("Feed update rejected (last good list kept): {err}"))
         }
@@ -7839,6 +7922,94 @@ mod activity_tests {
         assert!(
             super::next_schedule_event_label(&overnight, eleven_pm_utc, 0).contains("ends 07:00")
         );
+    }
+
+    #[test]
+    fn feed_commit_rolls_back_on_list_write_failure_and_reports_metadata_error() {
+        use kaaval_policy::lists::{ListCategory, ListMetadata, ManagedList, ThreatFeedSource};
+        let store = kaaval_storage::Store::open_in_memory().unwrap();
+        let state = crate::WebState::new(store, crate::DEFAULT_SESSION_TTL, false);
+        let mut list = ManagedList::default();
+        let mk_meta = |v| ListMetadata {
+            id: "feed-a".to_owned(),
+            category: ListCategory::Malware,
+            source_name: "test".to_owned(),
+            license: "CC0-1.0".to_owned(),
+            version: v,
+            updated_at_unix: 100 + v,
+            max_age_secs: 86_400,
+        };
+        list.try_import(mk_meta(1), "v1.test\n", Vec::new())
+            .unwrap();
+        list.try_import(mk_meta(2), "v2.test\n", Vec::new())
+            .unwrap();
+        state
+            .lists
+            .lock()
+            .unwrap()
+            .insert("feed-a".to_owned(), list);
+        let mut sources = vec![ThreatFeedSource {
+            id: "feed-a".to_owned(),
+            display_name: "Feed A".to_owned(),
+            category: ListCategory::Malware,
+            license: "CC0-1.0".to_owned(),
+            url: "https://example.test/a.txt".to_owned(),
+            expected_sha256: None,
+            refresh_interval_secs: 86_400,
+            max_age_secs: 86_400,
+            min_domains: 1,
+            enabled: true,
+            last_success_unix: 100,
+            last_error: None,
+            ca_cert_path: None,
+            bearer_token_env: None,
+        }];
+
+        // Simulated list write failure rolls back v2 -> v1 and leaves last_success_unix at 100.
+        let err = super::commit_feed_update(
+            &state,
+            "feed-a",
+            &mut sources,
+            0,
+            500,
+            || Err("disk full".to_owned()),
+            |_| Ok(()),
+        )
+        .unwrap_err();
+        assert!(err.contains("disk full"));
+        assert_eq!(sources[0].last_success_unix, 100);
+        assert_eq!(
+            state
+                .lists
+                .lock()
+                .unwrap()
+                .get("feed-a")
+                .unwrap()
+                .active()
+                .unwrap()
+                .metadata
+                .version,
+            1
+        );
+
+        // Simulated metadata write failure returns Err and preserves previous last_success_unix.
+        let err = super::commit_feed_update(
+            &state,
+            "feed-a",
+            &mut sources,
+            0,
+            600,
+            || Ok(()),
+            |_| Err("sqlite busy".to_owned()),
+        )
+        .unwrap_err();
+        assert!(err.contains("sqlite busy"));
+        assert_eq!(sources[0].last_success_unix, 100);
+        assert!(sources[0]
+            .last_error
+            .as_deref()
+            .unwrap_or("")
+            .contains("sqlite busy"));
     }
 
     #[test]
