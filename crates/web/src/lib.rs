@@ -5655,4 +5655,197 @@ mod tests {
         assert!(!html.contains("/Users/alice"));
         assert!(!html.contains("secret-tax.bin"));
     }
+
+    #[tokio::test]
+    async fn devices_unknown_policy_form_preserves_safeguard_and_admin_access() {
+        use kaaval_devices::{DeviceRegistry, UnknownDevicePolicy};
+        use kaaval_dns::{DynamicProfileResolver, ProfileResolver};
+
+        let store = Store::open_in_memory().unwrap();
+        let resolver = Arc::new(DynamicProfileResolver::new(DeviceRegistry::new(
+            UnknownDevicePolicy::UseHouseholdDefault,
+        )));
+        let state = Arc::new(
+            WebState::new(store, DEFAULT_SESSION_TTL, false)
+                .with_profile_resolver(resolver.clone()),
+        );
+        state.reset_admin_password("admin-password-1234").unwrap();
+        let session = state.sessions.lock().unwrap().create(state.clock.now());
+        let cookie = format!("{}={}", auth::SESSION_COOKIE_NAME, session.id);
+        let csrf = session.csrf_token;
+        let app = build_router(Arc::clone(&state));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let before = raw_http(
+            addr,
+            &format!(
+                "GET /devices HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(before.starts_with("HTTP/1.1 200"));
+        assert!(before.contains("single shared IP"));
+        assert!(before.contains("loopback"));
+
+        // Switch unknown-device policy to block_all through the dashboard form.
+        let body = format!("csrf_token={csrf}&policy=block_all");
+        let saved = raw_http(
+            addr,
+            &format!(
+                "POST /devices/unknown-policy HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        )
+        .await;
+        assert!(saved.starts_with("HTTP/1.1 303"));
+        assert!(resolver.is_client_blocked("192.0.2.88:53000".parse().unwrap()));
+        assert!(!resolver.is_client_blocked("127.0.0.1:53000".parse().unwrap()));
+
+        // Admin session still works after enabling block_all.
+        let after = raw_http(
+            addr,
+            &format!(
+                "GET /devices HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(after.starts_with("HTTP/1.1 200"));
+    }
+
+    #[tokio::test]
+    async fn alert_incident_lifecycle_ack_investigate_close_reopen_preserves_device_policy() {
+        use kaaval_core::{DomainName, ProfileId};
+        use kaaval_devices::DeviceId;
+        use kaaval_dns::{DnsConfig, DnsServer};
+        use kaaval_policy::security::{SecuritySnapshot, ThreatCategory};
+        use kaaval_policy::PolicySnapshot;
+        use tokio::net::UdpSocket;
+
+        let mut store = Store::open_in_memory().unwrap();
+        let kids = ProfileId::new("kids").unwrap();
+        store
+            .upsert_profile(kaaval_policy::ProfilePolicy {
+                id: kids.clone(),
+                default_action: Action::Allow,
+            })
+            .unwrap();
+        store
+            .upsert_device(&kaaval_storage::StoredDevice {
+                id: DeviceId::new("tablet-1").unwrap(),
+                display_name: "Kids Tablet".to_owned(),
+                profile_id: Some(kids.clone()),
+                mac: None,
+                ip: "127.0.0.1".parse().unwrap(),
+            })
+            .unwrap();
+
+        let up_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let up_addr = up_sock.local_addr().unwrap();
+        let dns_server = DnsServer::bind(
+            DnsConfig::loopback(0, vec![up_addr]),
+            PolicySnapshot::new(0, Action::Allow, vec![], vec![]).unwrap(),
+        )
+        .await
+        .unwrap();
+        let dns_handle = dns_server.handle();
+        let dns_addr = dns_handle.local_addr();
+        let mut sec = SecuritySnapshot::empty();
+        sec.insert_threat(
+            &DomainName::parse("c2-test.example").unwrap(),
+            ThreatCategory::Botnet,
+            "threat-feed",
+            1,
+        );
+        dns_handle.update_security(sec);
+        let dns_task = tokio::spawn(async move {
+            let _ = dns_server.serve().await;
+        });
+
+        // Trigger a blocked botnet alert.
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut pkt = vec![
+            0x99, 0xAA, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+        for label in "c2-test.example".split('.') {
+            pkt.push(label.len() as u8);
+            pkt.extend_from_slice(label.as_bytes());
+        }
+        pkt.extend_from_slice(&[0x00, 0x00, 0x01, 0x00, 0x01]);
+        client.send_to(&pkt, dns_addr).await.unwrap();
+        let mut buf = [0u8; 512];
+        let _ = client.recv_from(&mut buf).await.unwrap();
+
+        let alerts = dns_handle.security_alerts();
+        assert_eq!(alerts.len(), 1);
+        let alert_id = alerts[0].id;
+
+        let state = Arc::new(WebState::with_dependencies(
+            store,
+            DEFAULT_SESSION_TTL,
+            false,
+            Arc::new(kaaval_dns::SystemClock),
+            Some(dns_handle.clone()),
+        ));
+        state.reset_admin_password("admin-password-1234").unwrap();
+        let session = state.sessions.lock().unwrap().create(state.clock.now());
+        let cookie = format!("{}={}", auth::SESSION_COOKIE_NAME, session.id);
+        let csrf = session.csrf_token;
+        let app = build_router(Arc::clone(&state));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let set_status = |st: &str| {
+            let body = format!("csrf_token={csrf}&id={alert_id}&status={st}");
+            let c = cookie.clone();
+            async move {
+                raw_http(
+                    addr,
+                    &format!(
+                        "POST /alerts/ack HTTP/1.1\r\nHost: {addr}\r\nCookie: {c}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    ),
+                )
+                .await
+            }
+        };
+
+        assert!(set_status("acknowledged").await.starts_with("HTTP/1.1 303"));
+        assert!(set_status("investigating")
+            .await
+            .starts_with("HTTP/1.1 303"));
+        assert!(set_status("closed").await.starts_with("HTTP/1.1 303"));
+        assert_eq!(
+            dns_handle.security_alerts()[0].status,
+            kaaval_dns::AlertStatus::Closed
+        );
+        // Device profile assignment remains untouched after closing incident.
+        let dev = state.store.lock().unwrap().load_devices().unwrap();
+        assert_eq!(dev[0].profile_id, Some(kids));
+
+        // Alerts page links to endpoint scan follow-up and Reopen works.
+        let closed_page = raw_http(
+            addr,
+            &format!(
+                "GET /alerts HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(closed_page.contains("Run endpoint scan"));
+        assert!(closed_page.contains("Reopen"));
+        assert!(set_status("new").await.starts_with("HTTP/1.1 303"));
+        assert_eq!(
+            dns_handle.security_alerts()[0].status,
+            kaaval_dns::AlertStatus::New
+        );
+
+        dns_handle.shutdown();
+        dns_task.abort();
+    }
 }

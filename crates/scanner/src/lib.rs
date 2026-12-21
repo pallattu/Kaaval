@@ -477,4 +477,46 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn caps_skipped_details_at_500_for_unreadable_files() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = temp_dir("unreadable-cap");
+        let mut paths = Vec::with_capacity(510);
+        for i in 0..510 {
+            let p = dir.join(format!("locked-{i:03}.bin"));
+            fs::write(&p, b"secret").expect("write");
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o000)).expect("chmod 000");
+            paths.push(p);
+        }
+
+        let db = test_db();
+        let limits = ScanLimits {
+            max_files: 1_000,
+            max_file_bytes: 1024,
+            max_depth: 4,
+        };
+        let cancel = AtomicBool::new(false);
+        let report = scan_path(&dir, &db, &limits, &cancel, |_| {});
+
+        // Restore permissions before deleting temp files.
+        for p in &paths {
+            let _ = fs::set_permissions(p, fs::Permissions::from_mode(0o644));
+        }
+        let _ = fs::remove_dir_all(&dir);
+
+        // Root (UID 0) bypasses 000 file mode; skip assertion only when running privileged.
+        if report.files_scanned == 510 {
+            return;
+        }
+        assert!(report.incomplete);
+        assert!(!report.is_clean());
+        assert_eq!(report.skipped.len(), 500);
+        assert!(matches!(
+            report.skipped[0].reason,
+            SkippedReason::Unreadable(_)
+        ));
+    }
 }
