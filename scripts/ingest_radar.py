@@ -1,0 +1,408 @@
+#!/usr/bin/env python3
+"""Deterministic Threat Radar feed normalizer (NK-984).
+
+Uses Python stdlib only (zero third-party dependencies, per NK-962).
+Automated tests run purely offline against synthetic fixtures via --fixtures.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import datetime as dt
+import gzip
+import hashlib
+import io
+import json
+import sys
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+PRIORITY_PREFIXES = ("CVE-", "MAL-", "GHSA-", "OSV-")
+STALE_HOURS = {
+    "kev": 12,
+    "epss": 48,
+    "osv": 24,
+    "openssf-mal": 24,
+    "nvd": 24,
+    "ghsa": 24,
+}
+
+
+class UnionFind:
+    def __init__(self) -> None:
+        self.parent: dict[str, str] = {}
+
+    def find(self, x: str) -> str:
+        self.parent.setdefault(x, x)
+        while self.parent[x] != x:
+            self.parent[x] = self.parent[self.parent[x]]
+            x = self.parent[x]
+        return x
+
+    def union(self, a: str, b: str) -> None:
+        ra, rb = self.find(a), self.find(b)
+        if ra != rb:
+            self.parent[rb] = ra
+
+
+def pick_canonical_id(ids: list[str]) -> str:
+    def sort_key(val: str) -> tuple[int, str]:
+        for idx, prefix in enumerate(PRIORITY_PREFIXES):
+            if val.startswith(prefix):
+                return (idx, val)
+        return (len(PRIORITY_PREFIXES), val)
+
+    return sorted(set(ids), key=sort_key)[0]
+
+
+def parse_iso_utc(raw: str) -> dt.datetime:
+    cleaned = raw.strip().replace("Z", "+00:00")
+    parsed = dt.datetime.fromisoformat(cleaned)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.timezone.utc)
+    return parsed.astimezone(dt.timezone.utc)
+
+
+def source_status(last_refresh: str | None, now: dt.datetime, source_id: str) -> str:
+    if not last_refresh:
+        return "unavailable"
+    age_hours = (now - parse_iso_utc(last_refresh)).total_seconds() / 3600.0
+    threshold = STALE_HOURS.get(source_id, 24)
+    return "stale" if age_hours > threshold else "ok"
+
+
+def parse_kev(payload: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], str | None]:
+    entries: dict[str, dict[str, Any]] = {}
+    for item in payload.get("vulnerabilities", []):
+        cve = str(item.get("cveID", "")).strip()
+        if not cve:
+            continue
+        entries[cve] = {
+            "dateAdded": item.get("dateAdded"),
+            "vendor": item.get("vendorProject"),
+            "product": item.get("product"),
+            "summary": item.get("shortDescription"),
+        }
+    return entries, payload.get("dateReleased")
+
+
+def parse_epss_csv(raw_text: str) -> tuple[dict[str, dict[str, Any]], str | None]:
+    score_date: str | None = None
+    lines = []
+    for line in raw_text.splitlines():
+        if line.startswith("#"):
+            if "score_date:" in line:
+                part = line.split("score_date:", 1)[1].strip()
+                score_date = part.split("T", 1)[0]
+            continue
+        lines.append(line)
+    out: dict[str, dict[str, Any]] = {}
+    reader = csv.DictReader(lines)
+    for row in reader:
+        cve = (row.get("cve") or "").strip()
+        if not cve:
+            continue
+        try:
+            out[cve] = {
+                "score": float(row["epss"]),
+                "percentile": float(row["percentile"]),
+                "date": score_date,
+            }
+        except (KeyError, ValueError):
+            continue
+    return out, score_date
+
+
+def extract_cvss_and_sev(rec: dict[str, Any]) -> tuple[str | None, float | None]:
+    sev = rec.get("severity_label")
+    cvss = rec.get("cvss")
+    if isinstance(sev, str) and sev.strip():
+        sev = sev.strip().lower()
+    else:
+        sev = None
+    if isinstance(cvss, (int, float)):
+        cvss = float(cvss)
+    else:
+        cvss = None
+    return sev, cvss
+
+
+def normalize_records(
+    *,
+    raw_advisories: list[dict[str, Any]],
+    kev_map: dict[str, dict[str, Any]],
+    epss_map: dict[str, dict[str, Any]],
+    source_meta: list[dict[str, Any]],
+    now: dt.datetime,
+    catalog_mode: str = "live",
+    min_active_count: int = 1,
+) -> dict[str, Any]:
+    uf = UnionFind()
+    for rec in raw_advisories:
+        rid = str(rec.get("id", "")).strip()
+        if not rid:
+            continue
+        uf.find(rid)
+        for alias in rec.get("aliases", []):
+            a = str(alias).strip()
+            if a:
+                uf.union(rid, a)
+
+    groups: dict[str, list[dict[str, Any]]] = {}
+    alias_sets: dict[str, set[str]] = {}
+    for rec in raw_advisories:
+        rid = str(rec.get("id", "")).strip()
+        if not rid:
+            continue
+        root = uf.find(rid)
+        groups.setdefault(root, []).append(rec)
+        alias_sets.setdefault(root, set()).add(rid)
+        for alias in rec.get("aliases", []):
+            a = str(alias).strip()
+            if a:
+                alias_sets[root].add(a)
+
+    normalized: list[dict[str, Any]] = []
+    for root, recs in groups.items():
+        all_aliases = sorted(alias_sets[root])
+        canonical = pick_canonical_id(all_aliases)
+
+        is_malicious = canonical.startswith("MAL-") or any(
+            r.get("kind") == "malicious_package" or str(r.get("id", "")).startswith("MAL-")
+            for r in recs
+        )
+        is_ai = any(r.get("kind") == "ai_alert" for r in recs)
+        kind = "malicious_package" if is_malicious else ("ai_alert" if is_ai else "vulnerability")
+
+        withdrawn = any(
+            bool(r.get("withdrawn")) or str(r.get("status", "")).lower() == "withdrawn"
+            for r in recs
+        )
+        status = "withdrawn" if withdrawn else "active"
+
+        kev_hit = next((kev_map[a] for a in all_aliases if a in kev_map), None)
+        epss_hit = next((epss_map[a] for a in all_aliases if a in epss_map), None)
+
+        severities: list[str] = []
+        cvss_scores: list[float] = []
+        sources_seen: set[str] = set()
+        for r in recs:
+            sev, cvss = extract_cvss_and_sev(r)
+            if sev:
+                severities.append(sev)
+            if cvss is not None:
+                cvss_scores.append(cvss)
+            src = r.get("source")
+            if src:
+                sources_seen.add(str(src))
+        if kev_hit:
+            sources_seen.add("kev")
+        if epss_hit:
+            sources_seen.add("epss")
+
+        unique_sevs = sorted(set(severities))
+        disagreement = (
+            f"Source severities differ: {', '.join(unique_sevs)}"
+            if len(unique_sevs) > 1
+            else "None recorded."
+        )
+        severity_rank = {"critical": 4, "high": 3, "medium": 2, "low": 1}
+        picked_sev = (
+            max(unique_sevs, key=lambda s: severity_rank.get(s, 0)) if unique_sevs else "unknown"
+        )
+        picked_cvss = max(cvss_scores) if cvss_scores else None
+
+        primary = recs[0]
+        fixed_ver = next((r.get("fixedVersion") for r in recs if r.get("fixedVersion")), None)
+        updated_dates = sorted(str(r.get("updated", "")) for r in recs if r.get("updated"))
+        published_dates = sorted(str(r.get("published", "")) for r in recs if r.get("published"))
+
+        normalized.append(
+            {
+                "id": canonical,
+                "aliases": all_aliases,
+                "kind": kind,
+                "status": status,
+                "title": primary.get("title") or primary.get("summary") or canonical,
+                "technology": primary.get("technology") or primary.get("ecosystem") or "unknown",
+                "vendor": primary.get("vendor") or (kev_hit or {}).get("vendor") or "unknown",
+                "ecosystem": primary.get("ecosystem") or "generic",
+                "package": primary.get("package") or "unknown",
+                "affectedRange": primary.get("affectedRange") or "unknown",
+                "affectedVersions": primary.get("affectedVersions") or [],
+                "fixedVersion": fixed_ver,
+                "fixAvailable": bool(fixed_ver),
+                "severity": picked_sev,
+                "cvss": picked_cvss,
+                "kev": bool(kev_hit) and status == "active",
+                "kevDateAdded": kev_hit.get("dateAdded") if (kev_hit and status == "active") else None,
+                "epss": epss_hit,
+                "published": published_dates[0] if published_dates else "",
+                "updated": updated_dates[-1] if updated_dates else "",
+                "sources": sorted(sources_seen),
+                "disagreements": disagreement,
+                "summary": primary.get("summary") or "",
+                "views": primary.get(
+                    "views",
+                    {
+                        "executive": primary.get("summary") or "",
+                        "developer": f"Upgrade {primary.get('package', 'package')} to {fixed_ver}."
+                        if fixed_ver
+                        else "No fixed release recorded yet.",
+                        "evidence": (
+                            f"Merged {len(all_aliases)} identifier(s). "
+                            f"KEV={'listed' if (kev_hit and status == 'active') else 'not listed'}. "
+                            f"EPSS={epss_hit['score'] if epss_hit else 'unknown'}."
+                        ),
+                    },
+                ),
+                "verification": primary.get("verification") or "Verify installed version after update.",
+                "uncertain": primary.get("uncertain") or "Check vendor advisories for downstream bundles.",
+            }
+        )
+
+    normalized.sort(key=lambda a: (a["updated"], a["id"]), reverse=True)
+    active_count = sum(1 for a in normalized if a["status"] == "active")
+    if active_count < min_active_count:
+        raise ValueError(
+            f"Refusing to publish truncated catalog: active_count={active_count} < min_active_count={min_active_count}"
+        )
+
+    evaluated_sources = []
+    for meta in source_meta:
+        sid = meta["id"]
+        st = source_status(meta.get("lastRefresh"), now, sid)
+        evaluated_sources.append(
+            {
+                "id": sid,
+                "name": meta["name"],
+                "status": st,
+                "lastRefresh": meta.get("lastRefresh"),
+                "freshness": "Stale (> threshold)" if st == "stale" else ("Unavailable" if st == "unavailable" else "Fresh"),
+                "url": meta["url"],
+            }
+        )
+
+    return {
+        "schemaVersion": "1.0.0-draft",
+        "catalogMode": catalog_mode,
+        "generatedAt": now.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "notice": (
+            "Synthetic sample catalog for acceptance testing."
+            if catalog_mode == "synthetic-demo"
+            else "Automated snapshot from public attributed security feeds."
+        ),
+        "sources": evaluated_sources,
+        "advisories": normalized,
+    }
+
+
+def write_atomic(target: Path, payload: dict[str, Any]) -> str:
+    raw = json.dumps(payload, indent=2, sort_keys=False) + "\n"
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(".json.tmp")
+    tmp.write_text(raw, encoding="utf-8")
+    tmp.replace(target)
+    return digest
+
+
+def load_fixtures(fixtures_dir: Path, now: dt.datetime) -> dict[str, Any]:
+    kev_payload = json.loads((fixtures_dir / "kev.json").read_text(encoding="utf-8"))
+    epss_text = (fixtures_dir / "epss.csv").read_text(encoding="utf-8")
+    raw_advisories = json.loads((fixtures_dir / "advisories_raw.json").read_text(encoding="utf-8"))
+    source_meta = json.loads((fixtures_dir / "sources.json").read_text(encoding="utf-8"))
+    kev_map, _ = parse_kev(kev_payload)
+    epss_map, _ = parse_epss_csv(epss_text)
+    return normalize_records(
+        raw_advisories=raw_advisories,
+        kev_map=kev_map,
+        epss_map=epss_map,
+        source_meta=source_meta,
+        now=now,
+        catalog_mode="synthetic-demo",
+        min_active_count=1,
+    )
+
+
+def fetch_url(url: str, timeout: int = 20) -> bytes:
+    req = urllib.request.Request(url, headers={"User-Agent": "Kaaval-Radar-Ingest/0.1"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:  # nosec B310
+        return resp.read()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Normalize Threat Radar advisory feeds (NK-984).")
+    parser.add_argument("--fixtures", type=Path, help="Offline fixture directory (no network).")
+    parser.add_argument("--out", type=Path, help="Output JSON path (atomic write).")
+    parser.add_argument("--now", default=None, help="Explicit UTC ISO-8601 clock for tests.")
+    parser.add_argument("--live-kev-epss", action="store_true", help="Fetch live CISA KEV + FIRST EPSS metadata.")
+    args = parser.parse_args()
+
+    now = parse_iso_utc(args.now) if args.now else dt.datetime.now(dt.timezone.utc)
+
+    if args.fixtures:
+        catalog = load_fixtures(args.fixtures, now)
+    elif args.live_kev_epss:
+        kev_bytes = fetch_url("https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json")
+        kev_payload = json.loads(kev_bytes.decode("utf-8"))
+        kev_map, kev_released = parse_kev(kev_payload)
+
+        epss_gz = fetch_url("https://epss.cyentia.com/epss_scores-current.csv.gz")
+        epss_text = gzip.decompress(epss_gz).decode("utf-8")
+        epss_map, epss_date = parse_epss_csv(epss_text)
+
+        raw = []
+        for cve_id, meta in list(kev_map.items())[:100]:
+            raw.append(
+                {
+                    "id": cve_id,
+                    "aliases": [cve_id],
+                    "source": "kev",
+                    "title": f"{meta.get('vendor', '')} {meta.get('product', '')}".strip() or cve_id,
+                    "vendor": meta.get("vendor") or "unknown",
+                    "technology": meta.get("product") or "unknown",
+                    "ecosystem": "generic",
+                    "package": meta.get("product") or "unknown",
+                    "summary": meta.get("summary") or "",
+                    "published": meta.get("dateAdded") or "",
+                    "updated": meta.get("dateAdded") or "",
+                }
+            )
+        catalog = normalize_records(
+            raw_advisories=raw,
+            kev_map=kev_map,
+            epss_map=epss_map,
+            source_meta=[
+                {
+                    "id": "kev",
+                    "name": "CISA KEV",
+                    "lastRefresh": kev_released,
+                    "url": "https://www.cisa.gov/known-exploited-vulnerabilities-catalog",
+                },
+                {
+                    "id": "epss",
+                    "name": "FIRST EPSS",
+                    "lastRefresh": f"{epss_date}T00:00:00Z" if epss_date else None,
+                    "url": "https://www.first.org/epss/",
+                },
+            ],
+            now=now,
+            catalog_mode="live",
+            min_active_count=10,
+        )
+    else:
+        parser.error("Specify --fixtures <dir> or --live-kev-epss")
+
+    if args.out:
+        digest = write_atomic(args.out, catalog)
+        print(f"Wrote {len(catalog['advisories'])} advisories to {args.out} (sha256={digest})")
+    else:
+        print(json.dumps(catalog, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
