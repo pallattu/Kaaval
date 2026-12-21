@@ -1,7 +1,20 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-  <url>
-    <loc>https://kaaval.pallattu.dev/</loc>
-    <lastmod>2026-12-20</lastmod>
-  </url>
+  <url><loc>https://kaaval.pallattu.dev/</loc><lastmod>2026-12-20</lastmod></url>
+  <url><loc>https://kaaval.pallattu.dev/radar/</loc><lastmod>2026-12-20</lastmod></url>
+  <url><loc>https://kaaval.pallattu.dev/cve/</loc><lastmod>2026-12-20</lastmod></url>
+  <url><loc>https://kaaval.pallattu.dev/supply-chain/</loc><lastmod>2026-12-20</lastmod></url>
+  <url><loc>https://kaaval.pallattu.dev/ai-security/</loc><lastmod>2026-12-20</lastmod></url>
+  <url><loc>https://kaaval.pallattu.dev/research/</loc><lastmod>2026-12-20</lastmod></url>
+  <url><loc>https://kaaval.pallattu.dev/products/</loc><lastmod>2026-12-20</lastmod></url>
+  <url><loc>https://kaaval.pallattu.dev/home/</loc><lastmod>2026-12-20</lastmod></url>
+  <url><loc>https://kaaval.pallattu.dev/docs/</loc><lastmod>2026-12-20</lastmod></url>
+  <url><loc>https://kaaval.pallattu.dev/downloads/</loc><lastmod>2026-12-20</lastmod></url>
+  <url><loc>https://kaaval.pallattu.dev/cve/CVE-9999-1001/</loc><lastmod>2026-12-20</lastmod></url>
+  <url><loc>https://kaaval.pallattu.dev/cve/CVE-9999-1002/</loc><lastmod>2026-12-20</lastmod></url>
+  <url><loc>https://kaaval.pallattu.dev/cve/MAL-9999-2001/</loc><lastmod>2026-12-20</lastmod></url>
+  <url><loc>https://kaaval.pallattu.dev/cve/AI-9999-3001/</loc><lastmod>2026-12-20</lastmod></url>
+  <url><loc>https://kaaval.pallattu.dev/cve/CVE-9999-1003/</loc><lastmod>2026-12-20</lastmod></url>
+  <url><loc>https://kaaval.pallattu.dev/cve/CVE-9999-1004/</loc><lastmod>2026-12-20</lastmod></url>
+  <url><loc>https://kaaval.pallattu.dev/cve/CVE-9999-1005/</loc><lastmod>2026-12-20</lastmod></url>
 </urlset>

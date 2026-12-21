@@ -1,4 +1,5 @@
 User-agent: *
 Allow: /
+Disallow: /radar/watchlist/
 
 Sitemap: https://kaaval.pallattu.dev/sitemap.xml

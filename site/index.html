@@ -4,12 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light dark">
-  <title>Kaaval: Open-source cybersecurity for your entire household</title>
-  <meta name="description" content="Kaaval is a local-first Rust DNS filter, family access manager, and device guard for macOS, Ubuntu, and Raspberry Pi. No cloud account, no subscription, and no browsing history leaving your network.">
+  <title>Kaaval: Open-source cybersecurity for households, developers, and AI</title>
+  <meta name="description" content="Local-first household cybersecurity and public Threat Radar advisory search by Pallattu. No cloud account, no subscription, Apache-2.0.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://kaaval.pallattu.dev/">
-  <meta property="og:title" content="Kaaval: Household cybersecurity that stays at home">
-  <meta property="og:description" content="Open-source, local-first DNS filtering, parental controls, device discovery, and threat alerts written in Rust for macOS, Ubuntu, and Raspberry Pi.">
+  <meta property="og:title" content="Kaaval: Open-source cybersecurity for households, developers, and AI">
+  <meta property="og:description" content="Local-first household cybersecurity and public Threat Radar advisory search by Pallattu. No cloud account, no subscription, Apache-2.0.">
   <meta property="og:image" content="https://kaaval.pallattu.dev/og-image.svg">
   <link rel="canonical" href="https://kaaval.pallattu.dev/">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
@@ -21,12 +21,12 @@
 
   <header class="site-header">
     <div class="header-inner">
-      <a class="site-logo" href="#top">
+      <a class="site-logo" href="/">
         <svg class="brand-mark" viewBox="0 0 64 64" width="32" height="32" aria-hidden="true">
-          <rect x="2" y="2" width="60" height="60" rx="14" fill="#0f172a" stroke="#4ade80" stroke-opacity="0.38" stroke-width="2"/>
-          <path d="M32 13L15.5 20.3v13c0 11.2 7 19.6 16.5 22.7 9.5-3.1 16.5-11.5 16.5-22.7v-13L32 13z" fill="#4ade80" fill-opacity="0.16" stroke="#4ade80" stroke-width="3.6" stroke-linejoin="round"/>
-          <path d="M26.6 24.6v16.4M38.2 24.6L28.5 32.8l9.7 8.2" fill="none" stroke="#e6fff0" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
-        </svg>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#0f172a" stroke="#4ade80" stroke-opacity="0.38" stroke-width="2"/>
+  <path d="M32 13L15.5 20.3v13c0 11.2 7 19.6 16.5 22.7 9.5-3.1 16.5-11.5 16.5-22.7v-13L32 13z" fill="#4ade80" fill-opacity="0.16" stroke="#4ade80" stroke-width="3.6" stroke-linejoin="round"/>
+  <path d="M26.6 24.6v16.4M38.2 24.6L28.5 32.8l9.7 8.2" fill="none" stroke="#e6fff0" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
         <span class="brand-name">Kaaval</span>
       </a>
 
@@ -47,12 +47,15 @@
         </button>
 
         <ul id="site-menu" class="site-menu" popover="auto">
-          <li><a href="#capabilities">Capabilities</a></li>
-          <li><a href="#how-it-works">How it works</a></li>
-          <li><a href="#platforms">Platforms</a></li>
-          <li><a href="#faq">FAQ</a></li>
-          <li><a href="https://github.com/pallattu/Kaaval">GitHub</a></li>
-          <li><a class="nav-cta" href="#download">Download</a></li>
+          <li><a href="/" aria-current="page">Home</a></li>
+          <li><a href="/radar/">Threat Radar</a></li>
+          <li><a href="/cve/">Vulnerabilities</a></li>
+          <li><a href="/supply-chain/">Supply Chain</a></li>
+          <li><a href="/ai-security/">AI Security</a></li>
+          <li><a href="/research/">Research</a></li>
+          <li><a href="/products/">Products</a></li>
+          <li><a href="/docs/">Docs</a></li>
+          <li><a class="nav-cta" href="/downloads/">Download</a></li>
         </ul>
       </nav>
     </div>
@@ -64,15 +67,20 @@
         <div class="hero-copy">
           <p class="eyebrow">
             <span class="status-dot" aria-hidden="true"></span>
-            <span>Open source · Apache-2.0 · Active pre-release</span>
+            <span>Kaaval by Pallattu · Apache-2.0 · Open source</span>
           </p>
-          <h1 id="hero-title">Household cybersecurity that stays at home.</h1>
+          <h1 id="hero-title">Open-source cybersecurity for households, developers, and AI systems.</h1>
           <p class="hero-lede">
-            Kaaval is a local-first Rust DNS filter, family access manager, and device guard for macOS, Ubuntu, and Raspberry Pi. No cloud account, no subscription, and no browsing history leaving your network.
+            Protect your home network locally with Kaaval Home, search public security advisories on Threat Radar, and track vulnerabilities without creating an account or sending private data to the cloud.
           </p>
+          <form class="search-bar" action="/cve/" method="get" role="search" aria-label="Search security advisories">
+            <label for="home-search" class="visually-hidden">Search CVEs, packages, vendors, or AI tools</label>
+            <input id="home-search" name="q" type="search" placeholder="Search CVE, package, Spring Boot, npm, MCP...">
+            <button type="submit" class="btn btn-primary">Search advisories</button>
+          </form>
           <div class="hero-actions">
-            <a class="btn btn-primary" href="#download">Download pre-release</a>
-            <a class="btn btn-secondary" href="https://github.com/pallattu/Kaaval">View source on GitHub</a>
+            <a class="btn btn-primary" href="/downloads/">Download Kaaval Home</a>
+            <a class="btn btn-secondary" href="/radar/">Open Threat Radar</a>
           </div>
           <p class="hero-note">
             Formerly NetKaaval. Existing configs, rules, schedules, and services carry over automatically.
@@ -132,7 +140,7 @@
             </div>
           </div>
           <figcaption id="preview-caption" class="preview-caption">
-            Illustrative layout of Kaaval's local, server-rendered dashboard across its six capabilities.
+            Illustrative layout of Kaaval Home's local, server-rendered dashboard across its six capabilities.
           </figcaption>
         </figure>
       </div>
@@ -143,296 +151,98 @@
         <article class="principle">
           <h2>Zero cloud required</h2>
           <p>
-            Settings, policies, and a 24-hour local <code>activity.db</code> remain on your own Mac, Linux PC, or Raspberry Pi. Policy backups (<code>netkaaval.db</code>) never include browsing history.
+            Kaaval Home runs entirely on your own Mac, Linux PC, or Raspberry Pi. Policy backups (<code>netkaaval.db</code>) never include browsing history, and public pages never touch private home devices.
           </p>
         </article>
         <article class="principle">
-          <h2>Ready out of the box</h2>
+          <h2>Evidence over hype</h2>
           <p>
-            Defaults to Quad9 protective DNS, curated threat packs (URLhaus, Phishing Army, StevenBlack), and a one-click Kids profile with Safe Search and bedtime schedules.
+            Threat Radar keeps CVSS severity, CISA KEV confirmed exploitation, and dated FIRST EPSS probability scores clearly separated. Missing or stale data is labeled honestly.
           </p>
         </article>
         <article class="principle">
-          <h2>Honest and reversible</h2>
+          <h2>Open and reversible</h2>
           <p>
-            Written in stable Rust with <code>unsafe_code = "forbid"</code>. Built-in DNS rollback restores your previous network settings anytime, and DNS errors are never labeled as malware.
+            Written in stable Rust with <code>unsafe_code = "forbid"</code> and Apache-2.0 licensing. Built-in DNS rollback restores previous network settings anytime.
           </p>
         </article>
       </div>
     </section>
 
-    <section id="capabilities" class="section" aria-labelledby="capabilities-title">
+    <section id="capabilities" class="section" aria-labelledby="areas-title">
       <div class="container">
         <header class="section-header">
-          <p class="section-eyebrow">Six capabilities, one local app</p>
-          <h2 id="capabilities-title">Built for real homes, not enterprise SOC teams</h2>
+          <p class="section-eyebrow">One public origin</p>
+          <h2 id="areas-title">Choose a product or research area</h2>
           <p class="section-lede">
-            Start with DNS filtering on one test device, then turn on family schedules, threat feeds, and household reporting at your own pace.
+            Available pre-release features and planned modules are clearly labeled so you always know what works today.
           </p>
         </header>
 
         <div class="cap-grid">
           <article class="cap-card">
-            <div class="cap-head">
-              <svg class="cap-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M12 2.5L4.5 5.8v5.9c0 5.1 3.2 8.9 7.5 10.3 4.3-1.4 7.5-5.2 7.5-10.3V5.8L12 2.5z"/>
-                <polyline points="9 12 11 14 15.5 9.5"/>
-              </svg>
-              <h3>Network Security</h3>
-            </div>
-            <p>
-              Filter phishing, malware, and ad domains before connections open. Use Quad9 or Cloudflare Security upstreams (with optional DNS-over-TLS), SHA-256 verified feeds, wildcard rules, and rollback revisions.
-            </p>
-            <p class="cap-status"><span class="badge badge-live">Available</span></p>
+            <div class="cap-head"><h3><a href="/home/">Kaaval Home</a></h3></div>
+            <p>Local-first DNS filtering, parental controls, device discovery, alerts, and privacy controls for macOS, Ubuntu, and Raspberry Pi.</p>
+            <p class="cap-status"><span class="badge badge-live">Pre-release</span></p>
           </article>
-
           <article class="cap-card">
-            <div class="cap-head">
-              <svg class="cap-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="9" cy="8" r="3.5"/>
-                <path d="M2.5 20a6.5 6.5 0 0 1 13 0"/>
-                <circle cx="17" cy="9" r="2.5"/>
-                <path d="M16 14.5a5 5 0 0 1 5.5 5"/>
-              </svg>
-              <h3>Parental Controls</h3>
-            </div>
-            <p>
-              Create family profiles with Safe Search enforcement, service groups for YouTube, TikTok, and Roblox, timezone-aware bedtime schedules, and temporary allow exceptions that expire automatically.
-            </p>
-            <p class="cap-status"><span class="badge badge-live">Available</span></p>
+            <div class="cap-head"><h3><a href="/radar/">Threat Radar</a></h3></div>
+            <p>Public advisory overview covering critical CVEs, CISA KEV exploitation, malicious packages, AI tooling alerts, and source freshness.</p>
+            <p class="cap-status"><span class="badge badge-staged">Synthetic preview</span></p>
           </article>
-
           <article class="cap-card">
-            <div class="cap-head">
-              <svg class="cap-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <rect x="3" y="4" width="14" height="10" rx="2"/>
-                <path d="M7 18h6"/>
-                <rect x="17" y="8" width="4" height="10" rx="1"/>
-              </svg>
-              <h3>Device Management</h3>
-            </div>
-            <p>
-              Scan your local network and Wi-Fi to identify phones, laptops, TVs, and consoles by name, MAC address, and vendor. Flag private MACs and shared proxies honestly instead of guessing.
-            </p>
-            <p class="cap-status"><span class="badge badge-live">Available</span></p>
+            <div class="cap-head"><h3><a href="/cve/">Vulnerabilities</a></h3></div>
+            <p>Search deduplicated CVE, GHSA, and OSV records by ID, package, ecosystem, version, severity, exploitation evidence, and fix status.</p>
+            <p class="cap-status"><span class="badge badge-staged">Synthetic preview</span></p>
           </article>
-
           <article class="cap-card">
-            <div class="cap-head">
-              <svg class="cap-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>
-                <line x1="12" y1="9" x2="12" y2="13"/>
-                <circle cx="12" cy="17" r="0.6" fill="currentColor"/>
-              </svg>
-              <h3>Threat Detection</h3>
-            </div>
-            <p>
-              Review grouped 10-minute security alerts with clear workflow states (New, Acknowledged, Investigating, Closed). False positive? Allow it for 30 minutes with one click.
-            </p>
-            <p class="cap-status"><span class="badge badge-live">Available</span></p>
+            <div class="cap-head"><h3><a href="/supply-chain/">Supply Chain</a></h3></div>
+            <p>Check npm, PyPI, Maven, and Rust crates for confirmed malicious releases versus vulnerable versions and unknown fix states.</p>
+            <p class="cap-status"><span class="badge badge-staged">Phase 2 preview</span></p>
           </article>
-
           <article class="cap-card">
-            <div class="cap-head">
-              <svg class="cap-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <rect x="5" y="11" width="14" height="10" rx="2"/>
-                <path d="M8 11V7a4 4 0 0 1 8 0v4"/>
-              </svg>
-              <h3>Privacy Protection</h3>
-            </div>
-            <p>
-              Check encrypted upstream DNS status, toggle tracker blocking packs, and verify local-only retention. Diagnostics stay off by default, and no telemetry leaves your home.
-            </p>
-            <p class="cap-status"><span class="badge badge-live">Available</span></p>
+            <div class="cap-head"><h3><a href="/ai-security/">AI Security</a></h3></div>
+            <p>Track coding agents, MCP servers, plugins, and skills with OWASP categories, conditions, and safe configuration guidance.</p>
+            <p class="cap-status"><span class="badge badge-staged">Phase 3 preview</span></p>
           </article>
-
           <article class="cap-card">
-            <div class="cap-head">
-              <svg class="cap-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <rect x="4" y="4" width="16" height="12" rx="2"/>
-                <path d="M8 20h8M12 16v4"/>
-              </svg>
-              <h3>Antivirus &amp; Endpoint</h3>
-            </div>
-            <p>
-              A first-party native Rust antivirus engine is in design (<code>NK-949</code>, <code>NK-960</code> through <code>NK-971</code>) with strict process isolation so scanner work never interrupts household DNS. The current dashboard reports <em>Not scanned yet</em> honestly rather than claiming a clean device.
-            </p>
-            <p class="cap-status"><span class="badge badge-staged">In design</span></p>
+            <div class="cap-head"><h3><a href="/products/">Native Rust Antivirus</a></h3></div>
+            <p>First-party Rust scanning engine and local signature database in design (<code>NK-949</code>, <code>NK-960</code>–<code>NK-971</code>), isolated from DNS.</p>
+            <p class="cap-status"><span class="badge badge-planned">In design</span></p>
           </article>
         </div>
-      </div>
-    </section>
-
-    <section id="how-it-works" class="section section-alt" aria-labelledby="how-title">
-      <div class="container">
-        <header class="section-header">
-          <p class="section-eyebrow">Simple rollout</p>
-          <h2 id="how-title">Protect one device first, then your whole network</h2>
-        </header>
-
-        <ol class="steps-grid">
-          <li class="step-card">
-            <span class="step-num" aria-hidden="true">1</span>
-            <h3>Install and choose a role</h3>
-            <p>
-              Open the macOS app, Ubuntu <code>.deb</code>, or Raspberry Pi archive. Pick one of four roles in the setup wizard: full household server, network DNS only, endpoint only, or console only.
-            </p>
-          </li>
-          <li class="step-card">
-            <span class="step-num" aria-hidden="true">2</span>
-            <h3>Verify on one device</h3>
-            <p>
-              Kaaval guides you step by step with live allowed and blocked lookup checks, so you know traffic is actually reaching your resolver before touching router settings.
-            </p>
-          </li>
-          <li class="step-card">
-            <span class="step-num" aria-hidden="true">3</span>
-            <h3>Customize or roll back anytime</h3>
-            <p>
-              Use curated defaults immediately, create a Kids profile in one click, pause protection for 5m to 1h, or restore your previous DNS settings from the menu bar or dashboard.
-            </p>
-          </li>
-        </ol>
-
-        <div class="security-note">
-          <h3>Desktop experience without Terminal chores</h3>
-          <p>
-            On macOS, Kaaval sits in both your Dock and menu bar with a color-coded shield icon, Touch ID unlock backed by the macOS Keychain, launch-time service update prompts, and native password prompts for starting, updating, or restoring DNS. On Linux, the companion desktop window uses <code>WebKitGTK</code> and <code>pkexec</code>.
-          </p>
-        </div>
-      </div>
-    </section>
-
-    <section id="platforms" class="section" aria-labelledby="platforms-title">
-      <div class="container">
-        <header class="section-header">
-          <p class="section-eyebrow">Platform support matrix</p>
-          <h2 id="platforms-title">One unified app across home hardware</h2>
-          <p class="section-lede">
-            The DNS filtering service runs independently from the desktop window, and optional endpoint scanning runs strictly out-of-process.
-          </p>
-        </header>
-
-        <div tabindex="0" role="region" aria-labelledby="platforms-table-caption" class="table-wrapper">
-          <table class="platform-table">
-            <caption id="platforms-table-caption" class="visually-hidden">Kaaval platform support matrix</caption>
-            <thead>
-              <tr>
-                <th scope="col">Platform</th>
-                <th scope="col">Status</th>
-                <th scope="col">Network DNS</th>
-                <th scope="col">Desktop window</th>
-                <th scope="col">Service manager</th>
-                <th scope="col">Endpoint scan</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <th scope="row">macOS (Apple Silicon &amp; Intel)</th>
-                <td><span>Pre-release</span></td>
-                <td><span>LAN &amp; loopback</span></td>
-                <td><span><code>WKWebView</code> + Touch ID</span></td>
-                <td><span><code>launchd</code></span></td>
-                <td><span>In design</span></td>
-              </tr>
-              <tr>
-                <th scope="row">Ubuntu / Debian (x86-64 &amp; ARM64)</th>
-                <td><span>Pre-release (<code>.deb</code>)</span></td>
-                <td><span>LAN &amp; loopback</span></td>
-                <td><span><code>WebKitGTK</code> + <code>pkexec</code></span></td>
-                <td><span><code>systemd</code></span></td>
-                <td><span>In design</span></td>
-              </tr>
-              <tr>
-                <th scope="row">Raspberry Pi (64-bit OS)</th>
-                <td><span>Pre-release (<code>.tar.gz</code>)</span></td>
-                <td><span><code>CAP_NET_BIND_SERVICE</code></span></td>
-                <td><span>Headless web dashboard</span></td>
-                <td><span><code>systemd</code></span></td>
-                <td><span>Optional</span></td>
-              </tr>
-              <tr>
-                <th scope="row">Windows</th>
-                <td><span>Planned</span></td>
-                <td><span>Not yet packaged</span></td>
-                <td><span>Planned</span></td>
-                <td><span>Planned</span></td>
-                <td><span>Planned</span></td>
-              </tr>
-              <tr>
-                <th scope="row">iOS &amp; Android companions</th>
-                <td><span>Planned</span></td>
-                <td><span>DNS client only</span></td>
-                <td><span>Planned</span></td>
-                <td><span>Not applicable</span></td>
-                <td><span>Not applicable</span></td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-
-        <p class="table-footnote">
-          A smart TV or game console pointed at Kaaval DNS shows DNS coverage only (never file scans). For exact feature details, see <a href="https://github.com/pallattu/Kaaval/blob/main/docs/platform-support.md">docs/platform-support.md</a>.
-        </p>
       </div>
     </section>
 
     <section id="download" class="section section-alt" aria-labelledby="download-title">
       <div class="container">
         <header class="section-header">
-          <p class="section-eyebrow">Get Kaaval</p>
-          <h2 id="download-title">Download pre-release builds or build from source</h2>
+          <p class="section-eyebrow">Get Kaaval Home</p>
+          <h2 id="download-title">Pre-release downloads for home hardware</h2>
           <p class="section-lede">
-            Prebuilt installers with SHA-256 checksums are published on GitHub Releases. The current published tag is <code>v0.0.1</code> pre-release, with active development on <code>main</code>.
+            Prebuilt installers with SHA-256 checksums are published on GitHub Releases. Visit <a href="/downloads/">Downloads</a> for checksum verification and source build commands.
           </p>
         </header>
-
         <div class="download-grid">
           <article class="download-card">
             <h3>macOS</h3>
             <p class="download-meta">Apple Silicon &amp; Intel · <code>.dmg</code></p>
-            <p>
-              Drag the app to Applications and open it. Use the shield menu to install the background service and protect your Mac with the standard password prompt.
-            </p>
-            <a class="btn btn-primary btn-block" href="https://github.com/pallattu/Kaaval/releases">Download on GitHub</a>
+            <p>Menu-bar shield, Dock app, Touch ID Keychain unlock, and native password prompts for background DNS protection.</p>
+            <a class="btn btn-primary btn-block" href="/downloads/#macos">Get macOS build</a>
           </article>
-
           <article class="download-card">
             <h3>Raspberry Pi</h3>
             <p class="download-meta">64-bit OS · <code>.tar.gz</code></p>
-            <p>
-              Always-on low-power home DNS node managed by <code>systemd</code>. Includes step-by-step setup and rollback instructions in the Raspberry Pi guide.
-            </p>
-            <a class="btn btn-secondary btn-block" href="https://github.com/pallattu/Kaaval/blob/main/docs/raspberry-pi.md">Raspberry Pi guide</a>
+            <p>Always-on low-power home DNS node managed by <code>systemd</code> with least-privilege binding.</p>
+            <a class="btn btn-secondary btn-block" href="/downloads/#rpi">Raspberry Pi guide</a>
           </article>
-
           <article class="download-card">
             <h3>Ubuntu / Debian</h3>
             <p class="download-meta">x86-64 &amp; ARM64 · <code>.deb</code></p>
-            <p>
-              Upgrade-safe Debian package that preserves configs and rules across updates, paired with a desktop window and headless <code>systemd</code> service.
-            </p>
-            <a class="btn btn-secondary btn-block" href="https://github.com/pallattu/Kaaval/releases">View .deb releases</a>
+            <p>Upgrade-safe package with <code>WebKitGTK</code> window, <code>pkexec</code> elevation, and headless <code>systemd</code> service.</p>
+            <a class="btn btn-secondary btn-block" href="/downloads/#linux">View .deb releases</a>
           </article>
         </div>
-
-        <p class="signing-note">
-          Note: Public macOS builds are currently ad-hoc signed until Developer ID notarization is enabled. On first open, allow the app in System Settings &gt; Privacy &amp; Security (or right-click &gt; Open).
-        </p>
-
-        <figure class="source-box">
-          <figcaption id="source-caption" class="source-caption">
-            <span>Run locally without sudo (loopback DNS on <code>127.0.0.1:5354</code>, dashboard on <code>http://127.0.0.1:8080</code>)</span>
-            <button type="button" class="copy-button" data-copy-target="source-cmd">Copy commands</button>
-          </figcaption>
-          <pre role="region" aria-labelledby="source-caption" tabindex="0"><code id="source-cmd">git clone https://github.com/pallattu/Kaaval.git
-cd Kaaval
-cargo test --workspace --locked
-cargo build --locked --bin netkaaval
-./target/debug/netkaaval init --dir ./kaaval-data
-./target/debug/netkaaval start --config ./kaaval-data/netkaaval.conf</code></pre>
-          <p class="sr-status visually-hidden" role="status" aria-live="polite" id="copy-status"></p>
-        </figure>
       </div>
     </section>
 
@@ -442,60 +252,22 @@ cargo build --locked --bin netkaaval
           <p class="section-eyebrow">Questions &amp; honest limits</p>
           <h2 id="faq-title">Frequently asked questions</h2>
         </header>
-
         <section class="accordion" aria-labelledby="faq-title">
           <details>
             <summary>Does Kaaval send my browsing history to the cloud?</summary>
-            <div class="faq-body">
-              <p>
-                No. Recent domain activity stays on your own hardware in a separate SQLite file (<code>activity.db</code>, WAL mode, <code>0600</code> permissions on Unix) capped at 24 hours and 10,000 rows. Policy backups (<code>netkaaval.db</code>) never include browsing history, and local diagnostics are off by default.
-              </p>
-            </div>
+            <div class="faq-body"><p>No. Recent domain activity stays on your own hardware in a local SQLite file (<code>activity.db</code>, WAL mode, <code>0600</code> on Unix, 24h retention). Policy backups never include browsing history.</p></div>
           </details>
-
+          <details>
+            <summary>Is Threat Radar live yet?</summary>
+            <div class="faq-body"><p>Not yet. Current Radar and CVE pages run on a clearly labeled synthetic catalog (<code>CVE-9999-*</code>) to verify search, alias deduplication, and stale-source handling before live ingestion launches (<code>NK-984</code>).</p></div>
+          </details>
           <details>
             <summary>What can DNS filtering not stop?</summary>
-            <div class="faq-body">
-              <p>
-                DNS rules apply to new lookups. Previously cached answers, VPNs, encrypted DNS configured inside an app or browser, and already-open streams can bypass DNS rules. Kaaval documents these paths openly in the <a href="https://github.com/pallattu/Kaaval/blob/main/docs/bypass-paths.md">bypass paths guide</a>, and a Linux gateway mode is planned on the roadmap for routed traffic pauses.
-              </p>
-            </div>
+            <div class="faq-body"><p>DNS rules apply to new lookups. Cached answers, VPNs, app-level encrypted DNS, and existing streams can bypass DNS rules. See the <a href="https://github.com/pallattu/Kaaval/blob/main/docs/bypass-paths.md">bypass paths guide</a> for details.</p></div>
           </details>
-
           <details>
             <summary>Why was Kaaval formerly called NetKaaval?</summary>
-            <div class="faq-body">
-              <p>
-                The project was renamed to Kaaval to match its broader household cybersecurity scope beyond DNS alone. Existing bundle IDs, LaunchDaemon labels, Keychain entries, <code>systemd</code> service names, and config directories are preserved so upgrades stay seamless. Read the <a href="https://github.com/pallattu/Kaaval/blob/main/docs/migration-kaaval.md">migration guide</a> for details.
-              </p>
-            </div>
-          </details>
-
-          <details>
-            <summary>How is antivirus scanning isolated from household DNS?</summary>
-            <div class="faq-body">
-              <p>
-                Antivirus and endpoint scanning are planned as an independently managed, first-party Rust component (<code>NK-945</code>, <code>NK-960</code> through <code>NK-971</code>) separated from the DNS filtering service. If a scan is busy, stopped, or fails, DNS filtering for the household continues unaffected.
-              </p>
-            </div>
-          </details>
-
-          <details>
-            <summary>Can I sign in with Touch ID or a passkey instead of typing a password?</summary>
-            <div class="faq-body">
-              <p>
-                On macOS, the desktop app stores your dashboard password in the Keychain (<code>WhenUnlockedThisDeviceOnly</code>) and offers Touch ID unlock on the sign-in screen. The web dashboard also includes passkey eligibility checks, challenge storage, and revocation on Settings (ADR 0005), while password sign-in stays available as recovery.
-              </p>
-            </div>
-          </details>
-
-          <details>
-            <summary>How can I contribute or report a security issue?</summary>
-            <div class="faq-body">
-              <p>
-                Kaaval is Apache-2.0 licensed and welcomes issues and pull requests on <a href="https://github.com/pallattu/Kaaval">GitHub</a>. Please report vulnerabilities privately using the guidance in <a href="https://github.com/pallattu/Kaaval/blob/main/SECURITY.md">SECURITY.md</a>.
-              </p>
-            </div>
+            <div class="faq-body"><p>The project was renamed to Kaaval to cover household security, endpoint protection, and developer intelligence under one name. Existing configs, rules, and service units carry over seamlessly (<a href="https://github.com/pallattu/Kaaval/blob/main/docs/migration-kaaval.md">migration guide</a>).</p></div>
           </details>
         </section>
       </div>
@@ -505,48 +277,51 @@ cargo build --locked --bin netkaaval
   <footer class="site-footer">
     <div class="container footer-inner">
       <div class="footer-brand">
-        <a class="site-logo" href="#top">
-          <svg class="brand-mark" viewBox="0 0 64 64" width="28" height="28" aria-hidden="true">
-            <rect x="2" y="2" width="60" height="60" rx="14" fill="#0f172a" stroke="#4ade80" stroke-opacity="0.38" stroke-width="2"/>
-            <path d="M32 13L15.5 20.3v13c0 11.2 7 19.6 16.5 22.7 9.5-3.1 16.5-11.5 16.5-22.7v-13L32 13z" fill="#4ade80" fill-opacity="0.16" stroke="#4ade80" stroke-width="3.6" stroke-linejoin="round"/>
-            <path d="M26.6 24.6v16.4M38.2 24.6L28.5 32.8l9.7 8.2" fill="none" stroke="#e6fff0" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
-          </svg>
+        <a class="site-logo" href="/">
+          <svg class="brand-mark" viewBox="0 0 64 64" width="32" height="32" aria-hidden="true">
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#0f172a" stroke="#4ade80" stroke-opacity="0.38" stroke-width="2"/>
+  <path d="M32 13L15.5 20.3v13c0 11.2 7 19.6 16.5 22.7 9.5-3.1 16.5-11.5 16.5-22.7v-13L32 13z" fill="#4ade80" fill-opacity="0.16" stroke="#4ade80" stroke-width="3.6" stroke-linejoin="round"/>
+  <path d="M26.6 24.6v16.4M38.2 24.6L28.5 32.8l9.7 8.2" fill="none" stroke="#e6fff0" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
           <span class="brand-name">Kaaval</span>
         </a>
-        <p>Open-source, local-first household cybersecurity. Licensed under Apache-2.0.</p>
+        <p>Open-source cybersecurity for households, developers, and AI-powered systems. Licensed under Apache-2.0.</p>
       </div>
 
       <nav class="footer-links" aria-label="Footer">
+        <div>
+          <h2>Explore</h2>
+          <ul>
+            <li><a href="/radar/">Threat Radar</a></li>
+            <li><a href="/cve/">Vulnerabilities</a></li>
+            <li><a href="/supply-chain/">Supply Chain</a></li>
+            <li><a href="/ai-security/">AI Security</a></li>
+            <li><a href="/radar/watchlist/">Watchlist (local)</a></li>
+          </ul>
+        </div>
+        <div>
+          <h2>Products &amp; Docs</h2>
+          <ul>
+            <li><a href="/home/">Kaaval Home</a></li>
+            <li><a href="/products/">All Products</a></li>
+            <li><a href="/downloads/">Downloads</a></li>
+            <li><a href="/docs/">Documentation</a></li>
+            <li><a href="/research/">Research</a></li>
+          </ul>
+        </div>
         <div>
           <h2>Project</h2>
           <ul>
             <li><a href="https://github.com/pallattu/Kaaval">GitHub repository</a></li>
             <li><a href="https://github.com/pallattu/Kaaval/releases">Releases</a></li>
-            <li><a href="https://github.com/pallattu/Kaaval/blob/main/ROADMAP.md">Roadmap</a></li>
-            <li><a href="https://github.com/pallattu/Kaaval/blob/main/BACKLOG.md">Backlog</a></li>
-          </ul>
-        </div>
-        <div>
-          <h2>Documentation</h2>
-          <ul>
-            <li><a href="https://github.com/pallattu/Kaaval/blob/main/docs/platform-support.md">Platform support</a></li>
-            <li><a href="https://github.com/pallattu/Kaaval/blob/main/docs/raspberry-pi.md">Raspberry Pi guide</a></li>
-            <li><a href="https://github.com/pallattu/Kaaval/blob/main/docs/lan-https.md">LAN HTTPS guide</a></li>
-            <li><a href="https://github.com/pallattu/Kaaval/blob/main/docs/migration-kaaval.md">Migration from NetKaaval</a></li>
-          </ul>
-        </div>
-        <div>
-          <h2>Security</h2>
-          <ul>
             <li><a href="https://github.com/pallattu/Kaaval/blob/main/SECURITY.md">Report a vulnerability</a></li>
-            <li><a href="https://github.com/pallattu/Kaaval/blob/main/specs/security.md">Threat model</a></li>
             <li><a href="https://github.com/pallattu/Kaaval/blob/main/LICENSE">Apache-2.0 License</a></li>
           </ul>
         </div>
       </nav>
     </div>
     <div class="container footer-bottom">
-      <p>kaaval.pallattu.dev · No trackers, no cookies, no third-party scripts.</p>
+      <p>kaaval.pallattu.dev · No accounts, no tracking cookies, no third-party scripts. Public pages never connect to private household installations.</p>
     </div>
   </footer>
 </body>

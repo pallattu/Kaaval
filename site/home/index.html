@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>Kaaval Home: Household Cybersecurity</title>
+  <meta name="description" content="Six household capabilities, four installation roles, and honest limits of local-first DNS protection.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://kaaval.pallattu.dev/home/">
+  <meta property="og:title" content="Kaaval Home: Household Cybersecurity">
+  <meta property="og:description" content="Six household capabilities, four installation roles, and honest limits of local-first DNS protection.">
+  <meta property="og:image" content="https://kaaval.pallattu.dev/og-image.svg">
+  <link rel="canonical" href="https://kaaval.pallattu.dev/home/">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/site.js" defer></script>
+</head>
+<body id="top">
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="site-logo" href="/">
+        <svg class="brand-mark" viewBox="0 0 64 64" width="32" height="32" aria-hidden="true">
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#0f172a" stroke="#4ade80" stroke-opacity="0.38" stroke-width="2"/>
+  <path d="M32 13L15.5 20.3v13c0 11.2 7 19.6 16.5 22.7 9.5-3.1 16.5-11.5 16.5-22.7v-13L32 13z" fill="#4ade80" fill-opacity="0.16" stroke="#4ade80" stroke-width="3.6" stroke-linejoin="round"/>
+  <path d="M26.6 24.6v16.4M38.2 24.6L28.5 32.8l9.7 8.2" fill="none" stroke="#e6fff0" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+        <span class="brand-name">Kaaval</span>
+      </a>
+
+      <nav class="site-nav" aria-label="Primary">
+        <button
+          class="menu-button"
+          type="button"
+          popovertarget="site-menu"
+          popovertargetaction="toggle"
+          aria-controls="site-menu"
+        >
+          <svg class="menu-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <line x1="4" y1="7" x2="20" y2="7"/>
+            <line x1="4" y1="12" x2="20" y2="12"/>
+            <line x1="4" y1="17" x2="20" y2="17"/>
+          </svg>
+          <span>Menu</span>
+        </button>
+
+        <ul id="site-menu" class="site-menu" popover="auto">
+          <li><a href="/">Home</a></li>
+          <li><a href="/radar/">Threat Radar</a></li>
+          <li><a href="/cve/">Vulnerabilities</a></li>
+          <li><a href="/supply-chain/">Supply Chain</a></li>
+          <li><a href="/ai-security/">AI Security</a></li>
+          <li><a href="/research/">Research</a></li>
+          <li><a href="/products/" aria-current="page">Products</a></li>
+          <li><a href="/docs/">Docs</a></li>
+          <li><a class="nav-cta" href="/downloads/">Download</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main-content">
+    <section class="page-hero">
+      <div class="container">
+        <p class="section-eyebrow">Household security</p>
+        <h1>Kaaval Home</h1>
+        <p>One unified, local-first app protecting phones, laptops, TVs, and smart devices on your home network without requiring a cloud account or subscription.</p>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="container">
+        <h2>Six household capabilities</h2>
+        <div class="cap-grid" style="margin-block-start:1.25rem">
+          <article class="cap-card">
+            <div class="cap-head"><h3>Network Security</h3></div>
+            <p>Quad9 or Cloudflare Security upstreams (with optional DoT), SHA-256 verified feeds, wildcard rules, and rollback revisions.</p>
+            <p class="cap-status"><span class="badge badge-live">Available</span></p>
+          </article>
+          <article class="cap-card">
+            <div class="cap-head"><h3>Parental Controls</h3></div>
+            <p>Family profiles, one-click Kids defaults, Safe Search, service groups (YouTube, TikTok, Roblox), bedtime schedules, and expiring overrides.</p>
+            <p class="cap-status"><span class="badge badge-live">Available</span></p>
+          </article>
+          <article class="cap-card">
+            <div class="cap-head"><h3>Device Management</h3></div>
+            <p>LAN and Wi-Fi discovery with MAC, vendor, and hostname labels plus honest flags for private MACs and shared proxies.</p>
+            <p class="cap-status"><span class="badge badge-live">Available</span></p>
+          </article>
+          <article class="cap-card">
+            <div class="cap-head"><h3>Threat Detection</h3></div>
+            <p>Grouped 10-minute alerts with workflow statuses and one-click 30-minute false-positive allow. DNS errors are never labeled as malware.</p>
+            <p class="cap-status"><span class="badge badge-live">Available</span></p>
+          </article>
+          <article class="cap-card">
+            <div class="cap-head"><h3>Privacy Protection</h3></div>
+            <p>Encrypted upstream DNS checks, tracker pack controls, zero telemetry, and separate 24-hour local <code>activity.db</code>.</p>
+            <p class="cap-status"><span class="badge badge-live">Available</span></p>
+          </article>
+          <article class="cap-card">
+            <div class="cap-head"><h3>Antivirus &amp; Endpoint</h3></div>
+            <p>First-party native Rust scanning engine in design (<code>NK-949</code>, <code>NK-960</code>–<code>NK-971</code>). Dashboard honestly shows <em>Not scanned yet</em>.</p>
+            <p class="cap-status"><span class="badge badge-planned">In design</span></p>
+          </article>
+        </div>
+
+        <h2 style="margin-block-start:2.5rem">Four installation roles</h2>
+        <div tabindex="0" role="region" aria-labelledby="roles-caption" class="table-wrapper">
+          <table class="platform-table">
+            <caption id="roles-caption" class="visually-hidden">Kaaval installation choices</caption>
+            <thead>
+              <tr><th scope="col">Choice in setup</th><th scope="col">What runs on this computer</th><th scope="col">Household access</th></tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">Protect this computer</th><td><span>Local antivirus &amp; endpoint monitoring (in design)</span></td><td><span>Local settings only</span></td></tr>
+              <tr><th scope="row">Protect my entire home network</th><td><span>Network filtering &amp; household policy service</span></td><td><span>Household administration</span></td></tr>
+              <tr><th scope="row">Protect this computer and home network</th><td><span>Both local endpoint and network services</span></td><td><span>Household administration</span></td></tr>
+              <tr><th scope="row">Connect to an existing household</th><td><span>Managed endpoint or management console only</span></td><td><span>Explicitly granted permissions</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="security-note">
+          <h3>Honest limits of DNS filtering</h3>
+          <p>DNS rules apply to new lookups sent to Kaaval. Cached answers, VPNs, encrypted DNS configured in browsers or apps, and already-open connections can bypass DNS rules. Smart TVs and consoles pointed at Kaaval DNS show DNS coverage only, never file scans.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <a class="site-logo" href="/">
+          <svg class="brand-mark" viewBox="0 0 64 64" width="32" height="32" aria-hidden="true">
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#0f172a" stroke="#4ade80" stroke-opacity="0.38" stroke-width="2"/>
+  <path d="M32 13L15.5 20.3v13c0 11.2 7 19.6 16.5 22.7 9.5-3.1 16.5-11.5 16.5-22.7v-13L32 13z" fill="#4ade80" fill-opacity="0.16" stroke="#4ade80" stroke-width="3.6" stroke-linejoin="round"/>
+  <path d="M26.6 24.6v16.4M38.2 24.6L28.5 32.8l9.7 8.2" fill="none" stroke="#e6fff0" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+          <span class="brand-name">Kaaval</span>
+        </a>
+        <p>Open-source cybersecurity for households, developers, and AI-powered systems. Licensed under Apache-2.0.</p>
+      </div>
+
+      <nav class="footer-links" aria-label="Footer">
+        <div>
+          <h2>Explore</h2>
+          <ul>
+            <li><a href="/radar/">Threat Radar</a></li>
+            <li><a href="/cve/">Vulnerabilities</a></li>
+            <li><a href="/supply-chain/">Supply Chain</a></li>
+            <li><a href="/ai-security/">AI Security</a></li>
+            <li><a href="/radar/watchlist/">Watchlist (local)</a></li>
+          </ul>
+        </div>
+        <div>
+          <h2>Products &amp; Docs</h2>
+          <ul>
+            <li><a href="/home/">Kaaval Home</a></li>
+            <li><a href="/products/">All Products</a></li>
+            <li><a href="/downloads/">Downloads</a></li>
+            <li><a href="/docs/">Documentation</a></li>
+            <li><a href="/research/">Research</a></li>
+          </ul>
+        </div>
+        <div>
+          <h2>Project</h2>
+          <ul>
+            <li><a href="https://github.com/pallattu/Kaaval">GitHub repository</a></li>
+            <li><a href="https://github.com/pallattu/Kaaval/releases">Releases</a></li>
+            <li><a href="https://github.com/pallattu/Kaaval/blob/main/SECURITY.md">Report a vulnerability</a></li>
+            <li><a href="https://github.com/pallattu/Kaaval/blob/main/LICENSE">Apache-2.0 License</a></li>
+          </ul>
+        </div>
+      </nav>
+    </div>
+    <div class="container footer-bottom">
+      <p>kaaval.pallattu.dev · No accounts, no tracking cookies, no third-party scripts. Public pages never connect to private household installations.</p>
+    </div>
+  </footer>
+</body>
+</html>
