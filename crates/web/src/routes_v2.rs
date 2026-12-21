@@ -266,7 +266,7 @@ pub(crate) async fn endpoint_page(
     let scan_in_progress = state
         .endpoint_scan_in_progress
         .load(std::sync::atomic::Ordering::Relaxed);
-    let quick_folders = discover_quick_scan_folders();
+    let quick_folders = discover_quick_scan_folders(state.endpoint_dir.as_deref());
     let schedule = load_endpoint_schedule(&state);
     let now_unix = state.wall_clock.unix_secs();
     let schedule_status = match schedule.evaluate(now_unix, false) {
@@ -320,9 +320,26 @@ pub(crate) async fn endpoint_page(
     )
 }
 
-fn discover_quick_scan_folders() -> Vec<EndpointQuickFolder> {
+fn infer_user_home(endpoint_dir: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    if let Some(dir) = endpoint_dir {
+        let s = dir.to_string_lossy();
+        for prefix in ["/Users/", "/home/"] {
+            if let Some(rest) = s.strip_prefix(prefix) {
+                if let Some(user) = rest.split('/').next().filter(|u| !u.is_empty()) {
+                    let candidate = std::path::PathBuf::from(format!("{prefix}{user}"));
+                    if candidate.is_dir() {
+                        return Some(candidate);
+                    }
+                }
+            }
+        }
+    }
+    std::env::var_os("HOME").map(std::path::PathBuf::from)
+}
+
+fn discover_quick_scan_folders(endpoint_dir: Option<&std::path::Path>) -> Vec<EndpointQuickFolder> {
     let mut out = Vec::new();
-    if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
+    if let Some(home) = infer_user_home(endpoint_dir) {
         for (label, sub) in [
             ("Downloads", "Downloads"),
             ("Documents", "Documents"),
@@ -349,8 +366,17 @@ fn discover_quick_scan_folders() -> Vec<EndpointQuickFolder> {
     out
 }
 
-/// Discover mounted removable volume directories while skipping symlinks (e.g., macOS boot link).
+/// Discover mounted removable volume directories while skipping symlinks and OS system volumes.
 fn discover_removable_volumes(mount_roots: &[&std::path::Path]) -> Vec<EndpointQuickFolder> {
+    const SYSTEM_VOLUMES: &[&str] = &[
+        "Recovery",
+        "Preboot",
+        "VM",
+        "Update",
+        "xarts",
+        "iSCPreboot",
+        "Hardware",
+    ];
     let mut found = Vec::new();
     for root in mount_roots {
         let Ok(entries) = std::fs::read_dir(root) else {
@@ -367,7 +393,7 @@ fn discover_removable_volumes(mount_roots: &[&std::path::Path]) -> Vec<EndpointQ
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            if name.starts_with('.') {
+            if name.starts_with('.') || SYSTEM_VOLUMES.contains(&name) {
                 continue;
             }
             found.push(EndpointQuickFolder {
@@ -6366,6 +6392,8 @@ mod activity_tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(dir.join("USB-Backup")).unwrap();
+        std::fs::create_dir_all(dir.join("Recovery")).unwrap();
+        std::fs::create_dir_all(dir.join("Preboot")).unwrap();
         std::fs::create_dir_all(dir.join(".hidden")).unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(dir.join("USB-Backup"), dir.join("Macintosh HD")).unwrap();
