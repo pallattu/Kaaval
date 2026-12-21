@@ -15,11 +15,21 @@
 
 <section class="panel" id="one-device">
   <h2>2. Connect one device first (no router changes)</h2>
-  <p>Current DNS listener: <code>{{ dns_listen_label }}</code> | Copyable DNS server IP: <code>{{ host_ip_label }}</code></p>
+  <p>Current DNS listener: <code>{{ dns_listen_label }}</code> | DNS server address for other devices: <code>{{ host_ip_label }}</code></p>
   {% if is_loopback_only %}
   <div class="notice notice-warn">
-    <strong>Loopback mode active.</strong> Other phones and TVs cannot reach <code>127.0.0.1</code>. To connect another device on your Wi-Fi, enable <code>allow_lan = true</code>, <code>allow_privileged_port = true</code>, and your subnet in <code>allowed_clients</code> inside <code>kaaval.conf</code>.
+    <strong>Local-only mode active.</strong> Other phones and TVs cannot reach this computer's loopback address. Switch Kaaval to household mode on port 53 so devices on your Wi-Fi can connect.
   </div>
+  {% elif !port_ready %}
+  <div class="notice notice-warn">
+    <strong>Non-standard DNS port ({{ listen_port }}).</strong> Phones, TVs, and routers require standard DNS port 53 before they can use this computer.
+  </div>
+  {% elif !has_copyable_ip %}
+  <div class="notice notice-warn">
+    <strong>LAN address not detected yet.</strong> Never enter <code>0.0.0.0</code>, <code>::</code>, or <code>127.0.0.1</code> on another device. Run a network scan on Devices or copy this computer's active Wi-Fi IP address first.
+  </div>
+  {% elif is_wildcard_bind %}
+  <p class="hint">Listening on all network interfaces. If this computer has multiple active networks (for example Ethernet, Wi-Fi, or a VPN), make sure the address above is on the same Wi-Fi/LAN subnet as your devices.</p>
   {% endif %}
   <ol>
     <li><strong>iPhone / iPad:</strong> Settings -&gt; Wi-Fi -&gt; info icon -&gt; Configure DNS -&gt; Manual -&gt; enter <code>{{ host_ip_label }}</code>, remove other entries, Save, then toggle Wi-Fi off and on.</li>

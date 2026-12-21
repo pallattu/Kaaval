@@ -142,24 +142,38 @@ def build_pkexec_command(action: str) -> tuple[str, str, list[str]] | None:
             ["pkexec", "systemctl", "disable", "--now", "kaaval"],
         )
     helper = find_host_dns_helper()
-    iface = detect_default_interface()
-    if not helper or not iface:
+    if not helper:
         return None
-    backup_file = str(Path.home() / ".config" / "kaaval" / "dns-backup.txt")
+    backup_dir = Path.home() / ".config" / "kaaval"
+    backup_json = backup_dir / "dns-backup.json"
+    backup_legacy = backup_dir / "dns-backup.txt"
     if action == "apply-dns":
+        iface = detect_default_interface()
         dns = read_dns_listen()
-        if not dns or dns[1] != 53:
+        if not iface or not dns or dns[1] != 53:
             return None
         return (
             f"Route {iface} DNS through Kaaval?",
             "Your current DNS settings are backed up first and automatically restored if verification fails.",
-            ["pkexec", helper, "apply", "--service", iface, "--dns", dns[0], "--backup-file", backup_file],
+            ["pkexec", helper, "apply", "--service", iface, "--dns", dns[0], "--backup-file", str(backup_json)],
         )
     if action == "restore-dns":
+        backup_file = backup_json if backup_json.exists() else backup_legacy
+        saved_iface = None
+        if backup_file == backup_json and backup_json.exists():
+            try:
+                import json as _json
+                data = _json.loads(backup_json.read_text(encoding="utf-8"))
+                saved_iface = str(data.get("service", "")).strip() or None
+            except Exception:
+                saved_iface = None
+        iface = saved_iface or detect_default_interface()
+        if not iface:
+            return None
         return (
             f"Restore previous DNS for {iface}?",
-            "This restores your backed-up DNS settings (or Automatic) and removes filtering on this computer.",
-            ["pkexec", helper, "restore", "--service", iface, "--backup-file", backup_file],
+            "This restores your backed-up DNS settings on the original interface (leaving other interfaces untouched).",
+            ["pkexec", helper, "restore", "--service", iface, "--backup-file", str(backup_file)],
         )
     return None
 

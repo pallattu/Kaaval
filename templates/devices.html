@@ -65,6 +65,9 @@
 <section class="panel">
   <h2 id="unknown-policy-heading">Unknown-device policy</h2>
   <p class="hint">Choose what happens when an unregistered device sends a DNS lookup. Household security blocking always applies either way. Changing a trusted device's IP never transfers its profile to a different MAC address.</p>
+  <div class="notice notice-warn">
+    <strong>Safeguard:</strong> This computer's own local (loopback) lookups remain on household default rules so you cannot lock yourself out. If your router forwards all household lookups through a single shared IP, blocking unknown devices will block devices behind that router until approved.
+  </div>
   <form class="inline-row" method="post" action="/devices/unknown-policy" aria-labelledby="unknown-policy-heading">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <div class="field">

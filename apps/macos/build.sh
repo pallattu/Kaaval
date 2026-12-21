@@ -40,7 +40,8 @@ fi
 for helper in \
   "$REPO_ROOT/packaging/launchd/install-macos.sh" \
   "$REPO_ROOT/packaging/launchd/uninstall-macos.sh" \
-  "$REPO_ROOT/packaging/helpers/host-dns.sh"; do
+  "$REPO_ROOT/packaging/helpers/host-dns.sh" \
+  "$REPO_ROOT/packaging/helpers/dns-watchdog.sh"; do
   if [[ -f "$helper" ]]; then
     cp "$helper" "$RESOURCES_DIR/"
     chmod 755 "$RESOURCES_DIR/$(basename "$helper")"

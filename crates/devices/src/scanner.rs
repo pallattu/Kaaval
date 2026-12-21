@@ -412,7 +412,7 @@ pub fn scan_local_network() -> ScanReport {
     }
 }
 
-fn detect_primary_lan_ipv4() -> Option<Ipv4Addr> {
+pub fn detect_primary_lan_ipv4() -> Option<Ipv4Addr> {
     let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
     sock.connect("192.0.2.1:53").ok()?;
     match sock.local_addr().ok()?.ip() {

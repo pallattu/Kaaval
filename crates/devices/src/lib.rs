@@ -10,9 +10,9 @@ use std::net::IpAddr;
 use kaaval_core::ProfileId;
 
 pub use scanner::{
-    lookup_vendor, parse_dns_ptr_name, parse_linux_neigh, parse_macos_arp, parse_macos_netstat,
-    scan_local_network, suggest_device_name, DiscoveredDevice, LiveNetworkScanner, NetworkScanner,
-    ScanReport,
+    detect_primary_lan_ipv4, lookup_vendor, parse_dns_ptr_name, parse_linux_neigh, parse_macos_arp,
+    parse_macos_netstat, scan_local_network, suggest_device_name, DiscoveredDevice,
+    LiveNetworkScanner, NetworkScanner, ScanReport,
 };
 pub use wifi::{
     inspect_network_overview, network_cidr_string, parse_default_gateway,
@@ -456,6 +456,18 @@ impl DeviceRegistry {
             .collect();
 
         if matches.is_empty() {
+            // NK-1006: Prevent accidental self-blocking of this host's own loopback lookups
+            // under UnknownDevicePolicy::BlockAll (loopback is excluded from passive discovery).
+            // Household threat rules still evaluate first in the DNS server.
+            if ip.is_loopback() {
+                return ClientResolution {
+                    device_id: None,
+                    profile_id: None,
+                    confidence: MappingConfidence::Uncertain(vec![UncertaintyFlag::NoMacAddress]),
+                    used_unknown_policy: true,
+                    block_all: false,
+                };
+            }
             let mut flags = vec![UncertaintyFlag::NoMacAddress];
             if matches!(ip, IpAddr::V6(v6) if !v6.is_loopback()) {
                 flags.push(UncertaintyFlag::ChangingIpv6);
@@ -736,6 +748,12 @@ malformed line\n";
         let unk = reg.resolve_client(unknown_ip);
         assert!(unk.block_all);
         assert!(unk.used_unknown_policy);
+
+        // NK-1006: Unassigned loopback must never self-block the host computer.
+        let loop_v4 = reg.resolve_client(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        assert!(!loop_v4.block_all);
+        let loop_v6 = reg.resolve_client(IpAddr::V6(Ipv6Addr::LOCALHOST));
+        assert!(!loop_v6.block_all);
 
         let dev_id = DeviceId::new("tablet").unwrap();
         reg.register_device(Device {

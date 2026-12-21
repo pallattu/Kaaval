@@ -663,23 +663,57 @@ final class DaemonController: ObservableObject {
         return nil
     }
 
+    private func activeBackupFileURL() -> URL {
+        let json = appDir.appendingPathComponent("dns-backup.json")
+        if FileManager.default.fileExists(atPath: json.path) {
+            return json
+        }
+        let legacy = appDir.appendingPathComponent("dns-backup.txt")
+        if FileManager.default.fileExists(atPath: legacy.path) {
+            return legacy
+        }
+        return json
+    }
+
+    func isHostDnsOwned(service: String = "Wi-Fi") -> Bool {
+        let backup = activeBackupFileURL()
+        guard FileManager.default.fileExists(atPath: backup.path),
+              let scriptURL = Bundle.main.resourceURL?.appendingPathComponent("host-dns.sh"),
+              FileManager.default.fileExists(atPath: scriptURL.path) else {
+            return false
+        }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/bash")
+        proc.arguments = [scriptURL.path, "is-owned", "--service", service, "--backup-file", backup.path]
+        proc.standardOutput = Pipe()
+        proc.standardError = Pipe()
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+            return proc.terminationStatus == 0
+        } catch {
+            return false
+        }
+    }
+
     func applyHostDns(service: String = "Wi-Fi") {
         guard let dns = configuredDnsAddress(), dns.port == 53 else {
             lastMessage = "Configure listen on port 53 in kaaval.conf first."
             return
         }
-        let backup = appDir.appendingPathComponent("dns-backup.txt").path
+        let backup = appDir.appendingPathComponent("dns-backup.json").path
         runBundledHelperWithAdmin(
             scriptName: "host-dns.sh",
             args: ["apply", "--service", service, "--dns", dns.ip, "--backup-file", backup]
         )
     }
 
-    func restoreHostDns(service: String = "Wi-Fi") {
-        let backup = appDir.appendingPathComponent("dns-backup.txt").path
+    func restoreHostDns(service: String = "Wi-Fi", onSuccess: (() -> Void)? = nil) {
+        let backup = activeBackupFileURL().path
         runBundledHelperWithAdmin(
             scriptName: "host-dns.sh",
-            args: ["restore", "--service", service, "--backup-file", backup]
+            args: ["restore-if-owned", "--service", service, "--backup-file", backup],
+            onSuccess: onSuccess
         )
     }
 
@@ -1377,6 +1411,20 @@ struct KaavalMenuBarApp: App {
             Divider()
 
             Button("Quit Kaaval") {
+                if !daemon.isExternalDaemon && daemon.isHostDnsOwned() {
+                    let alert = NSAlert()
+                    alert.messageText = "Restore Wi-Fi DNS before quitting?"
+                    alert.informativeText = "This Mac currently sends DNS lookups through the app-managed Kaaval resolver. Restoring DNS first prevents losing internet access."
+                    alert.addButton(withTitle: "Restore & Quit")
+                    alert.addButton(withTitle: "Keep Running")
+                    if alert.runModal() == .alertFirstButtonReturn {
+                        daemon.restoreHostDns {
+                            daemon.stop()
+                            NSApplication.shared.terminate(nil)
+                        }
+                    }
+                    return
+                }
                 if !daemon.isExternalDaemon {
                     daemon.stop()
                 }

@@ -1761,9 +1761,84 @@ struct GuideTemplate {
     csrf_token: String,
     dns_listen_label: String,
     host_ip_label: String,
+    has_copyable_ip: bool,
+    port_ready: bool,
+    listen_port: u16,
+    is_wildcard_bind: bool,
     scan_subnet: Option<String>,
     gateway_ip: Option<String>,
     is_loopback_only: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct GuideAddressSelection {
+    dns_listen_label: String,
+    host_ip_label: String,
+    has_copyable_ip: bool,
+    port_ready: bool,
+    listen_port: u16,
+    is_wildcard_bind: bool,
+    is_loopback_only: bool,
+}
+
+pub(crate) fn select_guide_dns_address(
+    listen_addr: Option<std::net::SocketAddr>,
+    detected_lan_ip: Option<IpAddr>,
+) -> GuideAddressSelection {
+    let Some(addr) = listen_addr else {
+        return GuideAddressSelection {
+            dns_listen_label: "Not attached".to_owned(),
+            host_ip_label: "Not available yet".to_owned(),
+            has_copyable_ip: false,
+            port_ready: false,
+            listen_port: 0,
+            is_wildcard_bind: false,
+            is_loopback_only: true,
+        };
+    };
+    let port = addr.port();
+    let port_ready = port == 53;
+    let ip = addr.ip();
+    if ip.is_loopback() {
+        return GuideAddressSelection {
+            dns_listen_label: addr.to_string(),
+            host_ip_label: "Not reachable from other devices".to_owned(),
+            has_copyable_ip: false,
+            port_ready,
+            listen_port: port,
+            is_wildcard_bind: false,
+            is_loopback_only: true,
+        };
+    }
+    if ip.is_unspecified() {
+        let usable_lan =
+            detected_lan_ip.filter(|cand| !cand.is_loopback() && !cand.is_unspecified());
+        let (host_ip_label, has_copyable_ip) = match usable_lan {
+            Some(lan) => (lan.to_string(), true),
+            None => (
+                "Not detected yet (check this computer's Wi-Fi IP)".to_owned(),
+                false,
+            ),
+        };
+        return GuideAddressSelection {
+            dns_listen_label: addr.to_string(),
+            host_ip_label,
+            has_copyable_ip,
+            port_ready,
+            listen_port: port,
+            is_wildcard_bind: true,
+            is_loopback_only: false,
+        };
+    }
+    GuideAddressSelection {
+        dns_listen_label: addr.to_string(),
+        host_ip_label: ip.to_string(),
+        has_copyable_ip: true,
+        port_ready,
+        listen_port: port,
+        is_wildcard_bind: false,
+        is_loopback_only: false,
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -3933,19 +4008,7 @@ pub(crate) async fn guide_page(State(state): State<Arc<WebState>>, headers: Head
     let Some(session) = current_session(&state, &headers) else {
         return Redirect::to("/login").into_response();
     };
-    let (dns_listen_label, host_ip_label, is_loopback_only) = state
-        .dns_handle
-        .as_ref()
-        .map(|h| {
-            let addr = h.local_addr();
-            (
-                addr.to_string(),
-                addr.ip().to_string(),
-                addr.ip().is_loopback(),
-            )
-        })
-        .unwrap_or_else(|| ("Not attached".to_owned(), "Not attached".to_owned(), true));
-    let (scan_subnet, gateway_ip) = state
+    let (scan_subnet, gateway_ip, scan_local_ip) = state
         .last_scan
         .lock()
         .ok()
@@ -3954,23 +4017,91 @@ pub(crate) async fn guide_page(State(state): State<Arc<WebState>>, headers: Head
             (
                 r.local_subnet.or(r.overview.subnet_cidr),
                 r.overview.gateway_ip.map(|ip| ip.to_string()),
+                r.overview.local_ip.map(IpAddr::V4),
             )
         })
-        .unwrap_or((None, None));
+        .unwrap_or((None, None, None));
+    let listen_addr = state.dns_handle.as_ref().map(|h| h.local_addr());
+    let detected_lan_ip = scan_local_ip.or_else(|| {
+        listen_addr
+            .filter(|a| a.ip().is_unspecified())
+            .and_then(|_| kaaval_devices::detect_primary_lan_ipv4().map(IpAddr::V4))
+    });
+    let sel = select_guide_dns_address(listen_addr, detected_lan_ip);
     render_html(
         GuideTemplate {
             title: "Guided setup",
             authenticated: true,
             active_nav: "guide",
             csrf_token: session.csrf_token,
-            dns_listen_label,
-            host_ip_label,
+            dns_listen_label: sel.dns_listen_label,
+            host_ip_label: sel.host_ip_label,
+            has_copyable_ip: sel.has_copyable_ip,
+            port_ready: sel.port_ready,
+            listen_port: sel.listen_port,
+            is_wildcard_bind: sel.is_wildcard_bind,
             scan_subnet,
             gateway_ip,
-            is_loopback_only,
+            is_loopback_only: sel.is_loopback_only,
         },
         StatusCode::OK,
     )
+}
+
+#[cfg(test)]
+mod guide_address_tests {
+    use super::select_guide_dns_address;
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+    #[test]
+    fn never_offers_wildcard_or_loopback_for_other_devices() {
+        let detached = select_guide_dns_address(None, None);
+        assert!(!detached.has_copyable_ip);
+        assert!(detached.is_loopback_only);
+
+        let local_v4 = select_guide_dns_address(
+            Some(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 5354)),
+            Some(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10))),
+        );
+        assert!(!local_v4.has_copyable_ip);
+        assert!(local_v4.is_loopback_only);
+        assert!(!local_v4.port_ready);
+
+        let wild_no_lan = select_guide_dns_address(
+            Some(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 53)),
+            None,
+        );
+        assert!(!wild_no_lan.has_copyable_ip);
+        assert!(wild_no_lan.is_wildcard_bind);
+        assert!(!wild_no_lan.host_ip_label.contains("0.0.0.0"));
+
+        let wild_with_lan = select_guide_dns_address(
+            Some(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 53)),
+            Some(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10))),
+        );
+        assert!(wild_with_lan.has_copyable_ip);
+        assert!(wild_with_lan.port_ready);
+        assert_eq!(wild_with_lan.host_ip_label, "192.168.1.10");
+
+        let wild_v6_with_lan = select_guide_dns_address(
+            Some(SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 53)),
+            Some(IpAddr::V6("fd00::10".parse().unwrap())),
+        );
+        assert!(wild_v6_with_lan.has_copyable_ip);
+        assert_eq!(wild_v6_with_lan.host_ip_label, "fd00::10");
+        assert!(wild_v6_with_lan.port_ready);
+
+        let direct_v4 = select_guide_dns_address(
+            Some(SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::new(192, 168, 1, 25)),
+                53,
+            )),
+            None,
+        );
+        assert!(direct_v4.has_copyable_ip);
+        assert!(!direct_v4.is_wildcard_bind);
+        assert_eq!(direct_v4.host_ip_label, "192.168.1.25");
+    }
 }
 
 fn parse_hhmm(raw: &str) -> Option<(u8, u8)> {
