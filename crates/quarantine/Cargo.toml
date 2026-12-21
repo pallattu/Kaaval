@@ -1,0 +1,11 @@
+[package]
+name = "kaaval-quarantine"
+description = "Restricted local quarantine storage with authorized restore and audit trail for Kaaval."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

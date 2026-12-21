@@ -698,11 +698,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "kaaval-heuristics"
+version = "0.0.3"
+
+[[package]]
+name = "kaaval-intelligence"
+version = "0.0.3"
+dependencies = [
+ "kaaval-signatures",
+]
+
+[[package]]
 name = "kaaval-policy"
 version = "0.0.3"
 dependencies = [
  "kaaval-core",
 ]
+
+[[package]]
+name = "kaaval-quarantine"
+version = "0.0.3"
 
 [[package]]
 name = "kaaval-scanner"

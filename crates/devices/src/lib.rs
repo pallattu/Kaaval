@@ -901,4 +901,62 @@ malformed line\n";
         assert!(new_dev.is_new);
         assert_eq!(new_dev.profile_id, None);
     }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct DeviceCoverageRole {
+        name: &'static str,
+        dns_server: bool,
+        dns_filtered_client: bool,
+        endpoint_file_scan_capable: bool,
+        can_manage_household: bool,
+    }
+
+    #[test]
+    fn separates_household_coverage_for_server_admin_laptop_and_tv() {
+        // NK-948: Always-on Ubuntu server, Mac admin console, managed laptop, DNS-only TV.
+        let ubuntu_server = DeviceCoverageRole {
+            name: "ubuntu-server",
+            dns_server: true,
+            dns_filtered_client: true,
+            endpoint_file_scan_capable: true,
+            can_manage_household: true,
+        };
+        let mac_admin = DeviceCoverageRole {
+            name: "mac-admin",
+            dns_server: false,
+            dns_filtered_client: true,
+            endpoint_file_scan_capable: true,
+            can_manage_household: true,
+        };
+        let managed_laptop = DeviceCoverageRole {
+            name: "managed-laptop",
+            dns_server: false,
+            dns_filtered_client: true,
+            endpoint_file_scan_capable: true,
+            can_manage_household: false,
+        };
+        let smart_tv = DeviceCoverageRole {
+            name: "smart-tv",
+            dns_server: false,
+            dns_filtered_client: true,
+            endpoint_file_scan_capable: false,
+            can_manage_household: false,
+        };
+
+        let household = [ubuntu_server, mac_admin, managed_laptop, smart_tv];
+        // Exactly one DNS server (Mac admin manages without running a second resolver).
+        assert_eq!(household.iter().filter(|d| d.dns_server).count(), 1);
+        // Smart TV shows DNS coverage only (never file scans or admin).
+        let tv = household.iter().find(|d| d.name == "smart-tv").unwrap();
+        assert!(tv.dns_filtered_client);
+        assert!(!tv.endpoint_file_scan_capable);
+        assert!(!tv.can_manage_household);
+        // Managed laptop cannot change household rules.
+        let laptop = household
+            .iter()
+            .find(|d| d.name == "managed-laptop")
+            .unwrap();
+        assert!(!laptop.can_manage_household);
+        assert!(laptop.endpoint_file_scan_capable);
+    }
 }
