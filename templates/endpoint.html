@@ -1,10 +1,13 @@
 {% extends "base.html" %}
+{% block head %}{% if scan_in_progress %}<meta http-equiv="refresh" content="2">{% endif %}{% endblock %}
 {% block content %}
 <h1 id="main-content" tabindex="-1">Antivirus &amp; Endpoint</h1>
 <p class="lead">Private, offline file scanning on this computer, kept separate from network filtering so your home internet stays protected.</p>
 
 {% if let Some(msg) = flash %}
+{% if scan_in_progress || !msg.starts_with("Scan started for ") %}
 <div class="notice notice-ok" role="status">{{ msg }}</div>
+{% endif %}
 {% endif %}
 {% if let Some(msg) = error %}
 <div class="notice notice-error" role="alert">{{ msg }}</div>
@@ -79,10 +82,57 @@
     </div>
   </form>
   {% if scan_in_progress %}
-  <form method="post" action="/endpoint/scan/cancel" class="spacer-top">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <button class="btn btn-secondary" type="submit">Cancel active scan</button>
-  </form>
+  <div class="notice notice-warn spacer-top" role="status">
+    <p><strong>Scanning now:</strong> <code>{{ active_target_path }}</code></p>
+    <p>Files scanned so far: <strong>{{ active_files_scanned }}</strong></p>
+    <p class="hint">Current item: <code>{{ active_current_path }}</code></p>
+    <div class="btn-row spacer-top">
+      <a class="btn btn-secondary btn-sm" href="/endpoint">Refresh status</a>
+      <form method="post" action="/endpoint/scan/cancel" class="inline-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button class="btn btn-danger btn-sm" type="submit">Cancel active scan</button>
+      </form>
+    </div>
+  </div>
+  {% endif %}
+</section>
+
+{% if let Some(summary) = last_scan_status %}
+<section class="panel" id="last-scan-results">
+  <h2>Last scan results</h2>
+  <p>
+    Scanned: <code>{{ last_scan_target }}</code> |
+    Duration: <strong>{{ last_scan_elapsed_label }}</strong> |
+    Status:
+    {% if last_scan_clean %}
+    <span class="badge badge-allow">Clean</span>
+    {% else if last_scan_incomplete %}
+    <span class="badge badge-warn">Incomplete</span>
+    {% else %}
+    <span class="badge badge-block">Needs review</span>
+    {% endif %}
+  </p>
+  <p class="hint">{{ summary }}</p>
+  <div class="stats-grid spacer-top">
+    <div class="stat-card">
+      <span class="stat-label">Files scanned</span>
+      <span class="stat-value">{{ last_scan_files_scanned }}</span>
+    </div>
+    <div class="stat-card">
+      <span class="stat-label">Confirmed matches</span>
+      <span class="stat-value">{{ last_scan_matches.len() }}</span>
+    </div>
+    <div class="stat-card">
+      <span class="stat-label">Uncertain findings</span>
+      <span class="stat-value">{{ last_scan_heuristics.len() }}</span>
+    </div>
+    <div class="stat-card">
+      <span class="stat-label">Skipped files</span>
+      <span class="stat-value">{{ last_scan_skipped_count }}</span>
+    </div>
+  </div>
+  {% if last_scan_clean && last_scan_heuristics.is_empty() %}
+  <p class="notice notice-ok spacer-top" role="status">No threats found in the files scanned.</p>
   {% endif %}
   {% if !last_scan_matches.is_empty() %}
   <div class="spacer-top">
@@ -109,7 +159,7 @@
   <div class="spacer-top">
     <h3>Uncertain findings to review ({{ last_scan_heuristics.len() }})</h3>
     <p class="hint">These cues highlight unusual file traits, not confirmed malware. Review each file before taking action.</p>
-    <ul>
+    <ul class="stack-list">
       {% for h in last_scan_heuristics %}
       <li>
         <span class="badge badge-warn">Uncertain ({{ h.confidence }})</span>
@@ -123,7 +173,7 @@
   <div class="spacer-top">
     <h3>Skipped files ({{ last_scan_skipped.len() }})</h3>
     <p class="hint">Skipped paths mean this scan is incomplete and is never reported as clean.</p>
-    <ul>
+    <ul class="stack-list">
       {% for s in last_scan_skipped %}
       <li><code>{{ s.path }}</code>: {{ s.reason }}</li>
       {% endfor %}
@@ -131,6 +181,7 @@
   </div>
   {% endif %}
 </section>
+{% endif %}
 
 <section class="panel">
   <h2>Scheduled scans</h2>

@@ -127,7 +127,16 @@ pub struct EndpointSkippedView {
 }
 
 #[derive(Clone, Debug)]
+pub struct EndpointScanProgress {
+    pub target_path: String,
+    pub files_scanned: usize,
+    pub current_path: String,
+}
+
+#[derive(Clone, Debug)]
 pub struct EndpointScanSummary {
+    pub target_path: String,
+    pub elapsed_ms: u64,
     pub db_revision: u64,
     pub files_scanned: usize,
     pub skipped_count: usize,
@@ -155,9 +164,10 @@ pub struct WebState {
     pub last_scan: Mutex<Option<ScanReport>>,
     pub last_scan_unix: std::sync::atomic::AtomicI64,
     pub scan_in_progress: std::sync::atomic::AtomicBool,
-    pub last_endpoint_scan: Mutex<Option<EndpointScanSummary>>,
+    pub last_endpoint_scan: Arc<Mutex<Option<EndpointScanSummary>>>,
+    pub endpoint_scan_progress: Arc<Mutex<Option<EndpointScanProgress>>>,
     pub endpoint_dir: Option<std::path::PathBuf>,
-    pub endpoint_scan_in_progress: std::sync::atomic::AtomicBool,
+    pub endpoint_scan_in_progress: Arc<std::sync::atomic::AtomicBool>,
     pub endpoint_scan_cancel: Arc<std::sync::atomic::AtomicBool>,
     pub secure_cookies: bool,
 }
@@ -210,9 +220,10 @@ impl WebState {
                     last_scan: Mutex::new(None),
                     last_scan_unix: std::sync::atomic::AtomicI64::new(0),
                     scan_in_progress: std::sync::atomic::AtomicBool::new(false),
-                    last_endpoint_scan: Mutex::new(None),
+                    last_endpoint_scan: Arc::new(Mutex::new(None)),
+                    endpoint_scan_progress: Arc::new(Mutex::new(None)),
                     endpoint_dir: None,
-                    endpoint_scan_in_progress: std::sync::atomic::AtomicBool::new(false),
+                    endpoint_scan_in_progress: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                     endpoint_scan_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                     secure_cookies,
                 };
@@ -233,9 +244,10 @@ impl WebState {
             last_scan: Mutex::new(None),
             last_scan_unix: std::sync::atomic::AtomicI64::new(0),
             scan_in_progress: std::sync::atomic::AtomicBool::new(false),
-            last_endpoint_scan: Mutex::new(None),
+            last_endpoint_scan: Arc::new(Mutex::new(None)),
+            endpoint_scan_progress: Arc::new(Mutex::new(None)),
             endpoint_dir: None,
-            endpoint_scan_in_progress: std::sync::atomic::AtomicBool::new(false),
+            endpoint_scan_in_progress: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             endpoint_scan_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             secure_cookies,
         }
@@ -3122,14 +3134,23 @@ mod tests {
         assert!(scan.starts_with("HTTP/1.1 303"));
         assert!(!scan.contains("Clean+("));
 
-        let page = raw_http(
-            addr,
-            &format!("GET /endpoint HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"),
-        )
-        .await;
+        // Poll briefly for background scan to complete (max 5s).
+        let mut page = String::new();
+        for _ in 0..50 {
+            page = raw_http(
+                addr,
+                &format!("GET /endpoint HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"),
+            )
+            .await;
+            if page.contains("KV-SYN-1") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
         assert!(page.contains("KV-SYN-1"));
         assert!(page.contains("DOUBLE_EXT"));
         assert!(page.contains("Uncertain (Medium)"));
+        assert!(page.contains("Last scan results"));
         #[cfg(unix)]
         assert!(page.contains("Symbolic link skipped"));
 

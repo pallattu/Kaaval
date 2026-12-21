@@ -71,12 +71,19 @@ struct EndpointTemplate {
     signatures_rule_count: Option<usize>,
     rollback_available: bool,
     scan_in_progress: bool,
+    active_target_path: String,
+    active_files_scanned: usize,
+    active_current_path: String,
     quick_folders: Vec<EndpointQuickFolder>,
     schedule_enabled: bool,
     schedule_interval_hours: i64,
     schedule_pause_on_battery: bool,
     schedule_status: String,
     last_scan_status: Option<String>,
+    last_scan_target: String,
+    last_scan_files_scanned: usize,
+    last_scan_skipped_count: usize,
+    last_scan_elapsed_label: String,
     last_scan_clean: bool,
     last_scan_incomplete: bool,
     last_scan_matches: Vec<EndpointMatchRow>,
@@ -238,6 +245,36 @@ pub(crate) async fn endpoint_page(
     let signatures_revision = installed_rev.or_else(|| last_scan.as_ref().map(|s| s.db_revision));
     let signatures_rule_count = installed_rules;
     let last_scan_status = last_scan.as_ref().map(|s| s.status_label.clone());
+    let last_scan_target = last_scan
+        .as_ref()
+        .map(|s| s.target_path.clone())
+        .unwrap_or_default();
+    let last_scan_files_scanned = last_scan.as_ref().map_or(0, |s| s.files_scanned);
+    let last_scan_skipped_count = last_scan.as_ref().map_or(0, |s| s.skipped_count);
+    let last_scan_elapsed_label = last_scan
+        .as_ref()
+        .map(|s| {
+            if s.elapsed_ms < 1000 {
+                format!("{} ms", s.elapsed_ms)
+            } else {
+                format!("{:.1} s", s.elapsed_ms as f64 / 1000.0)
+            }
+        })
+        .unwrap_or_default();
+    let progress = state
+        .endpoint_scan_progress
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
+    let active_target_path = progress
+        .as_ref()
+        .map(|p| p.target_path.clone())
+        .unwrap_or_default();
+    let active_files_scanned = progress.as_ref().map_or(0, |p| p.files_scanned);
+    let active_current_path = progress
+        .as_ref()
+        .map(|p| p.current_path.clone())
+        .unwrap_or_default();
     let last_scan_incomplete = last_scan
         .as_ref()
         .is_some_and(|s| s.incomplete || s.cancelled);
@@ -301,12 +338,19 @@ pub(crate) async fn endpoint_page(
             signatures_rule_count,
             rollback_available,
             scan_in_progress,
+            active_target_path,
+            active_files_scanned,
+            active_current_path,
             quick_folders,
             schedule_enabled: schedule.enabled,
             schedule_interval_hours: (schedule.interval_secs / 3600).max(1),
             schedule_pause_on_battery: schedule.pause_on_battery,
             schedule_status,
             last_scan_status,
+            last_scan_target,
+            last_scan_files_scanned,
+            last_scan_skipped_count,
+            last_scan_elapsed_label,
             last_scan_clean,
             last_scan_incomplete,
             last_scan_matches,
@@ -525,17 +569,73 @@ pub(crate) async fn endpoint_scan_submit(
     state
         .endpoint_scan_cancel
         .store(false, std::sync::atomic::Ordering::Relaxed);
-    let cancel = Arc::clone(&state.endpoint_scan_cancel);
+    if !std::path::Path::new(&sig_path).is_file() {
+        state
+            .endpoint_scan_in_progress
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        return Redirect::to(
+            "/endpoint?error=Scanning+unavailable:+definition+database+file+not+found",
+        )
+        .into_response();
+    }
+    if let Ok(mut pg) = state.endpoint_scan_progress.lock() {
+        *pg = Some(crate::EndpointScanProgress {
+            target_path: target.clone(),
+            files_scanned: 0,
+            current_path: "Loading definitions...".to_owned(),
+        });
+    }
 
-    let scan_result = tokio::task::spawn_blocking(move || {
-        let db = kaaval_signatures::SignatureDb::load_file(std::path::Path::new(&sig_path))
-            .map_err(|e| format!("Scanning unavailable: {e}"))?;
+    let cancel = Arc::clone(&state.endpoint_scan_cancel);
+    let progress_arc = Arc::clone(&state.endpoint_scan_progress);
+    let summary_arc = Arc::clone(&state.last_endpoint_scan);
+    let running_arc = Arc::clone(&state.endpoint_scan_in_progress);
+    let target_bg = target.clone();
+
+    tokio::task::spawn_blocking(move || {
+        let started = std::time::Instant::now();
+        let db = match kaaval_signatures::SignatureDb::load_file(std::path::Path::new(&sig_path)) {
+            Ok(db) => db,
+            Err(e) => {
+                if let Ok(mut pg) = progress_arc.lock() {
+                    *pg = None;
+                }
+                if let Ok(mut guard) = summary_arc.lock() {
+                    *guard = Some(crate::EndpointScanSummary {
+                        target_path: target_bg,
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                        db_revision: 0,
+                        files_scanned: 0,
+                        skipped_count: 0,
+                        skipped_items: Vec::new(),
+                        matches: Vec::new(),
+                        match_entries: Vec::new(),
+                        heuristic_findings: Vec::new(),
+                        incomplete: true,
+                        cancelled: false,
+                        status_label: format!("Scanning unavailable: {e}"),
+                    });
+                }
+                running_arc.store(false, std::sync::atomic::Ordering::SeqCst);
+                return;
+            }
+        };
+        let pg_cb = Arc::clone(&progress_arc);
+        let target_cb = target_bg.clone();
         let report = kaaval_scanner::scan_path(
-            std::path::Path::new(&target),
+            std::path::Path::new(&target_bg),
             &db,
             &kaaval_scanner::ScanLimits::default(),
             &cancel,
-            |_| {},
+            |p| {
+                if let Ok(mut pg) = pg_cb.lock() {
+                    *pg = Some(crate::EndpointScanProgress {
+                        target_path: target_cb.clone(),
+                        files_scanned: p.files_scanned,
+                        current_path: p.current_path.display().to_string(),
+                    });
+                }
+            },
         );
         let matches: Vec<String> = report
             .matches
@@ -565,7 +665,7 @@ pub(crate) async fn endpoint_scan_submit(
             .collect();
         let mut heuristic_findings = Vec::new();
         collect_heuristics_bounded(
-            std::path::Path::new(&target),
+            std::path::Path::new(&target_bg),
             200,
             64 * 1024,
             &mut heuristic_findings,
@@ -596,7 +696,9 @@ pub(crate) async fn endpoint_scan_submit(
                 report.skipped.len()
             )
         };
-        Ok::<crate::EndpointScanSummary, String>(crate::EndpointScanSummary {
+        let summary = crate::EndpointScanSummary {
+            target_path: target_bg,
+            elapsed_ms: started.elapsed().as_millis() as u64,
             db_revision: report.db_revision,
             files_scanned: report.files_scanned,
             skipped_count: report.skipped.len(),
@@ -607,27 +709,21 @@ pub(crate) async fn endpoint_scan_submit(
             incomplete: report.incomplete,
             cancelled: report.cancelled,
             status_label,
-        })
-    })
-    .await;
-
-    state
-        .endpoint_scan_in_progress
-        .store(false, std::sync::atomic::Ordering::SeqCst);
-
-    match scan_result {
-        Ok(Ok(summary)) => {
-            let msg = summary.status_label.clone();
-            if let Ok(mut guard) = state.last_endpoint_scan.lock() {
-                *guard = Some(summary);
-            }
-            Redirect::to(&format!("/endpoint?flash={}", pct_encode(&msg))).into_response()
+        };
+        if let Ok(mut guard) = summary_arc.lock() {
+            *guard = Some(summary);
         }
-        Ok(Err(err)) => {
-            Redirect::to(&format!("/endpoint?error={}", pct_encode(&err))).into_response()
+        if let Ok(mut pg) = progress_arc.lock() {
+            *pg = None;
         }
-        Err(_) => Redirect::to("/endpoint?error=Scan+task+interrupted").into_response(),
-    }
+        running_arc.store(false, std::sync::atomic::Ordering::SeqCst);
+    });
+
+    Redirect::to(&format!(
+        "/endpoint?flash={}",
+        pct_encode(&format!("Scan started for {target}"))
+    ))
+    .into_response()
 }
 
 fn collect_heuristics_bounded(
