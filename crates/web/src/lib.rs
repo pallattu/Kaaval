@@ -601,6 +601,10 @@ pub fn build_router(state: Arc<WebState>) -> Router {
             post(routes_v2::endpoint_scan_cancel_submit),
         )
         .route(
+            "/endpoint/schedule",
+            post(routes_v2::endpoint_schedule_submit),
+        )
+        .route(
             "/endpoint/defs/update",
             post(routes_v2::endpoint_defs_update_submit),
         )
@@ -3035,6 +3039,21 @@ mod tests {
             std::fs::read_to_string(&match_file).unwrap(),
             "harmless SYNTH-TEST-ONE fixture"
         );
+
+        // Scheduled scan preferences save and render.
+        let sched = post(
+            "/endpoint/schedule".to_owned(),
+            format!("csrf_token={csrf}&enabled=yes&interval_hours=12&pause_on_battery=yes"),
+        )
+        .await;
+        assert!(sched.contains("every+12+hour"));
+        let page_after_sched = raw_http(
+            addr,
+            &format!("GET /endpoint HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(page_after_sched.contains("value=\"12\""));
+        assert!(page_after_sched.contains("Ready to run its next scheduled scan."));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

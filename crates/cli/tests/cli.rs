@@ -1,7 +1,7 @@
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use kaaval_core::{Action, DomainPattern, Rule, RuleId, RuleScope};
 use kaaval_storage::Store;
@@ -14,13 +14,13 @@ fn run(args: &[&str]) -> Output {
 }
 
 fn temp_dir(name: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .subsec_nanos();
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+    let seq = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let tag = &name[..name.len().min(3)];
     // Keep path short so Unix domain control socket stays within macOS SUN_LEN (104 bytes).
-    let dir = std::env::temp_dir().join(format!("nk-{tag}-{}-{nanos}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("kv-{tag}-{}-{seq}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }

@@ -29,6 +29,24 @@ impl TrafficCounters {
         self.upload_bytes = self.upload_bytes.saturating_add(other.upload_bytes);
         self.download_bytes = self.download_bytes.saturating_add(other.download_bytes);
     }
+
+    /// Compute monotonic delta between two cumulative counter samples, handling counter resets.
+    pub fn delta_since(prev: TrafficCounters, curr: TrafficCounters) -> TrafficCounters {
+        let upload_bytes = if curr.upload_bytes >= prev.upload_bytes {
+            curr.upload_bytes - prev.upload_bytes
+        } else {
+            curr.upload_bytes
+        };
+        let download_bytes = if curr.download_bytes >= prev.download_bytes {
+            curr.download_bytes - prev.download_bytes
+        } else {
+            curr.download_bytes
+        };
+        TrafficCounters {
+            upload_bytes,
+            download_bytes,
+        }
+    }
 }
 
 /// Daily internet-time budget configuration for a single profile.
@@ -198,5 +216,30 @@ mod tests {
         assert_eq!(tracker.active_minutes(&kids), 0);
         assert_eq!(tracker.counters(&kids).total_bytes(), 0);
         assert!(!tracker.is_budget_exhausted(&kids));
+    }
+
+    #[test]
+    fn counter_delta_handles_reboot_reset_without_double_counting() {
+        let prev = TrafficCounters {
+            upload_bytes: 50_000,
+            download_bytes: 200_000,
+        };
+        let normal = TrafficCounters {
+            upload_bytes: 55_000,
+            download_bytes: 215_000,
+        };
+        assert_eq!(
+            TrafficCounters::delta_since(prev, normal),
+            TrafficCounters {
+                upload_bytes: 5_000,
+                download_bytes: 15_000,
+            }
+        );
+        // After interface/router reset, current counter restarts below previous value.
+        let after_reset = TrafficCounters {
+            upload_bytes: 1_200,
+            download_bytes: 4_800,
+        };
+        assert_eq!(TrafficCounters::delta_since(prev, after_reset), after_reset);
     }
 }

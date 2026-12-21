@@ -26,6 +26,7 @@ pub const SAFE_SEARCH_SETTING: &str = "safe_search_profiles";
 pub const LOCAL_REWRITES_SETTING: &str = "local_dns_rewrites";
 pub const UNKNOWN_DEVICE_POLICY_SETTING: &str = "unknown_device_policy";
 pub const KAAVAL_ROLE_SETTING: &str = "kaaval_role_v1";
+pub const ENDPOINT_SCHEDULE_SETTING: &str = "endpoint_scan_schedule_v1";
 
 pub(crate) fn role_display_label(role: &str) -> &'static str {
     match role {
@@ -50,6 +51,11 @@ struct EndpointQuarantineRow {
     byte_len: u64,
 }
 
+struct EndpointQuickFolder {
+    label: &'static str,
+    path: String,
+}
+
 #[derive(Template)]
 #[template(path = "endpoint.html")]
 struct EndpointTemplate {
@@ -62,6 +68,11 @@ struct EndpointTemplate {
     signatures_revision: Option<u64>,
     rollback_available: bool,
     scan_in_progress: bool,
+    quick_folders: Vec<EndpointQuickFolder>,
+    schedule_enabled: bool,
+    schedule_interval_hours: i64,
+    schedule_pause_on_battery: bool,
+    schedule_status: String,
     last_scan_status: Option<String>,
     last_scan_clean: bool,
     last_scan_incomplete: bool,
@@ -71,6 +82,16 @@ struct EndpointTemplate {
     quarantine_items: Vec<EndpointQuarantineRow>,
     flash: Option<String>,
     error: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct EndpointScheduleForm {
+    csrf_token: String,
+    #[serde(default)]
+    enabled: String,
+    interval_hours: i64,
+    #[serde(default)]
+    pause_on_battery: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -231,6 +252,29 @@ pub(crate) async fn endpoint_page(
     let scan_in_progress = state
         .endpoint_scan_in_progress
         .load(std::sync::atomic::Ordering::Relaxed);
+    let quick_folders = discover_quick_scan_folders();
+    let schedule = load_endpoint_schedule(&state);
+    let now_unix = state.wall_clock.unix_secs();
+    let schedule_status = match schedule.evaluate(now_unix, false) {
+        kaaval_scanner::schedule::ScheduleDecision::Disabled => {
+            "Scheduled scans are off.".to_owned()
+        }
+        kaaval_scanner::schedule::ScheduleDecision::DeferredBattery => {
+            "Paused while running on battery power.".to_owned()
+        }
+        kaaval_scanner::schedule::ScheduleDecision::RunNow {
+            missed_after_sleep: true,
+        } => {
+            "A scheduled scan was missed while this computer slept and is ready to run.".to_owned()
+        }
+        kaaval_scanner::schedule::ScheduleDecision::RunNow {
+            missed_after_sleep: false,
+        } => "Ready to run its next scheduled scan.".to_owned(),
+        kaaval_scanner::schedule::ScheduleDecision::WaitUntil { next_run_unix } => {
+            let mins = next_run_unix.saturating_sub(now_unix).max(0) / 60;
+            format!("Next scheduled scan due in about {mins} minute(s).")
+        }
+    };
     render_html(
         EndpointTemplate {
             title: "Antivirus & Endpoint",
@@ -242,6 +286,11 @@ pub(crate) async fn endpoint_page(
             signatures_revision,
             rollback_available,
             scan_in_progress,
+            quick_folders,
+            schedule_enabled: schedule.enabled,
+            schedule_interval_hours: (schedule.interval_secs / 3600).max(1),
+            schedule_pause_on_battery: schedule.pause_on_battery,
+            schedule_status,
             last_scan_status,
             last_scan_clean,
             last_scan_incomplete,
@@ -254,6 +303,106 @@ pub(crate) async fn endpoint_page(
         },
         StatusCode::OK,
     )
+}
+
+fn discover_quick_scan_folders() -> Vec<EndpointQuickFolder> {
+    let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else {
+        return Vec::new();
+    };
+    [
+        ("Downloads", "Downloads"),
+        ("Documents", "Documents"),
+        ("Desktop", "Desktop"),
+    ]
+    .into_iter()
+    .filter_map(|(label, sub)| {
+        let p = home.join(sub);
+        if p.is_dir() {
+            Some(EndpointQuickFolder {
+                label,
+                path: p.display().to_string(),
+            })
+        } else {
+            None
+        }
+    })
+    .collect()
+}
+
+fn load_endpoint_schedule(state: &WebState) -> kaaval_scanner::schedule::ScanSchedule {
+    let raw = state
+        .store
+        .lock()
+        .ok()
+        .and_then(|s| s.get_setting(ENDPOINT_SCHEDULE_SETTING).ok().flatten())
+        .unwrap_or_default();
+    let parts: Vec<&str> = raw.split('|').collect();
+    if parts.len() == 4 {
+        let enabled = parts[0] == "1";
+        let hours = parts[1].parse::<i64>().unwrap_or(24).clamp(1, 168);
+        let pause_on_battery = parts[2] == "1";
+        let last_run_unix = if parts[3].is_empty() {
+            None
+        } else {
+            parts[3].parse::<i64>().ok()
+        };
+        return kaaval_scanner::schedule::ScanSchedule {
+            enabled,
+            interval_secs: hours * 3600,
+            last_run_unix,
+            pause_on_battery,
+        };
+    }
+    kaaval_scanner::schedule::ScanSchedule {
+        enabled: false,
+        interval_secs: 24 * 3600,
+        last_run_unix: None,
+        pause_on_battery: true,
+    }
+}
+
+pub(crate) async fn endpoint_schedule_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<EndpointScheduleForm>,
+) -> Response {
+    if !state.is_configured() {
+        return Redirect::to("/setup").into_response();
+    }
+    let Some(session) = current_session(&state, &headers) else {
+        return Redirect::to("/login").into_response();
+    };
+    if !crate::constant_time_eq(session.csrf_token.as_bytes(), form.csrf_token.as_bytes()) {
+        return Redirect::to("/endpoint?error=Session+check+failed").into_response();
+    }
+    let enabled = form.enabled == "yes";
+    let hours = form.interval_hours.clamp(1, 168);
+    let pause_on_battery = form.pause_on_battery == "yes";
+    let existing = load_endpoint_schedule(&state);
+    let last_str = existing
+        .last_run_unix
+        .map(|t| t.to_string())
+        .unwrap_or_default();
+    let encoded = format!(
+        "{}|{hours}|{}|{last_str}",
+        if enabled { "1" } else { "0" },
+        if pause_on_battery { "1" } else { "0" }
+    );
+    if let Ok(mut store) = state.store.lock() {
+        if let Err(e) = store.set_setting(ENDPOINT_SCHEDULE_SETTING, &encoded) {
+            return Redirect::to(&format!(
+                "/endpoint?error={}",
+                pct_encode(&format!("Could not save schedule: {e}"))
+            ))
+            .into_response();
+        }
+    }
+    let msg = if enabled {
+        format!("Scan schedule saved (every {hours} hour(s)).")
+    } else {
+        "Scheduled scans turned off.".to_owned()
+    };
+    Redirect::to(&format!("/endpoint?flash={}", pct_encode(&msg))).into_response()
 }
 
 pub(crate) async fn endpoint_scan_submit(

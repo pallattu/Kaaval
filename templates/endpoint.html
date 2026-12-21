@@ -48,7 +48,18 @@
 
 <section class="panel">
   <h2>Run an on-demand scan</h2>
-  <form method="post" action="/endpoint/scan" class="compact-form">
+  {% if !quick_folders.is_empty() %}
+  <div class="btn-row">
+    {% for folder in quick_folders %}
+    <form method="post" action="/endpoint/scan" class="inline-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="path" value="{{ folder.path }}">
+      <button class="btn btn-secondary" type="submit">Scan {{ folder.label }}</button>
+    </form>
+    {% endfor %}
+  </div>
+  {% endif %}
+  <form method="post" action="/endpoint/scan" class="compact-form spacer-top">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label for="scan-path">Folder or file path on this computer</label>
     <input id="scan-path" name="path" type="text" placeholder="/path/to/folder" required>
@@ -110,6 +121,21 @@
     </ul>
   </div>
   {% endif %}
+</section>
+
+<section class="panel">
+  <h2>Scheduled scans</h2>
+  <p class="hint">{{ schedule_status }} Scheduled scans run separately from home network filtering, so DNS protection stays active throughout.</p>
+  <form method="post" action="/endpoint/schedule" class="compact-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label><input type="checkbox" name="enabled" value="yes" {% if schedule_enabled %}checked{% endif %}> Enable recurring scans</label>
+    <label for="sched-interval">Run every (hours, 1 to 168)</label>
+    <input id="sched-interval" name="interval_hours" type="number" min="1" max="168" value="{{ schedule_interval_hours }}" required>
+    <label><input type="checkbox" name="pause_on_battery" value="yes" {% if schedule_pause_on_battery %}checked{% endif %}> Pause while running on battery power</label>
+    <div class="btn-row spacer-top">
+      <button class="btn btn-secondary" type="submit">Save schedule</button>
+    </div>
+  </form>
 </section>
 
 <section class="panel">

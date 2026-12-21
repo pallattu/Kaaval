@@ -16,6 +16,8 @@ pub struct QuarantineEntry {
     pub rule_id: String,
     pub timestamp_unix: i64,
     pub byte_len: u64,
+    /// Original Unix permission mode bits (e.g., `0o755`), restored on recovery.
+    pub original_mode: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,9 +105,9 @@ impl QuarantineStore {
                 continue;
             }
             let parts: Vec<&str> = line.split('\t').collect();
-            if parts.len() != 6 {
+            if parts.len() != 6 && parts.len() != 7 {
                 return Err(QuarantineError::InvalidEntry(
-                    "expected 6 columns".to_owned(),
+                    "expected 6 or 7 columns".to_owned(),
                 ));
             }
             let timestamp_unix = parts[4]
@@ -114,6 +116,14 @@ impl QuarantineStore {
             let byte_len = parts[5]
                 .parse::<u64>()
                 .map_err(|_| QuarantineError::InvalidEntry("bad byte length".to_owned()))?;
+            let original_mode = if parts.len() == 7 && !parts[6].trim().is_empty() {
+                Some(
+                    u32::from_str_radix(parts[6].trim(), 8)
+                        .map_err(|_| QuarantineError::InvalidEntry("bad octal mode".to_owned()))?,
+                )
+            } else {
+                None
+            };
             out.push(QuarantineEntry {
                 id: parts[0].to_owned(),
                 original_path: PathBuf::from(parts[1]),
@@ -121,6 +131,7 @@ impl QuarantineStore {
                 rule_id: parts[3].to_owned(),
                 timestamp_unix,
                 byte_len,
+                original_mode,
             });
         }
         Ok(out)
@@ -130,15 +141,20 @@ impl QuarantineStore {
         use std::fmt::Write as _;
         let mut raw = String::new();
         for e in entries {
+            let mode_str = e
+                .original_mode
+                .map(|m| format!("{m:04o}"))
+                .unwrap_or_default();
             let _ = writeln!(
                 raw,
-                "{}\t{}\t{}\t{}\t{}\t{}",
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 e.id,
                 e.original_path.display(),
                 e.stored_name,
                 e.rule_id,
                 e.timestamp_unix,
-                e.byte_len
+                e.byte_len,
+                mode_str
             );
         }
         let tmp = self.root.join("manifest.tsv.tmp");
@@ -162,6 +178,7 @@ impl QuarantineStore {
         let stored_name = format!("{id}.bin");
         let dest = self.root.join(&stored_name);
 
+        let original_mode = capture_unix_mode(source);
         let bytes = fs::read(source).map_err(|e| QuarantineError::Io(e.to_string()))?;
         let byte_len = bytes.len() as u64;
         fs::write(&dest, &bytes).map_err(|e| QuarantineError::Io(e.to_string()))?;
@@ -179,6 +196,7 @@ impl QuarantineStore {
             rule_id: rule_id.to_owned(),
             timestamp_unix,
             byte_len,
+            original_mode,
         };
         entries.push(entry.clone());
         self.save_manifest(&entries)?;
@@ -207,6 +225,7 @@ impl QuarantineStore {
         let stored = self.root.join(&entry.stored_name);
         let bytes = fs::read(&stored).map_err(|e| QuarantineError::Io(e.to_string()))?;
         fs::write(&entry.original_path, bytes).map_err(|e| QuarantineError::Io(e.to_string()))?;
+        restore_unix_mode(&entry.original_path, entry.original_mode);
         let _ = fs::remove_file(&stored);
 
         entries.remove(pos);
@@ -245,6 +264,35 @@ impl QuarantineStore {
             return Ok(String::new());
         }
         fs::read_to_string(path).map_err(|e| QuarantineError::Io(e.to_string()))
+    }
+}
+
+fn capture_unix_mode(path: &Path) -> Option<u32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path)
+            .ok()
+            .map(|m| m.permissions().mode() & 0o7777)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+fn restore_unix_mode(path: &Path, mode: Option<u32>) {
+    #[cfg(unix)]
+    {
+        if let Some(bits) = mode {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(bits));
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, mode);
     }
 }
 
@@ -315,6 +363,52 @@ mod tests {
         store.delete_permanently(&entry.id, 2005).expect("delete");
         assert!(store.list().expect("list").is_empty());
         assert!(store.read_audit_log().expect("audit").contains("DELETE"));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preserves_unix_mode_bits_and_reads_legacy_six_column_manifest() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = tmp_dir("modes");
+        let qdir = base.join("q");
+        let file = base.join("helper.sh");
+        fs::write(&file, b"#!/bin/sh\necho harmless\n").expect("write");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).expect("chmod");
+
+        let store = QuarantineStore::open(&qdir).expect("open");
+        let entry = store
+            .isolate_file(&file, "KVL-SYNTH-MODE", 3000)
+            .expect("isolate");
+        assert_eq!(entry.original_mode, Some(0o755));
+
+        // Stored copy must remain locked at 0o600 while quarantined.
+        let stored_mode = fs::metadata(qdir.join(&entry.stored_name))
+            .expect("meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(stored_mode, 0o600);
+
+        store.restore(&entry.id, 3010).expect("restore");
+        let restored_mode = fs::metadata(&file)
+            .expect("restored meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(restored_mode, 0o755);
+
+        // Legacy 6-column manifest remains readable.
+        fs::write(
+            qdir.join("manifest.tsv"),
+            "q-old-1\t/tmp/old.txt\tq-old-1.bin\tKVL-OLD\t100\t12\n",
+        )
+        .expect("legacy");
+        let legacy = store.list().expect("list legacy");
+        assert_eq!(legacy.len(), 1);
+        assert_eq!(legacy[0].original_mode, None);
 
         let _ = fs::remove_dir_all(&base);
     }

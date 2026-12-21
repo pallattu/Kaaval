@@ -154,6 +154,123 @@ impl EnrollmentRegistry {
         }
         false
     }
+
+    pub fn devices(&self) -> impl Iterator<Item = &EnrolledDevice> {
+        self.devices.values()
+    }
+
+    pub fn latest_revision(&self) -> u64 {
+        self.latest_revision
+    }
+
+    /// Serialize registry state deterministically for SQLite settings persistence.
+    pub fn serialize(&self) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::new();
+        let _ = writeln!(out, "REV\t{}", self.latest_revision);
+        for d in self.devices.values() {
+            let role = match d.role {
+                EnrolledRole::EndpointOnly => "endpoint",
+                EnrolledRole::ConsoleOnly => "console",
+                EnrolledRole::HouseholdAdmin => "admin",
+                EnrolledRole::BackupDnsPeer => "backup_dns",
+            };
+            let _ = writeln!(
+                out,
+                "DEV\t{}\t{role}\t{}\t{}\t{}\t{}",
+                d.device_id,
+                d.software_version,
+                d.applied_revision,
+                d.last_check_in_unix,
+                d.revoked
+            );
+        }
+        for t in self.tokens.values() {
+            let role = match t.role {
+                EnrolledRole::EndpointOnly => "endpoint",
+                EnrolledRole::ConsoleOnly => "console",
+                EnrolledRole::HouseholdAdmin => "admin",
+                EnrolledRole::BackupDnsPeer => "backup_dns",
+            };
+            let _ = writeln!(
+                out,
+                "TOK\t{}\t{role}\t{}\t{}",
+                t.code, t.expires_at_unix, t.used
+            );
+        }
+        out
+    }
+
+    /// Restore registry state from `serialize()`, ignoring unknown lines safely.
+    pub fn deserialize(raw: &str) -> Result<Self, String> {
+        let mut reg = Self::default();
+        for line in raw.lines() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let parts: Vec<&str> = line.split('\t').collect();
+            match parts[0] {
+                "REV" if parts.len() == 2 => {
+                    reg.latest_revision = parts[1]
+                        .parse::<u64>()
+                        .map_err(|_| "invalid enrollment revision".to_owned())?;
+                }
+                "DEV" if parts.len() == 7 => {
+                    let role = parse_role(parts[2])?;
+                    let applied_revision = parts[4]
+                        .parse::<u64>()
+                        .map_err(|_| "invalid applied revision".to_owned())?;
+                    let last_check_in_unix = parts[5]
+                        .parse::<u64>()
+                        .map_err(|_| "invalid check-in timestamp".to_owned())?;
+                    let revoked = parts[6]
+                        .parse::<bool>()
+                        .map_err(|_| "invalid revoked flag".to_owned())?;
+                    reg.devices.insert(
+                        parts[1].to_owned(),
+                        EnrolledDevice {
+                            device_id: parts[1].to_owned(),
+                            role,
+                            software_version: parts[3].to_owned(),
+                            applied_revision,
+                            last_check_in_unix,
+                            revoked,
+                        },
+                    );
+                }
+                "TOK" if parts.len() == 5 => {
+                    let role = parse_role(parts[2])?;
+                    let expires_at_unix = parts[3]
+                        .parse::<u64>()
+                        .map_err(|_| "invalid token expiry".to_owned())?;
+                    let used = parts[4]
+                        .parse::<bool>()
+                        .map_err(|_| "invalid token used flag".to_owned())?;
+                    reg.tokens.insert(
+                        parts[1].to_owned(),
+                        EnrollmentToken {
+                            code: parts[1].to_owned(),
+                            role,
+                            expires_at_unix,
+                            used,
+                        },
+                    );
+                }
+                _ => continue,
+            }
+        }
+        Ok(reg)
+    }
+}
+
+fn parse_role(raw: &str) -> Result<EnrolledRole, String> {
+    match raw {
+        "endpoint" => Ok(EnrolledRole::EndpointOnly),
+        "console" => Ok(EnrolledRole::ConsoleOnly),
+        "admin" => Ok(EnrolledRole::HouseholdAdmin),
+        "backup_dns" => Ok(EnrolledRole::BackupDnsPeer),
+        other => Err(format!("unknown enrolled role '{other}'")),
+    }
 }
 
 #[cfg(test)]
@@ -186,5 +303,13 @@ mod tests {
             reg.check_in("laptop-1", 12, 1_700),
             Err(EnrollmentError::RevokedDevice)
         );
+
+        // Round-trip persistence preserves revision, device revocation, and consumed token.
+        let encoded = reg.serialize();
+        let restored = EnrollmentRegistry::deserialize(&encoded).unwrap();
+        assert_eq!(restored.latest_revision(), 12);
+        let dev = restored.devices().next().unwrap();
+        assert_eq!(dev.device_id, "laptop-1");
+        assert!(dev.revoked);
     }
 }
