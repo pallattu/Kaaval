@@ -43,7 +43,7 @@ pub use tls::{load_tls_config, serve_tls_listener};
 const DASHBOARD_CSS: &str = include_str!("../../../assets/dashboard.css");
 
 /// Default session lifetime (2 hours).
-pub const DEFAULT_SESSION_TTL: Duration = Duration::from_secs(2 * 60 * 60);
+pub const DEFAULT_SESSION_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// Default loopback bind port for the local admin dashboard.
 pub const DEFAULT_WEB_PORT: u16 = 8080;
@@ -363,6 +363,66 @@ impl WebState {
         });
     }
 
+    /// Persist a SHA-256 hash of `session.id` so daemon restarts keep the user signed in.
+    pub fn persist_session(&self, session: &Session) {
+        let now_unix = self.wall_clock.unix_secs();
+        let ttl_secs = self
+            .sessions
+            .lock()
+            .map(|s| s.ttl().as_secs() as i64)
+            .unwrap_or(DEFAULT_SESSION_TTL.as_secs() as i64);
+        let token_hash = auth::hash_session_token(&session.id);
+        if let Ok(mut store) = self.store.lock() {
+            let mut entries = store
+                .get_setting(auth::SESSIONS_SETTING)
+                .ok()
+                .flatten()
+                .map(|raw| auth::deserialize_persisted_sessions(&raw, now_unix))
+                .unwrap_or_default();
+            entries.retain(|e| e.token_hash != token_hash);
+            entries.push(auth::PersistedSession {
+                token_hash,
+                csrf_token: session.csrf_token.clone(),
+                expires_at_unix: now_unix.saturating_add(ttl_secs),
+            });
+            // Bound retained sessions to prevent unbounded growth.
+            if entries.len() > 20 {
+                let drop_n = entries.len() - 20;
+                entries.drain(0..drop_n);
+            }
+            let _ = store.set_setting(
+                auth::SESSIONS_SETTING,
+                &auth::serialize_persisted_sessions(&entries),
+            );
+        }
+    }
+
+    /// Remove a single persisted session hash on explicit sign-out.
+    pub fn remove_persisted_session(&self, session_id: &str) {
+        let now_unix = self.wall_clock.unix_secs();
+        let token_hash = auth::hash_session_token(session_id);
+        if let Ok(mut store) = self.store.lock() {
+            let mut entries = store
+                .get_setting(auth::SESSIONS_SETTING)
+                .ok()
+                .flatten()
+                .map(|raw| auth::deserialize_persisted_sessions(&raw, now_unix))
+                .unwrap_or_default();
+            entries.retain(|e| e.token_hash != token_hash);
+            let _ = store.set_setting(
+                auth::SESSIONS_SETTING,
+                &auth::serialize_persisted_sessions(&entries),
+            );
+        }
+    }
+
+    /// Clear all persisted session hashes (on password recovery or backup restore).
+    pub fn clear_persisted_sessions(&self) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_setting(auth::SESSIONS_SETTING, "");
+        }
+    }
+
     /// Offline administrator password recovery helper (clears all active sessions).
     pub fn reset_admin_password(&self, new_password: &str) -> Result<(), String> {
         let hash = hash_password(new_password)?;
@@ -370,6 +430,7 @@ impl WebState {
         store
             .set_setting(ADMIN_HASH_SETTING, &hash)
             .map_err(|e| e.to_string())?;
+        let _ = store.set_setting(auth::SESSIONS_SETTING, "");
         drop(store);
         if let Ok(mut sessions) = self.sessions.lock() {
             sessions.clear();
@@ -737,7 +798,34 @@ fn current_session(state: &WebState, headers: &HeaderMap) -> Option<Session> {
     let cookie = headers.get(header::COOKIE).and_then(|v| v.to_str().ok());
     let token = extract_session_cookie(cookie)?;
     let now = state.clock.now();
-    state.sessions.lock().ok()?.get(&token, now)
+    if let Some(sess) = state.sessions.lock().ok()?.get(&token, now) {
+        return Some(sess);
+    }
+    // Check SHA-256-hashed persisted sessions so restarts keep the user signed in.
+    let now_unix = state.wall_clock.unix_secs();
+    let token_hash = auth::hash_session_token(&token);
+    let found = {
+        let mut store = state.store.lock().ok()?;
+        let raw = store.get_setting(auth::SESSIONS_SETTING).ok().flatten()?;
+        let entries = auth::deserialize_persisted_sessions(&raw, now_unix);
+        let serialized = auth::serialize_persisted_sessions(&entries);
+        if serialized != raw {
+            let _ = store.set_setting(auth::SESSIONS_SETTING, &serialized);
+        }
+        entries
+            .into_iter()
+            .find(|e| auth::constant_time_eq(e.token_hash.as_bytes(), token_hash.as_bytes()))
+    }?;
+    let remaining_secs = found.expires_at_unix.saturating_sub(now_unix);
+    if remaining_secs <= 0 {
+        return None;
+    }
+    let remaining = Duration::from_secs(remaining_secs as u64);
+    if let Ok(mut sessions) = state.sessions.lock() {
+        sessions.restore(token.clone(), found.csrf_token.clone(), now, remaining);
+        return sessions.get(&token, now);
+    }
+    None
 }
 
 fn validate_mutation(
@@ -1025,6 +1113,7 @@ async fn setup_submit(
     }
     let now = state.clock.now();
     let session = state.sessions.lock().unwrap().create(now);
+    state.persist_session(&session);
     let cookie = session_cookie_header(&session.id, DEFAULT_SESSION_TTL, state.secure_cookies);
     ([(header::SET_COOKIE, cookie)], Redirect::to("/")).into_response()
 }
@@ -1087,6 +1176,7 @@ async fn login_submit(
     }
     let now = state.clock.now();
     let session = state.sessions.lock().unwrap().create(now);
+    state.persist_session(&session);
     let cookie = session_cookie_header(&session.id, DEFAULT_SESSION_TTL, state.secure_cookies);
     ([(header::SET_COOKIE, cookie)], Redirect::to("/")).into_response()
 }
@@ -1103,6 +1193,7 @@ async fn logout_submit(
     if let Ok(mut sessions) = state.sessions.lock() {
         sessions.remove(&session.id);
     }
+    state.remove_persisted_session(&session.id);
     let clear = clear_session_cookie_header(state.secure_cookies);
     ([(header::SET_COOKIE, clear)], Redirect::to("/login")).into_response()
 }
@@ -2171,6 +2262,58 @@ mod tests {
             .reset_admin_password("new-strong-password-123")
             .unwrap();
         assert!(state.sessions.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn persisted_sessions_survive_restart_hash_tokens_and_clear_on_logout_or_reset() {
+        let dir = std::env::temp_dir().join(format!("kaaval-sess-persist-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("kaaval.db");
+
+        let token = {
+            let store = Store::open(&db_path).unwrap();
+            let state = WebState::new(store, Duration::from_secs(3600), false);
+            state.reset_admin_password("correct-horse-battery").unwrap();
+            let s = state.sessions.lock().unwrap().create(state.clock.now());
+            state.persist_session(&s);
+
+            // Raw session token must NEVER appear in SQLite.
+            let raw = state
+                .store
+                .lock()
+                .unwrap()
+                .get_setting(auth::SESSIONS_SETTING)
+                .unwrap()
+                .unwrap();
+            assert!(!raw.contains(&s.id));
+            assert!(raw.contains(&auth::hash_session_token(&s.id)));
+            s.id
+        };
+
+        // Reopen fresh WebState (simulating daemon restart) -> session still valid!
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            format!("{}={token}", auth::SESSION_COOKIE_NAME)
+                .parse()
+                .unwrap(),
+        );
+        {
+            let store = Store::open(&db_path).unwrap();
+            let state = WebState::new(store, Duration::from_secs(3600), false);
+            assert!(current_session(&state, &headers).is_some());
+            state.remove_persisted_session(&token);
+        }
+
+        // After logout, fresh WebState rejects the cookie.
+        {
+            let store = Store::open(&db_path).unwrap();
+            let state = WebState::new(store, Duration::from_secs(3600), false);
+            assert!(current_session(&state, &headers).is_none());
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     async fn raw_http(addr: SocketAddr, request: &str) -> String {

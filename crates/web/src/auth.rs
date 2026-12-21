@@ -16,6 +16,64 @@ pub const SESSION_COOKIE_NAME: &str = "nk_session";
 /// SQLite settings key storing the Argon2id password hash.
 pub const ADMIN_HASH_SETTING: &str = "admin_password_hash";
 
+/// SQLite settings key storing SHA-256-hashed active session records across restarts.
+pub const SESSIONS_SETTING: &str = "dashboard_sessions_v1";
+
+/// One persisted session entry (stores only the SHA-256 hash of the session cookie token).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PersistedSession {
+    pub token_hash: String,
+    pub csrf_token: String,
+    pub expires_at_unix: i64,
+}
+
+/// Compute the SHA-256 hex digest of a session cookie token (raw tokens are never stored).
+pub fn hash_session_token(token: &str) -> String {
+    kaaval_signatures::sha256_hex(token.as_bytes())
+}
+
+/// Serialize unexpired persisted sessions as TSV (`<sha256_hex>\t<csrf_token>\t<expires_unix>`).
+pub fn serialize_persisted_sessions(entries: &[PersistedSession]) -> String {
+    let mut out = String::new();
+    for e in entries {
+        out.push_str(&format!(
+            "{}\t{}\t{}\n",
+            e.token_hash, e.csrf_token, e.expires_at_unix
+        ));
+    }
+    out
+}
+
+/// Deserialize persisted sessions, skipping malformed lines and expired entries.
+pub fn deserialize_persisted_sessions(raw: &str, now_unix: i64) -> Vec<PersistedSession> {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let mut parts = line.split('\t');
+        let (Some(token_hash), Some(csrf_token), Some(exp_raw), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        if token_hash.len() != 64
+            || !token_hash.bytes().all(|b| b.is_ascii_hexdigit())
+            || csrf_token.is_empty()
+        {
+            continue;
+        }
+        let Ok(expires_at_unix) = exp_raw.parse::<i64>() else {
+            continue;
+        };
+        if expires_at_unix > now_unix {
+            out.push(PersistedSession {
+                token_hash: token_hash.to_owned(),
+                csrf_token: csrf_token.to_owned(),
+                expires_at_unix,
+            });
+        }
+    }
+    out
+}
+
 /// Session metadata returned after validating a cookie.
 #[derive(Clone, Debug)]
 pub struct Session {
@@ -82,6 +140,21 @@ impl SessionStore {
 
     pub fn is_empty(&self) -> bool {
         self.sessions.is_empty()
+    }
+
+    pub fn ttl(&self) -> Duration {
+        self.ttl
+    }
+
+    /// Re-hydrate a session validated from persistent hashed storage after a restart.
+    pub fn restore(&mut self, id: String, csrf_token: String, now: Instant, remaining: Duration) {
+        self.prune_expired(now);
+        let session = Session {
+            id: id.clone(),
+            csrf_token,
+            expires_at: now + remaining,
+        };
+        self.sessions.insert(id, session);
     }
 }
 

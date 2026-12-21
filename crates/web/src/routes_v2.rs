@@ -6386,6 +6386,10 @@ pub(crate) async fn backup_restore_submit(
         .and_then(|mut s| s.restore_from(path).map_err(|e| e.to_string()));
     match res {
         Ok(_) => {
+            state.clear_persisted_sessions();
+            if let Ok(mut sessions) = state.sessions.lock() {
+                sessions.clear();
+            }
             state.reload_lists_from_store();
             state.sync_live_state();
             Redirect::to("/status").into_response()
