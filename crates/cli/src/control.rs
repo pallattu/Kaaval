@@ -4,8 +4,9 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use kaaval_dns::{DnsHandle, DynamicProfileResolver, ScheduleState};
+use kaaval_dns::{DnsHandle, DynamicProfileResolver};
 use kaaval_storage::Store;
+use kaaval_web::{apply_runtime_policy_state, load_runtime_policy_state, WebState};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 
@@ -20,6 +21,7 @@ pub struct ControlState {
     pub active_revision: AtomicU64,
     pub dns_handle: DnsHandle,
     pub profile_resolver: Arc<DynamicProfileResolver>,
+    pub web_state: Option<Arc<WebState>>,
 }
 
 /// Bind the control socket with owner-only permissions (`0600` on Unix).
@@ -129,26 +131,18 @@ fn handle_command(state: &ControlState, command: &str) -> (String, bool) {
                 Ok(s) => s,
                 Err(err) => return (format!("ERR reload rejected: {err}\n"), false),
             };
-            let snapshot = match store.load_effective_snapshot() {
-                Ok(s) => s,
+            let runtime = match load_runtime_policy_state(&store, None) {
+                Ok(r) => r,
                 Err(err) => return (format!("ERR reload rejected: {err}\n"), false),
             };
-            let new_rev = snapshot.revision();
-            state.dns_handle.update_policy(snapshot);
-            let utc_offset_secs = store
-                .get_setting("utc_offset_secs")
-                .ok()
-                .flatten()
-                .and_then(|v| v.parse::<i32>().ok())
-                .unwrap_or(0);
-            state.dns_handle.update_schedules(ScheduleState {
-                schedules: store.load_schedules().unwrap_or_default(),
-                overrides: store.load_overrides().unwrap_or_default(),
-                utc_offset_secs,
-            });
-            if let Ok(reg) = store.load_device_registry_with_policy() {
-                state.profile_resolver.update(reg);
+            if let Some(ref ws) = state.web_state {
+                ws.replace_lists(runtime.lists.clone());
             }
+            let new_rev = apply_runtime_policy_state(
+                runtime,
+                &state.dns_handle,
+                Some(&state.profile_resolver),
+            );
             state.active_revision.store(new_rev, Ordering::Relaxed);
             (format!("OK reloaded revision={new_rev}\n"), false)
         }

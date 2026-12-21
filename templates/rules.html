@@ -75,6 +75,20 @@
           {% endfor %}
         </select>
       </div>
+      <div class="field">
+        <label for="preview_device">Device (optional)</label>
+        <select id="preview_device" name="preview_device">
+          <option value="">Any device (use profile)</option>
+          <option value="__unknown__"{% if preview_device == "__unknown__" %} selected{% endif %}>Unrecognized device</option>
+          {% for d in devices %}
+          <option value="{{ d.id }}"{% if d.id == preview_device %} selected{% endif %}>{{ d.label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="field">
+        <label for="preview_time">Time (optional)</label>
+        <input id="preview_time" name="preview_time" type="datetime-local" value="{{ preview_time }}">
+      </div>
       <button class="btn btn-secondary" type="submit">Check</button>
     </form>
   </search>

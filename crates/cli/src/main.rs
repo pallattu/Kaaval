@@ -10,11 +10,12 @@ use std::sync::Arc;
 
 use config::AppConfig;
 use control::{bind_control_socket, send_command, serve_control, ControlState};
-use kaaval_dns::{
-    DnsServer, DynamicProfileResolver, ScheduleState, SystemClock, SystemWallClock, WallClock,
-};
+use kaaval_dns::{DnsServer, DynamicProfileResolver, SystemClock, SystemWallClock, WallClock};
 use kaaval_storage::Store;
-use kaaval_web::{build_router, WebConfig, WebState, DEFAULT_SESSION_TTL};
+use kaaval_web::{
+    apply_runtime_policy_state, build_router, load_runtime_policy_state, WebConfig, WebState,
+    DEFAULT_SESSION_TTL,
+};
 
 const HELP: &str = "Kaaval | Local network controls
 Usage: kaaval [--help | --version]
@@ -580,28 +581,16 @@ fn run_start(config_path: &Path) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let snapshot = match store.load_effective_snapshot() {
-        Ok(s) => s,
+    let initial_runtime = match load_runtime_policy_state(&store, None) {
+        Ok(r) => r,
         Err(err) => {
             eprintln!("Policy error: {err}");
             return ExitCode::from(1);
         }
     };
-    let initial_utc_offset = store
-        .get_setting("utc_offset_secs")
-        .ok()
-        .flatten()
-        .and_then(|v| v.parse::<i32>().ok())
-        .unwrap_or(0);
-    let initial_schedules = ScheduleState {
-        schedules: store.load_schedules().unwrap_or_default(),
-        overrides: store.load_overrides().unwrap_or_default(),
-        utc_offset_secs: initial_utc_offset,
-    };
     let initial_role = store.get_setting("kaaval_role_v1").ok().flatten();
     let starts_dns = role_starts_dns(initial_role.as_deref());
-    let initial_registry = store.load_device_registry_with_policy().ok();
-    let initial_rev = snapshot.revision();
+    let initial_rev = initial_runtime.revision();
     let socket_path = cfg.control_socket_path();
     let db_path = cfg.db_path.clone();
     let web_listen = cfg.web_listen;
@@ -686,23 +675,23 @@ fn run_start(config_path: &Path) -> ExitCode {
             return Ok::<(), String>(());
         }
 
-        let profile_resolver = Arc::new(match initial_registry {
-            Some(reg) => DynamicProfileResolver::new(reg),
-            None => DynamicProfileResolver::default(),
-        });
+        let profile_resolver = Arc::new(DynamicProfileResolver::new(
+            initial_runtime.device_registry.clone(),
+        ));
         let server = DnsServer::bind_with(
             cfg.to_dns_config(),
-            snapshot,
+            initial_runtime.snapshot.clone(),
             profile_resolver.clone(),
             Arc::new(SystemClock),
         )
         .await
         .map_err(|e| format!("failed to bind DNS listener: {e}"))?;
         let handle = server.handle();
-        handle.update_schedules(initial_schedules);
+        apply_runtime_policy_state(initial_runtime, &handle, Some(&profile_resolver));
         let control_listener = bind_control_socket(&socket_path)
             .map_err(|e| format!("failed to bind control socket: {e}"))?;
 
+        let mut control_web_state: Option<Arc<WebState>> = None;
         let web_task = if let Some(addr) = web_listen {
             let tls_configured = web_tls_cert.is_some() && web_tls_key.is_some();
             let mut web_cfg = WebConfig::loopback(addr.port());
@@ -764,6 +753,7 @@ fn run_start(config_path: &Path) -> ExitCode {
                 web_state = web_state.with_activity_store(act_store);
             }
             let web_state = Arc::new(web_state);
+            control_web_state = Some(Arc::clone(&web_state));
             web_state.sync_live_state();
             // NK-931: Apply persisted dashboard upstream preset on startup when not pinned to DoT.
             if handle.upstream_summary().tls_server_name.is_none() {
@@ -810,6 +800,7 @@ fn run_start(config_path: &Path) -> ExitCode {
             active_revision: AtomicU64::new(initial_rev),
             dns_handle: handle.clone(),
             profile_resolver,
+            web_state: control_web_state,
         });
 
         println!(

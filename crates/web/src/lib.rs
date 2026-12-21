@@ -10,8 +10,9 @@ mod routes_v2;
 mod security_store;
 mod tls;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -171,6 +172,127 @@ pub struct WebState {
     pub endpoint_scan_in_progress: Arc<std::sync::atomic::AtomicBool>,
     pub endpoint_scan_cancel: Arc<std::sync::atomic::AtomicBool>,
     pub secure_cookies: bool,
+}
+
+/// Complete, validated runtime policy bundle shared by CLI startup, reload,
+/// dashboard saves, and backup restore (NK-1021).
+pub struct RuntimePolicyState {
+    pub snapshot: kaaval_policy::PolicySnapshot,
+    pub schedules: ScheduleState,
+    pub activity_log_enabled: bool,
+    pub pause_until_unix: i64,
+    pub safe_search_profiles: BTreeSet<ProfileId>,
+    pub local_rewrites: BTreeMap<String, IpAddr>,
+    pub lists: BTreeMap<String, kaaval_policy::lists::ManagedList>,
+    pub security: kaaval_policy::security::SecuritySnapshot,
+    pub blocklist_domains: BTreeSet<String>,
+    pub device_registry: kaaval_devices::DeviceRegistry,
+}
+
+impl RuntimePolicyState {
+    pub fn revision(&self) -> u64 {
+        self.snapshot.revision()
+    }
+}
+
+/// Load and validate all runtime policy inputs from SQLite without mutating live handles.
+/// Returns `Err` if rules or device policy fail to load so callers keep the last working state.
+pub fn load_runtime_policy_state(
+    store: &Store,
+    lists_override: Option<&BTreeMap<String, kaaval_policy::lists::ManagedList>>,
+) -> Result<RuntimePolicyState, String> {
+    let snapshot = store
+        .load_effective_snapshot()
+        .map_err(|e| format!("failed to load effective policy snapshot: {e}"))?;
+    let device_registry = store
+        .load_device_registry_with_policy()
+        .map_err(|e| format!("failed to load device registry: {e}"))?;
+    let utc_offset_secs = store
+        .get_setting(routes_v2::UTC_OFFSET_SETTING)
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse::<i32>().ok())
+        .unwrap_or(0);
+    let schedules = ScheduleState {
+        schedules: store.load_schedules().unwrap_or_default(),
+        overrides: store.load_overrides().unwrap_or_default(),
+        utc_offset_secs,
+    };
+    let activity_log_enabled = store
+        .get_setting(routes_v2::ACTIVITY_LOG_SETTING)
+        .ok()
+        .flatten()
+        .map(|v| v != "false")
+        .unwrap_or(true);
+    let pause_until_unix = store
+        .get_setting(routes_v2::GLOBAL_PAUSE_SETTING)
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(0);
+    let ss_raw = store
+        .get_setting(routes_v2::SAFE_SEARCH_SETTING)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let safe_search_profiles = routes_v2::parse_profile_id_set(&ss_raw);
+    let rw_raw = store
+        .get_setting(routes_v2::LOCAL_REWRITES_SETTING)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let local_rewrites = routes_v2::parse_local_rewrites(&rw_raw);
+    let lists = match lists_override {
+        Some(existing) => existing.clone(),
+        None => store
+            .get_setting(security_store::IMPORTED_LISTS_SETTING)
+            .ok()
+            .flatten()
+            .map(|raw| security_store::deserialize_lists(&raw))
+            .unwrap_or_default(),
+    };
+    let exc_raw = store
+        .get_setting(security_store::SECURITY_EXCEPTIONS_SETTING)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let exceptions = security_store::deserialize_security_exceptions(&exc_raw);
+    let security = routes_v2::collect_security_snapshot(&lists, &exceptions);
+    let blocklist_domains = routes_v2::collect_blocked_list_domains(&lists);
+
+    Ok(RuntimePolicyState {
+        snapshot,
+        schedules,
+        activity_log_enabled,
+        pause_until_unix,
+        safe_search_profiles,
+        local_rewrites,
+        lists,
+        security,
+        blocklist_domains,
+        device_registry,
+    })
+}
+
+/// Apply a previously validated [`RuntimePolicyState`] to the DNS resolver and device resolver.
+pub fn apply_runtime_policy_state(
+    runtime: RuntimePolicyState,
+    handle: &DnsHandle,
+    profile_resolver: Option<&DynamicProfileResolver>,
+) -> u64 {
+    let rev = runtime.revision();
+    handle.update_policy(runtime.snapshot);
+    handle.update_schedules(runtime.schedules);
+    handle.set_activity_log_enabled(runtime.activity_log_enabled);
+    handle.pause_filtering_until(runtime.pause_until_unix);
+    handle.update_safe_search_profiles(runtime.safe_search_profiles);
+    handle.update_local_rewrites(runtime.local_rewrites);
+    handle.update_security(runtime.security);
+    handle.update_blocklist_domains(runtime.blocklist_domains);
+    if let Some(resolver) = profile_resolver {
+        resolver.update(runtime.device_registry);
+    }
+    rev
 }
 
 impl WebState {
@@ -534,76 +656,25 @@ impl WebState {
         }
     }
 
+    /// Replace in-memory imported lists (used after CLI reload, NK-1021).
+    pub fn replace_lists(&self, lists: BTreeMap<String, kaaval_policy::lists::ManagedList>) {
+        if let Ok(mut map) = self.lists.lock() {
+            *map = lists;
+        }
+    }
+
     pub fn sync_live_state(&self) {
         let Ok(store) = self.store.lock() else {
             return;
         };
+        let lists_snapshot = self.lists.lock().ok().map(|map| map.clone());
+        let Ok(runtime) = load_runtime_policy_state(&store, lists_snapshot.as_ref()) else {
+            return;
+        };
         if let Some(ref handle) = self.dns_handle {
-            if let Ok(effective) = store.load_effective_snapshot() {
-                handle.update_policy(effective);
-            }
-            let utc_offset_secs = store
-                .get_setting(routes_v2::UTC_OFFSET_SETTING)
-                .ok()
-                .flatten()
-                .and_then(|v| v.parse::<i32>().ok())
-                .unwrap_or(0);
-            let sched_state = ScheduleState {
-                schedules: store.load_schedules().unwrap_or_default(),
-                overrides: store.load_overrides().unwrap_or_default(),
-                utc_offset_secs,
-            };
-            handle.update_schedules(sched_state);
-            let activity_enabled = store
-                .get_setting(routes_v2::ACTIVITY_LOG_SETTING)
-                .ok()
-                .flatten()
-                .map(|v| v != "false")
-                .unwrap_or(true);
-            handle.set_activity_log_enabled(activity_enabled);
-            let pause_until = store
-                .get_setting(routes_v2::GLOBAL_PAUSE_SETTING)
-                .ok()
-                .flatten()
-                .and_then(|v| v.parse::<i64>().ok())
-                .unwrap_or(0);
-            handle.pause_filtering_until(pause_until);
-            let ss_raw = store
-                .get_setting(routes_v2::SAFE_SEARCH_SETTING)
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            handle.update_safe_search_profiles(routes_v2::parse_profile_id_set(&ss_raw));
-            let rw_raw = store
-                .get_setting(routes_v2::LOCAL_REWRITES_SETTING)
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            handle.update_local_rewrites(routes_v2::parse_local_rewrites(&rw_raw));
-            let exc_raw = store
-                .get_setting(security_store::SECURITY_EXCEPTIONS_SETTING)
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            let exceptions = security_store::deserialize_security_exceptions(&exc_raw);
-            let (security_snap, blocked_domains) = self
-                .lists
-                .lock()
-                .ok()
-                .map(|map| {
-                    (
-                        routes_v2::collect_security_snapshot(&map, &exceptions),
-                        routes_v2::collect_blocked_list_domains(&map),
-                    )
-                })
-                .unwrap_or_default();
-            handle.update_security(security_snap);
-            handle.update_blocklist_domains(blocked_domains);
-        }
-        if let Some(ref resolver) = self.profile_resolver {
-            if let Ok(reg) = store.load_device_registry_with_policy() {
-                resolver.update(reg);
-            }
+            apply_runtime_policy_state(runtime, handle, self.profile_resolver.as_deref());
+        } else if let Some(ref resolver) = self.profile_resolver {
+            resolver.update(runtime.device_registry);
         }
     }
 
@@ -912,6 +983,11 @@ struct PreviewResult {
     reason: String,
 }
 
+struct PreviewDeviceOption {
+    id: String,
+    label: String,
+}
+
 #[derive(Template)]
 #[template(path = "rules.html")]
 struct RulesTemplate {
@@ -921,10 +997,13 @@ struct RulesTemplate {
     csrf_token: String,
     revision: u64,
     profile_ids: Vec<String>,
+    devices: Vec<PreviewDeviceOption>,
     rules: Vec<RuleRow>,
     rewrites: Vec<routes_v2::RewriteRow>,
     preview_domain: String,
     preview_profile: String,
+    preview_device: String,
+    preview_time: String,
     preview_result: Option<PreviewResult>,
     flash: Option<String>,
     error: Option<String>,
@@ -1041,6 +1120,153 @@ struct RulesQuery {
     preview_domain: String,
     #[serde(default)]
     preview_profile: String,
+    #[serde(default)]
+    preview_device: String,
+    #[serde(default)]
+    preview_time: String,
+}
+
+/// Convert a Gregorian calendar date (year, month 1..=12, day 1..=31) to Unix days (1970-01-01 = 0).
+fn civil_to_unix_days(year: i64, month: u32, day: u32) -> i64 {
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400) as u64;
+    let m = u64::from(month);
+    let d = u64::from(day);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe as i64 - 719_468
+}
+
+/// Parse an optional preview timestamp (`YYYY-MM-DDTHH:MM` in local UTC offset, or Unix seconds).
+fn parse_preview_time(raw: &str, utc_offset_secs: i32, fallback_unix: i64) -> Result<i64, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(fallback_unix);
+    }
+    if let Ok(ts) = trimmed.parse::<i64>() {
+        return Ok(ts);
+    }
+    let Some((date_part, time_part)) = trimmed.split_once('T') else {
+        return Err("Use YYYY-MM-DDTHH:MM (or leave blank for now).".to_owned());
+    };
+    let date_bits: Vec<&str> = date_part.split('-').collect();
+    let time_bits: Vec<&str> = time_part.split(':').collect();
+    if date_bits.len() != 3 || time_bits.len() < 2 {
+        return Err("Use YYYY-MM-DDTHH:MM (or leave blank for now).".to_owned());
+    }
+    let year: i64 = date_bits[0]
+        .parse()
+        .map_err(|_| "Invalid year in preview time.".to_owned())?;
+    let month: u32 = date_bits[1]
+        .parse()
+        .map_err(|_| "Invalid month in preview time.".to_owned())?;
+    let day: u32 = date_bits[2]
+        .parse()
+        .map_err(|_| "Invalid day in preview time.".to_owned())?;
+    let hour: i64 = time_bits[0]
+        .parse()
+        .map_err(|_| "Invalid hour in preview time.".to_owned())?;
+    let minute: i64 = time_bits[1]
+        .parse()
+        .map_err(|_| "Invalid minute in preview time.".to_owned())?;
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+    {
+        return Err("Preview date or time is out of range.".to_owned());
+    }
+    let days = civil_to_unix_days(year, month, day);
+    let local_secs = days
+        .saturating_mul(86_400)
+        .saturating_add(hour * 3_600 + minute * 60);
+    Ok(local_secs.saturating_sub(i64::from(utc_offset_secs)))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_policy_preview(
+    domain: &kaaval_core::DomainName,
+    profile_id: Option<&ProfileId>,
+    unknown_device_blocked: bool,
+    now_unix: i64,
+    pause_until_unix: i64,
+    sec_snap: &kaaval_policy::security::SecuritySnapshot,
+    rewrites: &BTreeMap<String, IpAddr>,
+    schedules: &ScheduleState,
+    effective: &kaaval_policy::PolicySnapshot,
+    blocklist_domains: &BTreeSet<String>,
+) -> (bool, String) {
+    // Mirror live DNS precedence: security -> unknown-device policy -> local rewrite ->
+    // family pause -> schedule block -> explicit rule -> adult blocklist -> allow.
+    if let Some(m) = sec_snap.evaluate_for(domain, profile_id, now_unix) {
+        return (false, m.block_reason());
+    }
+    if sec_snap.threat_for(domain).is_some() {
+        return (
+            true,
+            "Allowed by active security exception (an upstream filtering DNS may still block this domain)".to_owned(),
+        );
+    }
+    if unknown_device_blocked {
+        return (
+            false,
+            "Blocked by unknown-device policy (assign this device to a profile or change the unknown-device setting)".to_owned(),
+        );
+    }
+    if let Some(rw_ip) = rewrites.get(domain.as_str()) {
+        return (true, format!("Local DNS rewrite -> {rw_ip}"));
+    }
+    if pause_until_unix > now_unix {
+        return (
+            true,
+            "Family restrictions are currently paused (security stays active)".to_owned(),
+        );
+    }
+    if let Some(p) = profile_id {
+        if schedules.evaluate_now(p, now_unix) == Some(Action::Block) {
+            return (
+                false,
+                "Blocked by active schedule or temporary override".to_owned(),
+            );
+        }
+    }
+    let dec = effective.evaluate(profile_id, domain);
+    if dec.action == Action::Block {
+        let reason = match dec.reason {
+            DecisionReason::ProfileRule {
+                rule_id, pattern, ..
+            } => format!("Matched profile rule '{rule_id}' ({pattern})"),
+            DecisionReason::HouseholdRule { rule_id, pattern } => {
+                format!("Matched household rule '{rule_id}' ({pattern})")
+            }
+            DecisionReason::ProfileDefault { profile_id } => {
+                format!("Profile '{profile_id}' default action")
+            }
+            DecisionReason::HouseholdDefault => "Household default action".to_owned(),
+        };
+        return (false, reason);
+    }
+    if matches!(
+        dec.reason,
+        DecisionReason::ProfileDefault { .. } | DecisionReason::HouseholdDefault
+    ) && blocklist_domains.contains(domain.as_str())
+    {
+        return (false, "Blocked by imported family blocklist".to_owned());
+    }
+    let reason = match dec.reason {
+        DecisionReason::ProfileRule {
+            rule_id, pattern, ..
+        } => format!("Matched profile rule '{rule_id}' ({pattern})"),
+        DecisionReason::HouseholdRule { rule_id, pattern } => {
+            format!("Matched household rule '{rule_id}' ({pattern})")
+        }
+        DecisionReason::ProfileDefault { profile_id } => {
+            format!("Profile '{profile_id}' default action")
+        }
+        DecisionReason::HouseholdDefault => "Household default action".to_owned(),
+    };
+    (true, reason)
 }
 
 #[derive(serde::Deserialize)]
@@ -1253,7 +1479,7 @@ fn render_rules_page_with_preview(
     error: Option<String>,
     status: StatusCode,
 ) -> Response {
-    let (snapshot, effective, profile_ids, rewrites) = state
+    let (snapshot, runtime_opt, profile_ids, stored_devices, rewrites) = state
         .store
         .lock()
         .ok()
@@ -1261,175 +1487,159 @@ fn render_rules_page_with_preview(
             let base = s
                 .load_active_snapshot()
                 .unwrap_or_else(|_| kaaval_policy::PolicySnapshot::allow_all());
-            let eff = s.load_effective_snapshot().unwrap_or_else(|_| base.clone());
+            let lists_snap = state.lists.lock().ok().map(|map| map.clone());
+            let rt = load_runtime_policy_state(&s, lists_snap.as_ref()).ok();
             let pids = s
                 .load_profiles()
                 .unwrap_or_default()
                 .into_iter()
                 .map(|p| p.id.to_string())
                 .collect::<Vec<_>>();
-            let rw_raw = s
-                .get_setting(routes_v2::LOCAL_REWRITES_SETTING)
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            let rw = routes_v2::parse_local_rewrites(&rw_raw)
-                .into_iter()
-                .map(|(domain, ip)| routes_v2::RewriteRow {
-                    domain,
-                    ip: ip.to_string(),
+            let devs = s.load_devices().unwrap_or_default();
+            let rw = rt
+                .as_ref()
+                .map(|r| {
+                    r.local_rewrites
+                        .iter()
+                        .map(|(domain, ip)| routes_v2::RewriteRow {
+                            domain: domain.clone(),
+                            ip: ip.to_string(),
+                        })
+                        .collect::<Vec<_>>()
                 })
-                .collect::<Vec<_>>();
-            (base, eff, pids, rw)
+                .unwrap_or_default();
+            (base, rt, pids, devs, rw)
         })
         .unwrap_or_else(|| {
             (
                 kaaval_policy::PolicySnapshot::allow_all(),
-                kaaval_policy::PolicySnapshot::allow_all(),
+                None,
+                Vec::new(),
                 Vec::new(),
                 Vec::new(),
             )
         });
+    let devices: Vec<PreviewDeviceOption> = stored_devices
+        .iter()
+        .map(|d| {
+            let plabel = d
+                .profile_id
+                .as_ref()
+                .map(|p| p.to_string())
+                .unwrap_or_else(|| "unassigned".to_owned());
+            PreviewDeviceOption {
+                id: d.id.to_string(),
+                label: format!("{} ({}, {})", d.display_name, d.ip, plabel),
+            }
+        })
+        .collect();
 
     let mut preview_error = error;
     let preview_result = if !query.preview_domain.trim().is_empty() {
-        let pid = if query.preview_profile.trim().is_empty() {
-            None
-        } else {
-            ProfileId::new(&query.preview_profile)
-        };
-        let profile_label = pid
+        let now_fallback = state.wall_clock.unix_secs();
+        let utc_offset = runtime_opt
             .as_ref()
-            .map(|p| format!("profile '{p}'"))
-            .unwrap_or_else(|| "household".to_owned());
-        let now_unix = state.wall_clock.unix_secs();
-        match kaaval_core::DomainName::parse(&query.preview_domain) {
-            Ok(domain) => {
-                // Mirror live DNS precedence: security -> local rewrite -> family pause -> schedule -> rules.
-                let exceptions = state
-                    .store
-                    .lock()
-                    .ok()
-                    .and_then(|s| {
-                        s.get_setting(security_store::SECURITY_EXCEPTIONS_SETTING)
-                            .ok()
-                            .flatten()
-                    })
-                    .map(|raw| security_store::deserialize_security_exceptions(&raw))
-                    .unwrap_or_default();
-                let sec_snap = state
-                    .lists
-                    .lock()
-                    .ok()
-                    .map(|map| routes_v2::collect_security_snapshot(&map, &exceptions));
-                let sec_match = sec_snap
+            .map(|r| r.schedules.utc_offset_secs)
+            .unwrap_or(0);
+        let preview_now = match parse_preview_time(&query.preview_time, utc_offset, now_fallback) {
+            Ok(ts) => Some(ts),
+            Err(err) => {
+                preview_error = Some(err);
+                None
+            }
+        };
+        let (pid, unknown_device_blocked, target_label) = if !query.preview_device.trim().is_empty()
+        {
+            if let Some(dev) = stored_devices
+                .iter()
+                .find(|d| d.id.as_str() == query.preview_device.trim())
+            {
+                let plabel = dev
+                    .profile_id
                     .as_ref()
-                    .and_then(|snap| snap.evaluate_for(&domain, pid.as_ref(), now_unix));
-                let bypassed_threat = sec_match.is_none()
-                    && sec_snap
+                    .map(|p| format!("profile '{p}'"))
+                    .unwrap_or_else(|| "unassigned".to_owned());
+                (
+                    dev.profile_id.clone(),
+                    false,
+                    format!("device '{}' ({plabel})", dev.display_name),
+                )
+            } else if query.preview_device.trim() == "__unknown__" {
+                let block_unknown = runtime_opt
+                    .as_ref()
+                    .map(|r| {
+                        matches!(
+                            r.device_registry.unknown_policy(),
+                            kaaval_devices::UnknownDevicePolicy::BlockAll
+                        )
+                    })
+                    .unwrap_or(false);
+                (None, block_unknown, "unrecognized device".to_owned())
+            } else {
+                (None, false, "household".to_owned())
+            }
+        } else {
+            let pid = if query.preview_profile.trim().is_empty() {
+                None
+            } else {
+                ProfileId::new(&query.preview_profile)
+            };
+            let plabel = pid
+                .as_ref()
+                .map(|p| format!("profile '{p}'"))
+                .unwrap_or_else(|| "household".to_owned());
+            (pid, false, plabel)
+        };
+        let time_suffix = if query.preview_time.trim().is_empty() {
+            String::new()
+        } else {
+            format!(" at {}", query.preview_time.trim())
+        };
+        let profile_label = format!("{target_label}{time_suffix}");
+        match (
+            preview_now,
+            kaaval_core::DomainName::parse(&query.preview_domain),
+        ) {
+            (Some(eval_unix), Ok(domain)) => {
+                if let Some(rt) = runtime_opt.as_ref() {
+                    let live_pause = state
+                        .dns_handle
                         .as_ref()
-                        .and_then(|snap| snap.threat_for(&domain))
-                        .is_some();
-                if let Some(m) = sec_match {
+                        .and_then(|h| h.filtering_paused_until())
+                        .unwrap_or(rt.pause_until_unix);
+                    let (is_allow, reason) = evaluate_policy_preview(
+                        &domain,
+                        pid.as_ref(),
+                        unknown_device_blocked,
+                        eval_unix,
+                        live_pause,
+                        &rt.security,
+                        &rt.local_rewrites,
+                        &rt.schedules,
+                        &rt.snapshot,
+                        &rt.blocklist_domains,
+                    );
                     Some(PreviewResult {
                         domain: domain.as_str().to_owned(),
                         profile_label,
-                        is_allow: false,
-                        reason: m.block_reason(),
-                    })
-                } else if bypassed_threat {
-                    Some(PreviewResult {
-                        domain: domain.as_str().to_owned(),
-                        profile_label,
-                        is_allow: true,
-                        reason: "Allowed by active security exception (an upstream filtering DNS may still block this domain)".to_owned(),
-                    })
-                } else if let Some(rw) = rewrites.iter().find(|r| r.domain == domain.as_str()) {
-                    Some(PreviewResult {
-                        domain: domain.as_str().to_owned(),
-                        profile_label,
-                        is_allow: true,
-                        reason: format!("Local DNS rewrite -> {}", rw.ip),
-                    })
-                } else if state
-                    .dns_handle
-                    .as_ref()
-                    .and_then(|h| h.filtering_paused_until())
-                    .is_some()
-                    || state
-                        .store
-                        .lock()
-                        .ok()
-                        .and_then(|s| {
-                            s.get_setting(routes_v2::GLOBAL_PAUSE_SETTING)
-                                .ok()
-                                .flatten()
-                        })
-                        .and_then(|v| v.parse::<i64>().ok())
-                        .is_some_and(|ts| ts > now_unix)
-                {
-                    Some(PreviewResult {
-                        domain: domain.as_str().to_owned(),
-                        profile_label,
-                        is_allow: true,
-                        reason: "Family restrictions are currently paused (security stays active)"
-                            .to_owned(),
+                        is_allow,
+                        reason,
                     })
                 } else {
-                    let sched_block = pid.as_ref().and_then(|p| {
-                        state.store.lock().ok().and_then(|s| {
-                            let utc_offset_secs = s
-                                .get_setting(routes_v2::UTC_OFFSET_SETTING)
-                                .ok()
-                                .flatten()
-                                .and_then(|v| v.parse::<i32>().ok())
-                                .unwrap_or(0);
-                            let sched = ScheduleState {
-                                schedules: s.load_schedules().unwrap_or_default(),
-                                overrides: s.load_overrides().unwrap_or_default(),
-                                utc_offset_secs,
-                            };
-                            sched
-                                .evaluate_now(p, now_unix)
-                                .filter(|a| *a == Action::Block)
-                        })
-                    });
-                    if sched_block.is_some() {
-                        Some(PreviewResult {
-                            domain: domain.as_str().to_owned(),
-                            profile_label,
-                            is_allow: false,
-                            reason: "Blocked by active schedule or temporary override".to_owned(),
-                        })
-                    } else {
-                        let dec = effective.evaluate(pid.as_ref(), &domain);
-                        let reason = match dec.reason {
-                            DecisionReason::ProfileRule {
-                                rule_id, pattern, ..
-                            } => format!("Matched profile rule '{rule_id}' ({pattern})"),
-                            DecisionReason::HouseholdRule { rule_id, pattern } => {
-                                format!("Matched household rule '{rule_id}' ({pattern})")
-                            }
-                            DecisionReason::ProfileDefault { profile_id } => {
-                                format!("Profile '{profile_id}' default action")
-                            }
-                            DecisionReason::HouseholdDefault => {
-                                "Household default action".to_owned()
-                            }
-                        };
-                        Some(PreviewResult {
-                            domain: domain.as_str().to_owned(),
-                            profile_label,
-                            is_allow: dec.action == Action::Allow,
-                            reason,
-                        })
-                    }
+                    let dec = snapshot.evaluate(pid.as_ref(), &domain);
+                    Some(PreviewResult {
+                        domain: domain.as_str().to_owned(),
+                        profile_label,
+                        is_allow: dec.action == Action::Allow,
+                        reason: "Evaluated against base policy snapshot".to_owned(),
+                    })
                 }
             }
-            Err(err) => {
+            (Some(_), Err(err)) => {
                 preview_error = Some(format!("Cannot preview domain: {err}"));
                 None
             }
+            (None, _) => None,
         }
     } else {
         None
@@ -1444,10 +1654,13 @@ fn render_rules_page_with_preview(
             csrf_token: session.csrf_token.clone(),
             revision: snapshot.revision(),
             profile_ids,
+            devices,
             rules,
             rewrites,
             preview_domain: query.preview_domain.clone(),
             preview_profile: query.preview_profile.clone(),
+            preview_device: query.preview_device.clone(),
+            preview_time: query.preview_time.clone(),
             preview_result,
             flash,
             error: preview_error,
@@ -3870,5 +4083,247 @@ mod tests {
         }
         assert!(snap.evaluate_for(&domain, None, exp - 1).is_none());
         assert!(snap.evaluate_for(&domain, None, exp).is_some());
+    }
+
+    #[tokio::test]
+    async fn unified_runtime_policy_loader_and_preview_match_across_lifecycle() {
+        let mut store = Store::open_in_memory().unwrap();
+        let kid = ProfileId::new("kid").unwrap();
+        store
+            .upsert_profile(kaaval_policy::ProfilePolicy {
+                id: kid.clone(),
+                default_action: Action::Allow,
+            })
+            .unwrap();
+        store
+            .upsert_device(&kaaval_storage::StoredDevice {
+                id: kaaval_devices::DeviceId::new("tablet-1").unwrap(),
+                display_name: "Living Room Tablet".to_owned(),
+                profile_id: Some(kid.clone()),
+                mac: None,
+                ip: "192.168.1.50".parse().unwrap(),
+            })
+            .unwrap();
+        store
+            .set_setting(routes_v2::UNKNOWN_DEVICE_POLICY_SETTING, "block_all")
+            .unwrap();
+        store
+            .set_setting(routes_v2::SAFE_SEARCH_SETTING, "kid")
+            .unwrap();
+        store
+            .set_setting(routes_v2::LOCAL_REWRITES_SETTING, "router.home=192.168.1.1")
+            .unwrap();
+        store
+            .set_setting(routes_v2::ACTIVITY_LOG_SETTING, "false")
+            .unwrap();
+        store
+            .set_setting(routes_v2::GLOBAL_PAUSE_SETTING, "5000")
+            .unwrap();
+        store
+            .upsert_schedule(&kaaval_scheduler::ScheduleRule {
+                id: "bedtime".to_owned(),
+                profile_id: kid.clone(),
+                action: Action::Block,
+                window: kaaval_scheduler::TimeWindow::new(
+                    kaaval_scheduler::DaySet::Daily,
+                    21,
+                    0,
+                    23,
+                    0,
+                )
+                .unwrap(),
+            })
+            .unwrap();
+        // Explicit family allow rule must never override a threat block.
+        store
+            .upsert_rule(Rule {
+                id: RuleId::new("allow-bad").unwrap(),
+                scope: RuleScope::Profile(kid.clone()),
+                pattern: DomainPattern::parse("bad-site.test").unwrap(),
+                action: Action::Allow,
+                note: None,
+            })
+            .unwrap();
+        // Threat list + adult blocklist.
+        let mut lists = BTreeMap::new();
+        let mut threat = kaaval_policy::lists::ManagedList::default();
+        threat
+            .try_import(
+                kaaval_policy::lists::ListMetadata {
+                    id: "syn-malware".to_owned(),
+                    category: kaaval_policy::lists::ListCategory::Malware,
+                    source_name: "test".to_owned(),
+                    license: "CC0-1.0".to_owned(),
+                    version: 1,
+                    updated_at_unix: 1_000,
+                    max_age_secs: 86_400,
+                },
+                "bad-site.test\n",
+                Vec::new(),
+            )
+            .unwrap();
+        let mut adult = kaaval_policy::lists::ManagedList::default();
+        adult
+            .try_import(
+                kaaval_policy::lists::ListMetadata {
+                    id: "syn-adult".to_owned(),
+                    category: kaaval_policy::lists::ListCategory::AdultContent,
+                    source_name: "test".to_owned(),
+                    license: "CC0-1.0".to_owned(),
+                    version: 1,
+                    updated_at_unix: 1_000,
+                    max_age_secs: 86_400,
+                },
+                "adult-site.test\n",
+                Vec::new(),
+            )
+            .unwrap();
+        lists.insert("syn-malware".to_owned(), threat);
+        lists.insert("syn-adult".to_owned(), adult);
+        store
+            .set_setting(
+                security_store::IMPORTED_LISTS_SETTING,
+                &security_store::serialize_lists(&lists),
+            )
+            .unwrap();
+
+        // Startup / reload / dashboard save all use load_runtime_policy_state.
+        let rt_startup = load_runtime_policy_state(&store, None).unwrap();
+        let rt_dashboard = load_runtime_policy_state(&store, Some(&lists)).unwrap();
+        assert_eq!(rt_startup.revision(), rt_dashboard.revision());
+        assert!(!rt_startup.activity_log_enabled);
+        assert_eq!(rt_startup.pause_until_unix, 5000);
+        assert!(rt_startup.safe_search_profiles.contains(&kid));
+        assert_eq!(
+            rt_startup.local_rewrites.get("router.home").copied(),
+            Some("192.168.1.1".parse().unwrap())
+        );
+        assert!(rt_startup.blocklist_domains.contains("adult-site.test"));
+        assert!(matches!(
+            rt_startup.device_registry.unknown_policy(),
+            kaaval_devices::UnknownDevicePolicy::BlockAll
+        ));
+
+        // Preview checks (NK-822): threat beats pause + family allow rule.
+        let bad = kaaval_core::DomainName::parse("bad-site.test").unwrap();
+        let adult_d = kaaval_core::DomainName::parse("adult-site.test").unwrap();
+        let rw_d = kaaval_core::DomainName::parse("router.home").unwrap();
+        let normal_d = kaaval_core::DomainName::parse("example.test").unwrap();
+
+        let (allow, reason) = evaluate_policy_preview(
+            &bad,
+            Some(&kid),
+            false,
+            1_000,
+            5_000,
+            &rt_startup.security,
+            &rt_startup.local_rewrites,
+            &rt_startup.schedules,
+            &rt_startup.snapshot,
+            &rt_startup.blocklist_domains,
+        );
+        assert!(!allow);
+        assert!(reason.to_ascii_lowercase().contains("malware"));
+
+        // Unknown device blocked before rewrite/pause.
+        let (allow, reason) = evaluate_policy_preview(
+            &normal_d,
+            None,
+            true,
+            1_000,
+            5_000,
+            &rt_startup.security,
+            &rt_startup.local_rewrites,
+            &rt_startup.schedules,
+            &rt_startup.snapshot,
+            &rt_startup.blocklist_domains,
+        );
+        assert!(!allow);
+        assert!(reason.contains("unknown-device"));
+
+        // Local rewrite resolves cleanly.
+        let (allow, reason) = evaluate_policy_preview(
+            &rw_d,
+            Some(&kid),
+            false,
+            1_000,
+            0,
+            &rt_startup.security,
+            &rt_startup.local_rewrites,
+            &rt_startup.schedules,
+            &rt_startup.snapshot,
+            &rt_startup.blocklist_domains,
+        );
+        assert!(allow);
+        assert!(reason.contains("192.168.1.1"));
+
+        // During pause, adult blocklist is bypassed.
+        let (allow, reason) = evaluate_policy_preview(
+            &adult_d,
+            Some(&kid),
+            false,
+            1_000,
+            5_000,
+            &rt_startup.security,
+            &rt_startup.local_rewrites,
+            &rt_startup.schedules,
+            &rt_startup.snapshot,
+            &rt_startup.blocklist_domains,
+        );
+        assert!(allow);
+        assert!(reason.contains("paused"));
+
+        // After pause expires, adult blocklist blocks and bedtime schedule blocks at 21:30.
+        let (allow, reason) = evaluate_policy_preview(
+            &adult_d,
+            Some(&kid),
+            false,
+            6_000,
+            5_000,
+            &rt_startup.security,
+            &rt_startup.local_rewrites,
+            &rt_startup.schedules,
+            &rt_startup.snapshot,
+            &rt_startup.blocklist_domains,
+        );
+        assert!(!allow);
+        assert!(reason.contains("blocklist"));
+
+        let bedtime_unix = parse_preview_time("2026-12-21T21:30", 0, 0).unwrap();
+        let (allow, reason) = evaluate_policy_preview(
+            &normal_d,
+            Some(&kid),
+            false,
+            bedtime_unix,
+            0,
+            &rt_startup.security,
+            &rt_startup.local_rewrites,
+            &rt_startup.schedules,
+            &rt_startup.snapshot,
+            &rt_startup.blocklist_domains,
+        );
+        assert!(!allow);
+        assert!(reason.contains("schedule"));
+
+        // Backup restore round-trip produces the same runtime state.
+        let backup_path = std::env::temp_dir().join(format!(
+            "kaaval-runtime-backup-{}.db",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        store.backup_to(&backup_path).unwrap();
+        let mut restored_store = Store::open_in_memory().unwrap();
+        restored_store.restore_from(&backup_path).unwrap();
+        let _ = std::fs::remove_file(&backup_path);
+        let rt_restored = load_runtime_policy_state(&restored_store, None).unwrap();
+        assert_eq!(rt_restored.pause_until_unix, rt_startup.pause_until_unix);
+        assert_eq!(rt_restored.local_rewrites, rt_startup.local_rewrites);
+        assert_eq!(rt_restored.blocklist_domains, rt_startup.blocklist_domains);
+        assert_eq!(
+            rt_restored.device_registry.unknown_policy(),
+            rt_startup.device_registry.unknown_policy()
+        );
     }
 }
