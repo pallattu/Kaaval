@@ -640,7 +640,7 @@ dependencies = [
 
 [[package]]
 name = "kaaval"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "hickory-proto",
  "kaaval-core",
@@ -653,7 +653,7 @@ dependencies = [
 
 [[package]]
 name = "kaaval-cluster"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "kaaval-core",
  "kaaval-policy",
@@ -661,21 +661,21 @@ dependencies = [
 
 [[package]]
 name = "kaaval-core"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "idna",
 ]
 
 [[package]]
 name = "kaaval-devices"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "kaaval-core",
 ]
 
 [[package]]
 name = "kaaval-dns"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "hickory-proto",
  "kaaval-core",
@@ -690,39 +690,39 @@ dependencies = [
 
 [[package]]
 name = "kaaval-firewall"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "kaaval-core",
 ]
 
 [[package]]
 name = "kaaval-policy"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "kaaval-core",
 ]
 
 [[package]]
 name = "kaaval-scanner"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "kaaval-signatures",
 ]
 
 [[package]]
 name = "kaaval-scheduler"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "kaaval-core",
 ]
 
 [[package]]
 name = "kaaval-signatures"
-version = "0.0.2"
+version = "0.0.3"
 
 [[package]]
 name = "kaaval-storage"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "kaaval-core",
  "kaaval-devices",
@@ -733,7 +733,7 @@ dependencies = [
 
 [[package]]
 name = "kaaval-web"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "argon2",
  "askama",
