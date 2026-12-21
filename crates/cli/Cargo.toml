@@ -14,6 +14,8 @@ workspace = true
 kaaval-core = { path = "../core" }
 kaaval-dns = { path = "../dns" }
 kaaval-policy = { path = "../policy" }
+kaaval-scanner = { path = "../scanner" }
+kaaval-signatures = { path = "../signatures" }
 kaaval-storage = { path = "../storage" }
 kaaval-web = { path = "../web" }
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }

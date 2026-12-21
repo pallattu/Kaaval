@@ -45,6 +45,25 @@ struct EndpointTemplate {
     active_nav: &'static str,
     csrf_token: String,
     role_label: &'static str,
+    signatures_revision: Option<u64>,
+    last_scan_status: Option<String>,
+    last_scan_matches: Vec<String>,
+    flash: Option<String>,
+    error: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct EndpointScanForm {
+    csrf_token: String,
+    path: String,
+    #[serde(default)]
+    signatures: String,
+}
+
+#[derive(serde::Deserialize, Default)]
+pub(crate) struct EndpointQuery {
+    flash: Option<String>,
+    error: Option<String>,
 }
 
 #[derive(Template)]
@@ -72,6 +91,7 @@ pub(crate) struct WizardRoleForm {
 pub(crate) async fn endpoint_page(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
+    axum::extract::Query(query): axum::extract::Query<EndpointQuery>,
 ) -> Response {
     if !state.is_configured() {
         return Redirect::to("/setup").into_response();
@@ -85,6 +105,10 @@ pub(crate) async fn endpoint_page(
         .ok()
         .and_then(|s| s.get_setting(KAAVAL_ROLE_SETTING).ok().flatten())
         .unwrap_or_default();
+    let last_scan = state.last_endpoint_scan.lock().ok().and_then(|g| g.clone());
+    let signatures_revision = last_scan.as_ref().map(|s| s.db_revision);
+    let last_scan_status = last_scan.as_ref().map(|s| s.status_label.clone());
+    let last_scan_matches = last_scan.map(|s| s.matches).unwrap_or_default();
     render_html(
         EndpointTemplate {
             title: "Antivirus & Endpoint",
@@ -92,9 +116,128 @@ pub(crate) async fn endpoint_page(
             active_nav: "endpoint",
             csrf_token: session.csrf_token,
             role_label: role_display_label(role.trim()),
+            signatures_revision,
+            last_scan_status,
+            last_scan_matches,
+            flash: query.flash,
+            error: query.error,
         },
         StatusCode::OK,
     )
+}
+
+pub(crate) async fn endpoint_scan_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<EndpointScanForm>,
+) -> Response {
+    if !state.is_configured() {
+        return Redirect::to("/setup").into_response();
+    }
+    let Some(session) = current_session(&state, &headers) else {
+        return Redirect::to("/login").into_response();
+    };
+    if !crate::constant_time_eq(session.csrf_token.as_bytes(), form.csrf_token.as_bytes()) {
+        return Redirect::to("/endpoint?error=Session+check+failed").into_response();
+    }
+    let target = form.path.trim().to_owned();
+    if target.is_empty() {
+        return Redirect::to("/endpoint?error=Enter+a+folder+or+file+path").into_response();
+    }
+    let sig_input = form.signatures.trim().to_owned();
+    let sig_path = if !sig_input.is_empty() {
+        sig_input
+    } else if let Ok(env_path) = std::env::var("KAAVAL_SIGNATURES_PATH") {
+        env_path
+    } else {
+        return Redirect::to(
+            "/endpoint?error=Scanning+unavailable:+no+signature+database+configured",
+        )
+        .into_response();
+    };
+
+    let scan_result = tokio::task::spawn_blocking(move || {
+        let db = kaaval_signatures::SignatureDb::load_file(std::path::Path::new(&sig_path))
+            .map_err(|e| format!("Scanning unavailable: {e}"))?;
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let report = kaaval_scanner::scan_path(
+            std::path::Path::new(&target),
+            &db,
+            &kaaval_scanner::ScanLimits::default(),
+            &cancel,
+            |_| {},
+        );
+        let matches: Vec<String> = report
+            .matches
+            .iter()
+            .map(|m| {
+                format!(
+                    "{} ({:?}): {}",
+                    m.finding.rule_id,
+                    m.finding.severity,
+                    m.path.display()
+                )
+            })
+            .collect();
+        let status_label = if report.is_clean() {
+            format!(
+                "Clean ({} file(s), rev {})",
+                report.files_scanned, report.db_revision
+            )
+        } else if !matches.is_empty() {
+            format!(
+                "{} match(es) found ({} file(s), rev {})",
+                matches.len(),
+                report.files_scanned,
+                report.db_revision
+            )
+        } else {
+            format!(
+                "Incomplete ({} file(s), {} skipped)",
+                report.files_scanned,
+                report.skipped.len()
+            )
+        };
+        Ok::<crate::EndpointScanSummary, String>(crate::EndpointScanSummary {
+            db_revision: report.db_revision,
+            files_scanned: report.files_scanned,
+            skipped_count: report.skipped.len(),
+            matches,
+            incomplete: report.incomplete,
+            cancelled: report.cancelled,
+            status_label,
+        })
+    })
+    .await;
+
+    match scan_result {
+        Ok(Ok(summary)) => {
+            let msg = summary.status_label.clone();
+            if let Ok(mut guard) = state.last_endpoint_scan.lock() {
+                *guard = Some(summary);
+            }
+            Redirect::to(&format!("/endpoint?flash={}", pct_encode(&msg))).into_response()
+        }
+        Ok(Err(err)) => {
+            Redirect::to(&format!("/endpoint?error={}", pct_encode(&err))).into_response()
+        }
+        Err(_) => Redirect::to("/endpoint?error=Scan+task+interrupted").into_response(),
+    }
+}
+
+fn pct_encode(raw: &str) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(raw.len());
+    for b in raw.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(char::from(b));
+        } else if b == b' ' {
+            out.push('+');
+        } else {
+            let _ = write!(&mut out, "%{b:02X}");
+        }
+    }
+    out
 }
 
 pub(crate) async fn privacy_page(

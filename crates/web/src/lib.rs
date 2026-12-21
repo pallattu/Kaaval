@@ -112,6 +112,17 @@ impl fmt::Display for WebConfigError {
 impl std::error::Error for WebConfigError {}
 
 /// Shared runtime state injected into Axum handlers.
+#[derive(Clone, Debug)]
+pub struct EndpointScanSummary {
+    pub db_revision: u64,
+    pub files_scanned: usize,
+    pub skipped_count: usize,
+    pub matches: Vec<String>,
+    pub incomplete: bool,
+    pub cancelled: bool,
+    pub status_label: String,
+}
+
 pub struct WebState {
     pub store: Mutex<Store>,
     pub activity_store: Option<Mutex<kaaval_storage::ActivityStore>>,
@@ -127,6 +138,7 @@ pub struct WebState {
     pub last_scan: Mutex<Option<ScanReport>>,
     pub last_scan_unix: std::sync::atomic::AtomicI64,
     pub scan_in_progress: std::sync::atomic::AtomicBool,
+    pub last_endpoint_scan: Mutex<Option<EndpointScanSummary>>,
     pub secure_cookies: bool,
 }
 
@@ -178,6 +190,7 @@ impl WebState {
                     last_scan: Mutex::new(None),
                     last_scan_unix: std::sync::atomic::AtomicI64::new(0),
                     scan_in_progress: std::sync::atomic::AtomicBool::new(false),
+                    last_endpoint_scan: Mutex::new(None),
                     secure_cookies,
                 };
             }
@@ -197,6 +210,7 @@ impl WebState {
             last_scan: Mutex::new(None),
             last_scan_unix: std::sync::atomic::AtomicI64::new(0),
             scan_in_progress: std::sync::atomic::AtomicBool::new(false),
+            last_endpoint_scan: Mutex::new(None),
             secure_cookies,
         }
     }
@@ -549,6 +563,7 @@ pub fn build_router(state: Arc<WebState>) -> Router {
         )
         .route("/guide", get(routes_v2::guide_page))
         .route("/endpoint", get(routes_v2::endpoint_page))
+        .route("/endpoint/scan", post(routes_v2::endpoint_scan_submit))
         .route("/privacy", get(routes_v2::privacy_page))
         .route("/wizard", get(routes_v2::wizard_page))
         .route("/wizard/role", post(routes_v2::wizard_role_submit))

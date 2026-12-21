@@ -27,6 +27,7 @@ Usage: kaaval [--help | --version]
        kaaval backup         --config <path> --out <file>
        kaaval restore        --config <path> --from <file>
        kaaval reset-password --config <path> --password-stdin
+       kaaval scan           --path <dir> --signatures <file>
 
 Local-first DNS filtering service. Plain init defaults to loopback; pass --household for full LAN port-53 protection.";
 
@@ -82,7 +83,59 @@ fn main() -> ExitCode {
         {
             run_reset_password(Path::new(cfg_path))
         }
+        [cmd, path_flag, target, sig_flag, sig_path]
+            if cmd == "scan" && path_flag == "--path" && sig_flag == "--signatures" =>
+        {
+            run_scan(Path::new(target), Path::new(sig_path))
+        }
         _ => reject_args(),
+    }
+}
+
+fn run_scan(target: &Path, signatures_path: &Path) -> ExitCode {
+    let db = match kaaval_signatures::SignatureDb::load_file(signatures_path) {
+        Ok(db) => db,
+        Err(err) => {
+            eprintln!("Scanning unavailable: {err}");
+            return ExitCode::from(1);
+        }
+    };
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let report = kaaval_scanner::scan_path(
+        target,
+        &db,
+        &kaaval_scanner::ScanLimits::default(),
+        &cancel,
+        |_| {},
+    );
+    println!(
+        "Scanned {} file(s) with signature database revision {}.",
+        report.files_scanned, report.db_revision
+    );
+    for m in &report.matches {
+        println!(
+            "MATCH rule={} severity={:?} path={}",
+            m.finding.rule_id,
+            m.finding.severity,
+            m.path.display()
+        );
+    }
+    for s in &report.skipped {
+        println!("SKIPPED path={} reason={:?}", s.path.display(), s.reason);
+    }
+    if report.is_clean() {
+        println!("STATUS: CLEAN");
+        ExitCode::SUCCESS
+    } else if !report.matches.is_empty() {
+        println!("STATUS: MATCHES_FOUND ({})", report.matches.len());
+        ExitCode::from(2)
+    } else {
+        println!(
+            "STATUS: INCOMPLETE (skipped={}, cancelled={})",
+            report.skipped.len(),
+            report.cancelled
+        );
+        ExitCode::from(3)
     }
 }
 

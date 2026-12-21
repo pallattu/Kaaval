@@ -85,6 +85,59 @@ fn init_household_creates_valid_lan_port53_config() {
 }
 
 #[test]
+fn scan_command_reports_missing_db_match_and_clean() {
+    let dir = temp_dir("scan-cmd");
+    let target = dir.join("folder");
+    std::fs::create_dir_all(&target).unwrap();
+    let benign = target.join("benign.txt");
+    std::fs::write(&benign, b"safe text").unwrap();
+
+    // Missing signature database must report unavailable (exit 1), never clean.
+    let missing = run(&[
+        "scan",
+        "--path",
+        target.to_str().unwrap(),
+        "--signatures",
+        dir.join("missing.kvsig").to_str().unwrap(),
+    ]);
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("Scanning unavailable"));
+
+    // Write valid KVSIG1 synthetic database matching "KAAVAL-CLI-SYNTH".
+    let sig_path = dir.join("test.kvsig");
+    std::fs::write(
+        &sig_path,
+        "KVSIG1\nrevision=5\nrule\tKVL-CLI-1\thigh\tSynthetic\t4b414156414c2d434c492d53594e5448\n",
+    )
+    .unwrap();
+
+    let clean = run(&[
+        "scan",
+        "--path",
+        target.to_str().unwrap(),
+        "--signatures",
+        sig_path.to_str().unwrap(),
+    ]);
+    assert!(clean.status.success());
+    assert!(String::from_utf8_lossy(&clean.stdout).contains("STATUS: CLEAN"));
+
+    std::fs::write(target.join("hit.txt"), b"x KAAVAL-CLI-SYNTH y").unwrap();
+    let hit = run(&[
+        "scan",
+        "--path",
+        target.to_str().unwrap(),
+        "--signatures",
+        sig_path.to_str().unwrap(),
+    ]);
+    assert_eq!(hit.status.code(), Some(2));
+    let out = String::from_utf8_lossy(&hit.stdout);
+    assert!(out.contains("KVL-CLI-1"));
+    assert!(out.contains("STATUS: MATCHES_FOUND (1)"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn rejects_unknown_options_and_extra_arguments() {
     assert!(!run(&["--unknown"]).status.success());
     assert!(!run(&["--version", "extra"]).status.success());

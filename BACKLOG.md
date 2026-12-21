@@ -139,7 +139,7 @@ Use **https://kaaval.pallattu.dev** as the single public origin. Extend the [exi
 
 **Product direction.** Kaaval owns the scanning engine, detection logic and malware definition database. Implement them independently in the existing Rust workspace. Scans must work offline with local definitions. Do not copy ClamAV code, bundle or invoke an external antivirus engine, require third-party signatures or send files to a scanning service. Keep endpoint scanning isolated from DNS filtering (NK-945).
 
-- [ ] **NK-949** **P0 · Build Kaaval’s own Rust scanner.** Reopen the completed engine evaluation for the new direction. Deliver a working scan of a selected folder from the desktop app on macOS and Ubuntu with no external scanner installed. Verify a harmless test match, a benign file, an unreadable file and cancellation. Report incomplete coverage accurately and keep DNS available throughout.
+- [ ] **NK-949** **P0 · Build Kaaval’s own Rust scanner.** Reopen the completed engine evaluation for the new direction. Deliver a working scan of a selected folder from the desktop app on macOS and Ubuntu with no external scanner installed. Verify a harmless test match, a benign file, an unreadable file and cancellation. Report incomplete coverage accurately and keep DNS available throughout. *(CLI `kaaval scan --path --signatures` and authenticated `POST /endpoint/scan` wired to std-only `kaaval-scanner`/`kaaval-signatures`; desktop folder picker and Ubuntu verification remain pending.)*
 
 #### Architecture and dependencies
 

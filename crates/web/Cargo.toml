@@ -20,7 +20,9 @@ kaaval-core = { path = "../core" }
 kaaval-devices = { path = "../devices" }
 kaaval-dns = { path = "../dns" }
 kaaval-policy = { path = "../policy" }
+kaaval-scanner = { path = "../scanner" }
 kaaval-scheduler = { path = "../scheduler" }
+kaaval-signatures = { path = "../signatures" }
 kaaval-storage = { path = "../storage" }
 rand_core = { version = "0.6", features = ["getrandom"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
