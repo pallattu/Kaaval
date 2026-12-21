@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 kaaval-core = { path = "../core" }
 kaaval-dns = { path = "../dns" }
+kaaval-firewall = { path = "../firewall" }
 kaaval-heuristics = { path = "../heuristics" }
 kaaval-policy = { path = "../policy" }
 kaaval-quarantine = { path = "../quarantine" }

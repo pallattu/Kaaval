@@ -609,6 +609,10 @@ pub fn build_router(state: Arc<WebState>) -> Router {
             post(routes_v2::endpoint_defs_update_submit),
         )
         .route(
+            "/endpoint/defs/remote",
+            post(routes_v2::endpoint_defs_remote_submit),
+        )
+        .route(
             "/endpoint/defs/rollback",
             post(routes_v2::endpoint_defs_rollback_submit),
         )
@@ -635,6 +639,9 @@ pub fn build_router(state: Arc<WebState>) -> Router {
         .route("/backup/download", get(routes_v2::backup_download_handler))
         .route("/backup/restore", post(routes_v2::backup_restore_submit))
         .route("/api/peer/status", get(peer_api::peer_status_handler))
+        .route("/api/peer/snapshot", get(peer_api::peer_snapshot_handler))
+        .route("/api/peer/enroll", post(peer_api::peer_enroll_handler))
+        .route("/api/peer/checkin", post(peer_api::peer_checkin_handler))
         .route("/api/peer/activity", get(peer_api::peer_activity_handler))
         .layer(middleware::from_fn(security_headers))
         .with_state(state)

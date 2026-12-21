@@ -16,6 +16,7 @@ askama = "0.16"
 axum = { version = "0.8", default-features = false, features = ["form", "http1", "matched-path", "query", "tokio"] }
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["service", "tokio"] }
+kaaval-cluster = { path = "../cluster" }
 kaaval-core = { path = "../core" }
 kaaval-devices = { path = "../devices" }
 kaaval-dns = { path = "../dns" }

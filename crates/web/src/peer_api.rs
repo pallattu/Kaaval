@@ -1,20 +1,37 @@
-//! Opt-in, token-authenticated peer endpoints (NK-305, NK-913, NK-923).
+//! Opt-in, token-authenticated peer endpoints (NK-301..NK-305, NK-913, NK-923, NK-946).
 //!
 //! Disabled by default (`404`) unless `KAAVAL_PEER_TOKEN` is set.
 //! `/api/peer/status` returns strictly aggregate counters and policy revision.
+//! `/api/peer/snapshot` returns active policy rules/profiles (never activity history or secrets).
+//! `/api/peer/enroll` and `/api/peer/checkin` persist least-privilege enrolled computers.
 //! `/api/peer/activity` additionally requires explicit opt-in via
 //! `activity_sync_enabled = true` in local settings.
 
 use std::sync::Arc;
 
-use axum::extract::{Query, State};
+use axum::extract::{Form, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+use kaaval_cluster::enrollment::{EnrolledRole, EnrollmentError, EnrollmentRegistry};
 
 use crate::{constant_time_eq, WebState};
 
 pub const PEER_TOKEN_ENV: &str = "KAAVAL_PEER_TOKEN";
 pub const ACTIVITY_SYNC_SETTING: &str = "activity_sync_enabled";
+pub const ENROLLMENT_SETTING: &str = "enrolled_devices_v1";
+
+#[derive(serde::Deserialize)]
+pub(crate) struct EnrollRequest {
+    code: String,
+    device_id: String,
+    software_version: String,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct CheckInRequest {
+    device_id: String,
+    applied_revision: u64,
+}
 
 #[derive(serde::Deserialize, Default)]
 pub(crate) struct ActivitySyncQuery {
@@ -50,6 +67,192 @@ pub(crate) async fn peer_status_handler(
 ) -> Response {
     let expected = std::env::var(PEER_TOKEN_ENV).ok();
     peer_status_with_expected(state, headers, expected.as_deref())
+}
+
+pub(crate) async fn peer_snapshot_handler(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+) -> Response {
+    let expected = std::env::var(PEER_TOKEN_ENV).ok();
+    peer_snapshot_with_expected(state, headers, expected.as_deref())
+}
+
+fn peer_snapshot_with_expected(
+    state: Arc<WebState>,
+    headers: HeaderMap,
+    expected_opt: Option<&str>,
+) -> Response {
+    if let Some(resp) = verify_peer_auth(&headers, expected_opt) {
+        return resp;
+    }
+    let Ok(store) = state.store.lock() else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let Ok(snapshot) = store.load_active_snapshot() else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let mut rules_json = String::from("[");
+    for (idx, rule) in snapshot.rules().iter().enumerate() {
+        if idx > 0 {
+            rules_json.push(',');
+        }
+        let action = match rule.action {
+            kaaval_core::Action::Allow => "allow",
+            kaaval_core::Action::Block => "block",
+        };
+        let scope = match &rule.scope {
+            kaaval_core::RuleScope::Household => "\"household\"".to_owned(),
+            kaaval_core::RuleScope::Profile(id) => format!("\"{}\"", json_escape(id.as_str())),
+        };
+        rules_json.push_str(&format!(
+            "{{\"id\":\"{}\",\"pattern\":\"{}\",\"action\":\"{action}\",\"scope\":{scope}}}",
+            json_escape(rule.id.as_str()),
+            json_escape(&rule.pattern.to_string()),
+        ));
+    }
+    rules_json.push(']');
+    let default_action = match snapshot.household_default() {
+        kaaval_core::Action::Allow => "allow",
+        kaaval_core::Action::Block => "block",
+    };
+    let body = format!(
+        "{{\"schema_version\":1,\"node_id\":\"{}\",\"revision\":{},\"default_action\":\"{default_action}\",\"rules\":{rules_json}}}",
+        json_escape(&state.node_id),
+        snapshot.revision(),
+    );
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/json")],
+        body,
+    )
+        .into_response()
+}
+
+pub(crate) async fn peer_enroll_handler(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(req): Form<EnrollRequest>,
+) -> Response {
+    let expected = std::env::var(PEER_TOKEN_ENV).ok();
+    peer_enroll_with_expected(state, headers, req, expected.as_deref())
+}
+
+fn load_enrollment_registry(state: &WebState) -> EnrollmentRegistry {
+    let (raw, rev) = state
+        .store
+        .lock()
+        .ok()
+        .map(|s| {
+            (
+                s.get_setting(ENROLLMENT_SETTING).ok().flatten(),
+                s.active_revision().unwrap_or(0),
+            )
+        })
+        .unwrap_or((None, 0));
+    let mut reg = raw
+        .as_deref()
+        .and_then(|t| EnrollmentRegistry::deserialize(t).ok())
+        .unwrap_or_else(|| EnrollmentRegistry::new(rev));
+    reg.publish_revision(rev);
+    reg
+}
+
+fn save_enrollment_registry(state: &WebState, reg: &EnrollmentRegistry) {
+    if let Ok(mut store) = state.store.lock() {
+        let _ = store.set_setting(ENROLLMENT_SETTING, &reg.serialize());
+    }
+}
+
+fn peer_enroll_with_expected(
+    state: Arc<WebState>,
+    headers: HeaderMap,
+    req: EnrollRequest,
+    expected_opt: Option<&str>,
+) -> Response {
+    if let Some(resp) = verify_peer_auth(&headers, expected_opt) {
+        return resp;
+    }
+    let mut reg = load_enrollment_registry(&state);
+    let now_unix = state.wall_clock.unix_secs().max(0) as u64;
+    match reg.enroll(&req.code, &req.device_id, &req.software_version, now_unix) {
+        Ok(dev) => {
+            let role = match dev.role {
+                EnrolledRole::EndpointOnly => "endpoint",
+                EnrolledRole::ConsoleOnly => "console",
+                EnrolledRole::HouseholdAdmin => "admin",
+                EnrolledRole::BackupDnsPeer => "backup_dns",
+            };
+            let body = format!(
+                "{{\"device_id\":\"{}\",\"role\":\"{role}\",\"applied_revision\":{}}}",
+                json_escape(&dev.device_id),
+                dev.applied_revision
+            );
+            save_enrollment_registry(&state, &reg);
+            (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, "application/json")],
+                body,
+            )
+                .into_response()
+        }
+        Err(err) => {
+            let status = match err {
+                EnrollmentError::InvalidToken
+                | EnrollmentError::ExpiredToken
+                | EnrollmentError::TokenAlreadyUsed => StatusCode::FORBIDDEN,
+                _ => StatusCode::BAD_REQUEST,
+            };
+            (status, format!("{err:?}")).into_response()
+        }
+    }
+}
+
+pub(crate) async fn peer_checkin_handler(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(req): Form<CheckInRequest>,
+) -> Response {
+    let expected = std::env::var(PEER_TOKEN_ENV).ok();
+    peer_checkin_with_expected(state, headers, req, expected.as_deref())
+}
+
+fn peer_checkin_with_expected(
+    state: Arc<WebState>,
+    headers: HeaderMap,
+    req: CheckInRequest,
+    expected_opt: Option<&str>,
+) -> Response {
+    if let Some(resp) = verify_peer_auth(&headers, expected_opt) {
+        return resp;
+    }
+    let mut reg = load_enrollment_registry(&state);
+    let now_unix = state.wall_clock.unix_secs().max(0) as u64;
+    match reg.check_in(&req.device_id, req.applied_revision, now_unix) {
+        Ok(target_rev) => {
+            save_enrollment_registry(&state, &reg);
+            let target_json = match target_rev {
+                Some(r) => r.to_string(),
+                None => "null".to_owned(),
+            };
+            let body = format!(
+                "{{\"latest_revision\":{},\"update_to_revision\":{target_json}}}",
+                reg.latest_revision()
+            );
+            (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, "application/json")],
+                body,
+            )
+                .into_response()
+        }
+        Err(EnrollmentError::RevokedDevice) => {
+            (StatusCode::FORBIDDEN, "device revoked").into_response()
+        }
+        Err(EnrollmentError::UnknownDevice) => {
+            (StatusCode::NOT_FOUND, "unknown device").into_response()
+        }
+        Err(err) => (StatusCode::CONFLICT, format!("{err:?}")).into_response(),
+    }
 }
 
 pub(crate) async fn peer_activity_handler(
@@ -282,5 +485,103 @@ mod tests {
         let text = String::from_utf8(body.to_vec()).unwrap();
         assert!(text.contains("\"node_id\":\"node-1\""));
         assert!(text.contains("\"domain\":\"example.com\""));
+    }
+
+    #[tokio::test]
+    async fn peer_snapshot_enrollment_catchup_and_revocation_work_offline_friendly() {
+        use kaaval_core::{Action, DomainPattern, Rule, RuleId, RuleScope};
+
+        let mut store = Store::open_in_memory().unwrap();
+        let mut reg = EnrollmentRegistry::new(0);
+        reg.issue_token("JOIN-42", EnrolledRole::EndpointOnly, u64::MAX);
+        store
+            .set_setting(ENROLLMENT_SETTING, &reg.serialize())
+            .unwrap();
+        let state = Arc::new(WebState::new(store, Duration::from_secs(60), false));
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            "Bearer cluster-tok-1".parse().unwrap(),
+        );
+
+        // Enroll managed laptop (single-use token).
+        let enr = peer_enroll_with_expected(
+            state.clone(),
+            headers.clone(),
+            EnrollRequest {
+                code: "JOIN-42".to_owned(),
+                device_id: "laptop-lab".to_owned(),
+                software_version: "0.0.3".to_owned(),
+            },
+            Some("cluster-tok-1"),
+        );
+        assert_eq!(enr.status(), StatusCode::OK);
+
+        // Replay rejected.
+        let replay = peer_enroll_with_expected(
+            state.clone(),
+            headers.clone(),
+            EnrollRequest {
+                code: "JOIN-42".to_owned(),
+                device_id: "laptop-evil".to_owned(),
+                software_version: "0.0.3".to_owned(),
+            },
+            Some("cluster-tok-1"),
+        );
+        assert_eq!(replay.status(), StatusCode::FORBIDDEN);
+
+        // Controller publishes a new rule revision.
+        state
+            .store
+            .lock()
+            .unwrap()
+            .upsert_rule(Rule {
+                id: RuleId::new("r1").unwrap(),
+                scope: RuleScope::Household,
+                pattern: DomainPattern::parse("blocked.example").unwrap(),
+                action: Action::Block,
+                note: None,
+            })
+            .unwrap();
+
+        // Snapshot exposes rules & revision without activity history or secrets.
+        let snap =
+            peer_snapshot_with_expected(state.clone(), headers.clone(), Some("cluster-tok-1"));
+        assert_eq!(snap.status(), StatusCode::OK);
+        let snap_text =
+            String::from_utf8(to_bytes(snap.into_body(), 4096).await.unwrap().to_vec()).unwrap();
+        assert!(snap_text.contains("\"blocked.example\""));
+        assert!(!snap_text.contains("client_ip"));
+        assert!(!snap_text.contains("password"));
+
+        // Laptop reconnects after missing update -> told to catch up.
+        let ci = peer_checkin_with_expected(
+            state.clone(),
+            headers.clone(),
+            CheckInRequest {
+                device_id: "laptop-lab".to_owned(),
+                applied_revision: 0,
+            },
+            Some("cluster-tok-1"),
+        );
+        assert_eq!(ci.status(), StatusCode::OK);
+        let ci_text =
+            String::from_utf8(to_bytes(ci.into_body(), 4096).await.unwrap().to_vec()).unwrap();
+        assert!(!ci_text.contains("\"update_to_revision\":null"));
+
+        // Revoke device -> future check-in returns 403.
+        let mut r2 = load_enrollment_registry(&state);
+        assert!(r2.revoke("laptop-lab"));
+        save_enrollment_registry(&state, &r2);
+        let revoked = peer_checkin_with_expected(
+            state,
+            headers,
+            CheckInRequest {
+                device_id: "laptop-lab".to_owned(),
+                applied_revision: 1,
+            },
+            Some("cluster-tok-1"),
+        );
+        assert_eq!(revoked.status(), StatusCode::FORBIDDEN);
     }
 }

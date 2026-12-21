@@ -945,7 +945,7 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
         let targetPort = Self.effectivePort(for: target)
         if target.scheme?.lowercased() == "kaaval-app" {
             decisionHandler(.cancel)
-            handleDesktopAction(target.host?.lowercased() ?? "")
+            handleDesktopAction(target.host?.lowercased() ?? "", webView: webView)
             return
         }
         if targetHost == allowedHost && targetPort == allowedPort {
@@ -955,7 +955,21 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
         decisionHandler(.cancel)
     }
 
-    private func handleDesktopAction(_ action: String) {
+    private func handleDesktopAction(_ action: String, webView: WKWebView) {
+        if action == "pick-scan-folder" {
+            let panel = NSOpenPanel()
+            panel.canChooseDirectories = true
+            panel.canChooseFiles = false
+            panel.allowsMultipleSelection = false
+            panel.prompt = "Select folder"
+            if panel.runModal() == .OK, let path = panel.url?.path,
+               let data = try? JSONSerialization.data(withJSONObject: [path]),
+               let arr = String(data: data, encoding: .utf8) {
+                let js = "var el = document.getElementById('scan-path'); if (el) el.value = \(arr)[0];"
+                webView.evaluateJavaScript(js, completionHandler: nil)
+            }
+            return
+        }
         guard let daemon = DaemonController.shared else { return }
         switch action {
         case "install-service":

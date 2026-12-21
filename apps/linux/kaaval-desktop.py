@@ -17,7 +17,13 @@ from urllib.parse import urlparse
 
 
 DESKTOP_UA_TOKEN = "KaavalDesktop/1.0"
-ALLOWED_ACTIONS = {"install-service", "apply-dns", "restore-dns", "uninstall-service"}
+ALLOWED_ACTIONS = {
+    "install-service",
+    "apply-dns",
+    "restore-dns",
+    "uninstall-service",
+    "pick-scan-folder",
+}
 
 
 def resolve_dashboard_url() -> str:
@@ -60,10 +66,13 @@ def read_dns_listen() -> tuple[str, int] | None:
             if "=" not in clean:
                 continue
             key, val = [part.strip() for part in clean.split("=", 1)]
-            if key == "dns_listen" and ":" in val:
+            if key in ("listen", "dns_listen") and ":" in val:
                 host, port_str = val.rsplit(":", 1)
+                clean_host = host.strip("[]")
+                if clean_host in ("0.0.0.0", "::"):
+                    clean_host = "127.0.0.1"
                 try:
-                    return host.strip("[]"), int(port_str)
+                    return clean_host, int(port_str)
                 except ValueError:
                     return None
     return None
@@ -211,6 +220,27 @@ def main() -> int:
         if resp == Gtk.ResponseType.OK:
             subprocess.Popen(argv)
 
+    def pick_scan_folder() -> None:
+        import json
+
+        dlg = Gtk.FileChooserDialog(
+            title="Select a folder to scan",
+            transient_for=window,
+            action=Gtk.FileChooserAction.SELECT_FOLDER,
+        )
+        dlg.add_buttons(
+            Gtk.STOCK_CANCEL,
+            Gtk.ResponseType.CANCEL,
+            Gtk.STOCK_OPEN,
+            Gtk.ResponseType.OK,
+        )
+        if dlg.run() == Gtk.ResponseType.OK:
+            chosen = dlg.get_filename()
+            if chosen:
+                js = f"var el = document.getElementById('scan-path'); if (el) el.value = {json.dumps(chosen)};"
+                webview.evaluate_javascript(js, -1, None, None, None, None, None)
+        dlg.destroy()
+
     def on_decide_policy(_view, decision, decision_type):
         if decision_type == WebKit2.PolicyDecisionType.NAVIGATION_ACTION:
             req = decision.get_navigation_action().get_request()
@@ -218,7 +248,10 @@ def main() -> int:
             action = parse_desktop_action(uri)
             if action is not None:
                 decision.ignore()
-                confirm_and_run(action)
+                if action == "pick-scan-folder":
+                    pick_scan_folder()
+                else:
+                    confirm_and_run(action)
                 return True
             if not is_allowed_navigation(uri, url):
                 decision.ignore()

@@ -1,0 +1,172 @@
+//! Verified application update manifest checks and rollback tracking (`NK-914`).
+//!
+//! Pure std-only module (`NK-962`). Validates target platform, monotonic semantic
+//! version, and SHA-256 digest before staging an upgrade, and preserves the prior
+//! known-good version for one-step rollback.
+
+use crate::sha256_hex;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppUpdateManifest {
+    pub version: String,
+    pub target: String,
+    pub sha256_hex: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppUpdateState {
+    pub current_version: String,
+    pub previous_version: Option<String>,
+    pub last_success_unix: Option<i64>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AppUpdateError {
+    InvalidVersion(String),
+    TargetMismatch { expected: String, found: String },
+    NotNewer { current: String, incoming: String },
+    DigestMismatch,
+    NoRollbackAvailable,
+}
+
+pub fn parse_semver(raw: &str) -> Result<(u64, u64, u64), AppUpdateError> {
+    let cleaned = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
+    let parts: Vec<&str> = cleaned.split('.').collect();
+    if parts.len() != 3 {
+        return Err(AppUpdateError::InvalidVersion(raw.to_owned()));
+    }
+    let maj = parts[0]
+        .parse::<u64>()
+        .map_err(|_| AppUpdateError::InvalidVersion(raw.to_owned()))?;
+    let min = parts[1]
+        .parse::<u64>()
+        .map_err(|_| AppUpdateError::InvalidVersion(raw.to_owned()))?;
+    let pat = parts[2]
+        .parse::<u64>()
+        .map_err(|_| AppUpdateError::InvalidVersion(raw.to_owned()))?;
+    Ok((maj, min, pat))
+}
+
+impl AppUpdateState {
+    pub fn new(current_version: impl Into<String>) -> Self {
+        Self {
+            current_version: current_version.into(),
+            previous_version: None,
+            last_success_unix: None,
+            last_error: None,
+        }
+    }
+
+    /// Validate a staged artifact for `expected_target` and record activation atomically.
+    pub fn verify_and_activate(
+        &mut self,
+        manifest: &AppUpdateManifest,
+        artifact_bytes: &[u8],
+        expected_target: &str,
+        now_unix: i64,
+    ) -> Result<(), AppUpdateError> {
+        if manifest.target.trim() != expected_target.trim() {
+            let err = AppUpdateError::TargetMismatch {
+                expected: expected_target.to_owned(),
+                found: manifest.target.clone(),
+            };
+            self.last_error = Some(format!("{err:?}"));
+            return Err(err);
+        }
+        let cur = parse_semver(&self.current_version)?;
+        let inc = parse_semver(&manifest.version)?;
+        if inc <= cur {
+            let err = AppUpdateError::NotNewer {
+                current: self.current_version.clone(),
+                incoming: manifest.version.clone(),
+            };
+            self.last_error = Some(format!("{err:?}"));
+            return Err(err);
+        }
+        let actual_hex = sha256_hex(artifact_bytes);
+        let expected_hex = manifest.sha256_hex.trim().to_ascii_lowercase();
+        if actual_hex.len() != expected_hex.len()
+            || actual_hex
+                .bytes()
+                .zip(expected_hex.bytes())
+                .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+                != 0
+        {
+            self.last_error = Some("DigestMismatch".to_owned());
+            return Err(AppUpdateError::DigestMismatch);
+        }
+        self.previous_version = Some(self.current_version.clone());
+        self.current_version = manifest.version.trim().to_owned();
+        self.last_success_unix = Some(now_unix);
+        self.last_error = None;
+        Ok(())
+    }
+
+    /// Roll back to the previous recorded version after a failed health check.
+    pub fn rollback(&mut self) -> Result<String, AppUpdateError> {
+        let Some(prev) = self.previous_version.take() else {
+            return Err(AppUpdateError::NoRollbackAvailable);
+        };
+        self.current_version = prev.clone();
+        Ok(prev)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_target_version_digest_and_rolls_back() {
+        let mut st = AppUpdateState::new("0.0.3");
+        let payload = b"synthetic signed release artifact";
+        let digest = sha256_hex(payload);
+
+        let wrong_target = AppUpdateManifest {
+            version: "0.0.4".to_owned(),
+            target: "windows-x86_64".to_owned(),
+            sha256_hex: digest.clone(),
+        };
+        assert!(matches!(
+            st.verify_and_activate(&wrong_target, payload, "macos-arm64", 100),
+            Err(AppUpdateError::TargetMismatch { .. })
+        ));
+        assert_eq!(st.current_version, "0.0.3");
+
+        let downgrade = AppUpdateManifest {
+            version: "0.0.2".to_owned(),
+            target: "macos-arm64".to_owned(),
+            sha256_hex: digest.clone(),
+        };
+        assert!(matches!(
+            st.verify_and_activate(&downgrade, payload, "macos-arm64", 100),
+            Err(AppUpdateError::NotNewer { .. })
+        ));
+
+        let tampered = AppUpdateManifest {
+            version: "0.0.4".to_owned(),
+            target: "macos-arm64".to_owned(),
+            sha256_hex: "0".repeat(64),
+        };
+        assert_eq!(
+            st.verify_and_activate(&tampered, payload, "macos-arm64", 100),
+            Err(AppUpdateError::DigestMismatch)
+        );
+
+        let good = AppUpdateManifest {
+            version: "0.0.4".to_owned(),
+            target: "macos-arm64".to_owned(),
+            sha256_hex: digest,
+        };
+        st.verify_and_activate(&good, payload, "macos-arm64", 200)
+            .unwrap();
+        assert_eq!(st.current_version, "0.0.4");
+        assert_eq!(st.previous_version.as_deref(), Some("0.0.3"));
+        assert_eq!(st.last_success_unix, Some(200));
+
+        assert_eq!(st.rollback().unwrap(), "0.0.3");
+        assert_eq!(st.current_version, "0.0.3");
+        assert_eq!(st.rollback(), Err(AppUpdateError::NoRollbackAvailable));
+    }
+}

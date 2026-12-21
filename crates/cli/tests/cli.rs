@@ -388,3 +388,24 @@ fn check_enforces_lan_web_tls_opt_in() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn firewall_preview_renders_atomic_table_and_rejects_bad_iface() {
+    let ok = run(&[
+        "firewall-preview",
+        "--wan",
+        "eth0",
+        "--lan",
+        "eth1",
+        "--pause-ip",
+        "192.0.2.42",
+    ]);
+    assert!(ok.status.success());
+    let stdout = String::from_utf8_lossy(&ok.stdout);
+    assert!(stdout.contains("table inet kaaval"));
+    assert!(stdout.contains("192.0.2.42"));
+    assert!(!stdout.contains("hook input"));
+
+    let bad = run(&["firewall-preview", "--wan", "eth0;drop", "--lan", "eth1"]);
+    assert!(!bad.status.success());
+}

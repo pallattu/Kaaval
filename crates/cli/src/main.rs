@@ -30,6 +30,7 @@ Usage: kaaval [--help | --version]
        kaaval scan           --path <dir> --signatures <file>
        kaaval update-defs    --db <active> --payload <file> --sha256 <hex> --revision <n>
        kaaval quarantine     list|restore|delete --dir <dir> [--id <id>]
+       kaaval firewall-preview --wan <if> --lan <if> [--pause-ip <ip>]
 
 Local-first DNS filtering service. Plain init defaults to loopback; pass --household for full LAN port-53 protection.";
 
@@ -112,7 +113,41 @@ fn main() -> ExitCode {
         {
             run_quarantine_action(action, Path::new(dir), id)
         }
+        [cmd, w_flag, wan, l_flag, lan]
+            if cmd == "firewall-preview" && w_flag == "--wan" && l_flag == "--lan" =>
+        {
+            run_firewall_preview(wan, lan, None)
+        }
+        [cmd, w_flag, wan, l_flag, lan, p_flag, ip]
+            if cmd == "firewall-preview"
+                && w_flag == "--wan"
+                && l_flag == "--lan"
+                && p_flag == "--pause-ip" =>
+        {
+            run_firewall_preview(wan, lan, Some(ip))
+        }
         _ => reject_args(),
+    }
+}
+
+fn run_firewall_preview(wan: &str, lan: &str, pause_ip: Option<&str>) -> ExitCode {
+    let mut set = kaaval_firewall::PauseRuleset::new(wan, lan);
+    if let Some(raw_ip) = pause_ip {
+        let Ok(ip) = raw_ip.parse::<std::net::IpAddr>() else {
+            eprintln!("Invalid IP address: {raw_ip}");
+            return ExitCode::from(1);
+        };
+        set.pause_ip(ip);
+    }
+    match set.render_nft_script() {
+        Ok(script) => {
+            print!("{script}");
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("Firewall preview failed: {err}");
+            ExitCode::from(1)
+        }
     }
 }
 

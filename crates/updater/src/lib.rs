@@ -4,6 +4,8 @@
 //! Validates format compatibility, SHA-256 digest, `KVSIG1` syntax, and
 //! monotonic revision before atomic activation, keeping `.prev` for rollback.
 
+pub mod app_update;
+
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};

@@ -112,6 +112,15 @@ pub(crate) struct EndpointDefsUpdateForm {
 }
 
 #[derive(serde::Deserialize)]
+pub(crate) struct EndpointDefsRemoteForm {
+    csrf_token: String,
+    url: String,
+    ca_path: String,
+    revision: u64,
+    sha256: String,
+}
+
+#[derive(serde::Deserialize)]
 pub(crate) struct EndpointQuarantineIsolateForm {
     csrf_token: String,
     path: String,
@@ -724,7 +733,6 @@ pub(crate) async fn endpoint_defs_update_submit(
 
 /// Download and atomically activate malware definitions over CA-pinned HTTPS (`NK-952`),
 /// keeping the previous database active on any download, TLS, checksum, or format failure.
-#[cfg(test)]
 async fn update_definitions_from_https(
     state: &WebState,
     url: &str,
@@ -749,6 +757,40 @@ async fn update_definitions_from_https(
         let _ = store.set_setting(ENDPOINT_DEFS_LAST_UPDATE_SETTING, &now);
     }
     Ok(outcome)
+}
+
+pub(crate) async fn endpoint_defs_remote_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<EndpointDefsRemoteForm>,
+) -> Response {
+    if !state.is_configured() {
+        return Redirect::to("/setup").into_response();
+    }
+    let Some(session) = current_session(&state, &headers) else {
+        return Redirect::to("/login").into_response();
+    };
+    if !crate::constant_time_eq(session.csrf_token.as_bytes(), form.csrf_token.as_bytes()) {
+        return Redirect::to("/endpoint?error=Session+check+failed").into_response();
+    }
+    match update_definitions_from_https(
+        &state,
+        form.url.trim(),
+        std::path::Path::new(form.ca_path.trim()),
+        form.revision,
+        form.sha256.trim(),
+    )
+    .await
+    {
+        Ok(outcome) => {
+            let msg = format!(
+                "Definitions updated remotely to revision {} ({} rules).",
+                outcome.active_revision, outcome.rule_count
+            );
+            Redirect::to(&format!("/endpoint?flash={}", pct_encode(&msg))).into_response()
+        }
+        Err(err) => Redirect::to(&format!("/endpoint?error={}", pct_encode(&err))).into_response(),
+    }
 }
 
 pub(crate) async fn endpoint_defs_rollback_submit(

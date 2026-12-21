@@ -26,3 +26,9 @@
 - **DNS limit:** DNS filtering cannot distinguish individual pages/videos on a shared domain, enforce per-app timers on encrypted traffic, or scan downloaded files.
 - **Future providers:** Optional integrations (such as OS Screen Time, Family Link, or MDM profiles) require explicit user consent, separate credentials, and clear reporting of which limits come from DNS vs the device itself.
 - **Core rule:** Kaaval must remain useful locally without cloud accounts, telemetry, or required companion apps.
+
+## PWA vs. native companion wrapper (NK-601)
+
+- **Decision:** Keep the responsive server-rendered dashboard for phones and browsers, and ship thin native desktop wrappers (`WKWebView` + SwiftUI menu bar on macOS; `WebKitGTK` + `pkexec` on Linux) rather than a required PWA.
+- **Why:** Native wrappers integrate directly with `launchd`/`systemd` lifecycle, OS confirmation prompts, local DNS backup/restore, and loopback-only origin restriction (`NK-917`) without a JavaScript build step or service-worker cache staleness.
+- **Remote access:** Remains strictly opt-in over user-configured LAN HTTPS (`NK-109`); no cloud account is required.
