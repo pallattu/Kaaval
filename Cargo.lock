@@ -654,6 +654,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "kaaval-behavior"
+version = "0.0.3"
+
+[[package]]
 name = "kaaval-cluster"
 version = "0.0.3"
 dependencies = [
@@ -709,6 +713,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "kaaval-monitor"
+version = "0.0.3"
+
+[[package]]
 name = "kaaval-policy"
 version = "0.0.3"
 dependencies = [
@@ -746,6 +754,13 @@ dependencies = [
  "kaaval-policy",
  "kaaval-scheduler",
  "rusqlite",
+]
+
+[[package]]
+name = "kaaval-updater"
+version = "0.0.3"
+dependencies = [
+ "kaaval-signatures",
 ]
 
 [[package]]

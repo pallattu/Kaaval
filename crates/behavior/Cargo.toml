@@ -1,0 +1,11 @@
+[package]
+name = "kaaval-behavior"
+description = "Local behavioral event correlation and explainable alert grouping for Kaaval."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
