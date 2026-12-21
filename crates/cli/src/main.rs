@@ -524,6 +524,14 @@ fn run_reset_password(config_path: &Path) -> ExitCode {
         eprintln!("Password reset failed: {err}");
         return ExitCode::from(1);
     }
+    // Notify any running daemon immediately so in-memory sessions drop right away (NK-1026).
+    let sock = cfg.control_socket_path();
+    if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        let _ = rt.block_on(send_command(&sock, "CLEAR_SESSIONS"));
+    }
     println!("OK password_reset");
     ExitCode::SUCCESS
 }

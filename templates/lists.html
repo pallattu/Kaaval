@@ -74,7 +74,7 @@
     <summary><strong>Advanced: Paste or import a custom domain list</strong></summary>
     <div class="spacer-top">
   <h2 id="import-list-heading">Import or update a domain list</h2>
-  <form method="post" action="/lists" aria-labelledby="import-list-heading">
+  <form method="post" action="/lists" enctype="multipart/form-data" aria-labelledby="import-list-heading">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
 
     <div class="field">
@@ -101,8 +101,13 @@
     </div>
 
     <div class="field">
-      <label for="raw_text">Domains (one per line or hosts format like <code>0.0.0.0 bad.example</code>)</label>
-      <textarea id="raw_text" name="raw_text" rows="6" placeholder="0.0.0.0 ads.example&#10;tracker.example" required></textarea>
+      <label for="list_file">Upload a list file (optional, plain UTF-8 text or hosts format, max 2 MB)</label>
+      <input id="list_file" name="list_file" type="file" accept=".txt,.hosts,.list,text/plain">
+    </div>
+
+    <div class="field">
+      <label for="raw_text">Or paste domains (one per line or hosts format like <code>0.0.0.0 bad.example</code>)</label>
+      <textarea id="raw_text" name="raw_text" rows="6" placeholder="0.0.0.0 ads.example&#10;tracker.example"></textarea>
     </div>
 
     <div class="field">

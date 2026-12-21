@@ -6306,16 +6306,231 @@ pub(crate) async fn revoke_security_exception_submit(
     }
 }
 
+fn extract_multipart_boundary(content_type: &str) -> Option<String> {
+    if !content_type
+        .to_ascii_lowercase()
+        .starts_with("multipart/form-data")
+    {
+        return None;
+    }
+    for param in content_type.split(';').skip(1) {
+        let trimmed = param.trim();
+        if let Some(val) = trimmed
+            .strip_prefix("boundary=")
+            .or_else(|| trimmed.strip_prefix("BOUNDARY="))
+        {
+            let cleaned = val.trim().trim_matches('"');
+            if !cleaned.is_empty() && cleaned.len() <= 200 {
+                return Some(cleaned.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn parse_multipart_fields(
+    body: &[u8],
+    boundary: &str,
+) -> Result<std::collections::BTreeMap<String, Vec<u8>>, String> {
+    let delim = format!("--{boundary}").into_bytes();
+    let mut fields = std::collections::BTreeMap::new();
+    let mut rest = body;
+    // Advance to the first boundary marker.
+    let start = find_subslice(rest, &delim).ok_or("Missing multipart boundary.")?;
+    rest = &rest[start + delim.len()..];
+    while !rest.is_empty() {
+        if rest.starts_with(b"--") {
+            break;
+        }
+        if let Some(after_crlf) = rest.strip_prefix(b"\r\n") {
+            rest = after_crlf;
+        } else if let Some(after_lf) = rest.strip_prefix(b"\n") {
+            rest = after_lf;
+        }
+        let next_pos = find_subslice(rest, &delim).ok_or("Unterminated multipart section.")?;
+        let part = &rest[..next_pos];
+        rest = &rest[next_pos + delim.len()..];
+        let (hdr_bytes, val_bytes) = if let Some(p) = find_subslice(part, b"\r\n\r\n") {
+            (&part[..p], &part[p + 4..])
+        } else if let Some(p) = find_subslice(part, b"\n\n") {
+            (&part[..p], &part[p + 2..])
+        } else {
+            continue;
+        };
+        let hdr_str = std::str::from_utf8(hdr_bytes).unwrap_or("");
+        let mut field_name = None;
+        for line in hdr_str.lines() {
+            let lower = line.to_ascii_lowercase();
+            if lower.starts_with("content-disposition:") {
+                if let Some(idx) = line.find("name=\"") {
+                    let tail = &line[idx + 6..];
+                    if let Some(end) = tail.find('"') {
+                        field_name = Some(tail[..end].to_owned());
+                    }
+                }
+            }
+        }
+        let Some(name) = field_name else {
+            continue;
+        };
+        let val = val_bytes
+            .strip_suffix(b"\r\n")
+            .or_else(|| val_bytes.strip_suffix(b"\n"))
+            .unwrap_or(val_bytes);
+        if fields.len() >= 32 {
+            return Err("Too many form fields in upload.".to_owned());
+        }
+        fields.insert(name, val.to_vec());
+    }
+    Ok(fields)
+}
+
+fn pct_decode(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+        } else if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(b) = u8::from_str_radix(hex, 16) {
+                    out.push(b);
+                    i += 3;
+                    continue;
+                }
+            }
+            out.push(bytes[i]);
+            i += 1;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn parse_urlencoded_form(body: &[u8]) -> Result<ImportListForm, String> {
+    let text =
+        std::str::from_utf8(body).map_err(|_| "Form body must be valid UTF-8.".to_owned())?;
+    let mut map = std::collections::BTreeMap::new();
+    for pair in text.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        map.insert(pct_decode(k), pct_decode(v));
+    }
+    let get = |k: &str| map.get(k).cloned().unwrap_or_default();
+    let lic = get("license");
+    Ok(ImportListForm {
+        csrf_token: get("csrf_token"),
+        id: get("id"),
+        category: get("category"),
+        license: if lic.trim().is_empty() {
+            "CC0-1.0".to_owned()
+        } else {
+            lic
+        },
+        raw_text: get("raw_text"),
+        exceptions: get("exceptions"),
+    })
+}
+
+fn parse_list_import_body(
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<(ImportListForm, bool), String> {
+    if body.len() > 2 * 1024 * 1024 {
+        return Err("Upload exceeds the 2 MB limit.".to_owned());
+    }
+    let content_type = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if let Some(boundary) = extract_multipart_boundary(content_type) {
+        let fields = parse_multipart_fields(body, &boundary)?;
+        let get_str = |k: &str| -> String {
+            fields
+                .get(k)
+                .map(|b| String::from_utf8_lossy(b).into_owned())
+                .unwrap_or_default()
+        };
+        let (raw_text, used_file) = if let Some(file_bytes) = fields.get("list_file") {
+            if !file_bytes.is_empty() {
+                let text = std::str::from_utf8(file_bytes)
+                    .map_err(|_| "Uploaded list file must be valid UTF-8 text.".to_owned())?;
+                (text.to_owned(), true)
+            } else {
+                (get_str("raw_text"), false)
+            }
+        } else {
+            (get_str("raw_text"), false)
+        };
+        return Ok((
+            ImportListForm {
+                csrf_token: get_str("csrf_token"),
+                id: get_str("id"),
+                category: get_str("category"),
+                license: {
+                    let lic = get_str("license");
+                    if lic.trim().is_empty() {
+                        "CC0-1.0".to_owned()
+                    } else {
+                        lic
+                    }
+                },
+                raw_text,
+                exceptions: get_str("exceptions"),
+            },
+            used_file,
+        ));
+    }
+    let form = parse_urlencoded_form(body)?;
+    Ok((form, false))
+}
+
 pub(crate) async fn import_list_submit(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
-    Form(form): Form<ImportListForm>,
+    body: axum::body::Bytes,
 ) -> Response {
     use kaaval_policy::lists::{ListCategory, ListMetadata};
+    let (form, used_file) = match parse_list_import_body(&headers, &body) {
+        Ok(pair) => pair,
+        Err(err) => {
+            let Some(session) = current_session(&state, &headers) else {
+                return Redirect::to("/login").into_response();
+            };
+            return render_lists_page(
+                &state,
+                &session,
+                "",
+                None,
+                Some(format!("Import rejected (previous list kept): {err}")),
+                StatusCode::BAD_REQUEST,
+            );
+        }
+    };
     let session = match validate_mutation(&state, &headers, &form.csrf_token) {
         Ok(s) => s,
         Err(resp) => return resp,
     };
+    if form.raw_text.trim().is_empty() {
+        return render_lists_page(
+            &state,
+            &session,
+            "",
+            None,
+            Some("Paste domain lines or choose a UTF-8 list file to import.".to_owned()),
+            StatusCode::BAD_REQUEST,
+        );
+    }
     let id = slugify_id(&form.id, "list");
     let category = match form.category.trim() {
         "adult" => ListCategory::AdultContent,
@@ -6356,7 +6571,11 @@ pub(crate) async fn import_list_submit(
             let meta = ListMetadata {
                 id: id.clone(),
                 category,
-                source_name: "dashboard-import".to_owned(),
+                source_name: if used_file {
+                    "dashboard-file-upload".to_owned()
+                } else {
+                    "dashboard-import".to_owned()
+                },
                 license: form.license.trim().to_owned(),
                 version: next_version,
                 updated_at_unix: now_unix,

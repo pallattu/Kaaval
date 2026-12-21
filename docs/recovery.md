@@ -28,7 +28,24 @@ When running two synchronized DNS nodes (for example, a Mac and a Linux machine)
 
 ## 3. Lost administrator password
 
-With local filesystem access on the host running Kaaval, password recovery can reset the local Argon2id password hash in SQLite and clear all active sessions (without exposing an unauthenticated reset route over the network).
+With local filesystem access on the host running Kaaval, reset the administrator password offline without exposing any unauthenticated reset route over the network:
+
+```sh
+read -rs -p "New Kaaval password: " KAAVAL_PW && echo
+printf '%s\n' "$KAAVAL_PW" | kaaval reset-password --config <path-to-config> --password-stdin
+unset KAAVAL_PW
+```
+
+What happens automatically:
+
+- The local Argon2id password hash in SQLite is replaced.
+- Every active dashboard session is ended immediately across both persisted storage and any running dashboard process (via the session epoch and local control socket).
+- Existing devices, profiles, rules, blocklists, and schedules stay untouched, and DNS filtering continues running without interruption.
+
+After resetting:
+
+1. Sign in again with the new password.
+2. On macOS, if you saved your previous dashboard password for Touch ID sign-in, click the Kaaval menu bar icon, open **Dashboard**, and update the stored password when macOS prompts you (or remove the old `dev.pallattu.kaaval.dashboard` entry in Keychain Access before saving the new one).
 
 ## 4. Returning to filtered DNS after recovery
 

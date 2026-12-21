@@ -18,6 +18,7 @@ pub const ADMIN_HASH_SETTING: &str = "admin_password_hash";
 
 /// SQLite settings key storing SHA-256-hashed active session records across restarts.
 pub const SESSIONS_SETTING: &str = "dashboard_sessions_v1";
+pub const SESSION_EPOCH_SETTING: &str = "dashboard_session_epoch_v1";
 
 /// One persisted session entry (stores only the SHA-256 hash of the session cookie token).
 #[derive(Clone, Debug, Eq, PartialEq)]

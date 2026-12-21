@@ -146,6 +146,15 @@ fn handle_command(state: &ControlState, command: &str) -> (String, bool) {
             state.active_revision.store(new_rev, Ordering::Relaxed);
             (format!("OK reloaded revision={new_rev}\n"), false)
         }
+        "CLEAR_SESSIONS" => {
+            if let Some(ref ws) = state.web_state {
+                ws.clear_persisted_sessions();
+                if let Ok(mut sessions) = ws.sessions.lock() {
+                    sessions.clear();
+                }
+            }
+            ("OK sessions_cleared\n".to_owned(), false)
+        }
         "STOP" => ("OK stopping\n".to_owned(), true),
         other => (format!("ERR unknown command '{other}'\n"), false),
     }

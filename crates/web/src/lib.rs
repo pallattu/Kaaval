@@ -156,6 +156,7 @@ pub struct WebState {
     pub activity_store: Option<Mutex<kaaval_storage::ActivityStore>>,
     pub node_id: String,
     pub sessions: Mutex<SessionStore>,
+    session_epoch: std::sync::atomic::AtomicU64,
     pub diagnostics: Mutex<DiagnosticsStore>,
     pub lists: Mutex<std::collections::BTreeMap<String, kaaval_policy::lists::ManagedList>>,
     pub clock: Arc<dyn Clock>,
@@ -319,6 +320,12 @@ impl WebState {
             .flatten()
             .map(|raw| security_store::deserialize_lists(&raw))
             .unwrap_or_default();
+        let initial_epoch = store
+            .get_setting(auth::SESSION_EPOCH_SETTING)
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0);
         let node_id = match store.get_setting("node_id_v1").ok().flatten() {
             Some(existing) if !existing.trim().is_empty() => existing,
             _ => {
@@ -333,6 +340,7 @@ impl WebState {
                     activity_store: None,
                     node_id: generated,
                     sessions: Mutex::new(SessionStore::new(session_ttl)),
+                    session_epoch: std::sync::atomic::AtomicU64::new(initial_epoch),
                     diagnostics: Mutex::new(DiagnosticsStore::default()),
                     lists: Mutex::new(initial_lists),
                     clock,
@@ -357,6 +365,7 @@ impl WebState {
             activity_store: None,
             node_id,
             sessions: Mutex::new(SessionStore::new(session_ttl)),
+            session_epoch: std::sync::atomic::AtomicU64::new(initial_epoch),
             diagnostics: Mutex::new(DiagnosticsStore::default()),
             lists: Mutex::new(initial_lists),
             clock,
@@ -559,22 +568,42 @@ impl WebState {
         }
     }
 
-    /// Clear all persisted session hashes (on password recovery or backup restore).
+    /// Clear all persisted session hashes and bump the epoch so other processes drop cached sessions.
     pub fn clear_persisted_sessions(&self) {
         if let Ok(mut store) = self.store.lock() {
+            let next_epoch = store
+                .get_setting(auth::SESSION_EPOCH_SETTING)
+                .ok()
+                .flatten()
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(0)
+                .saturating_add(1);
             let _ = store.set_setting(auth::SESSIONS_SETTING, "");
+            let _ = store.set_setting(auth::SESSION_EPOCH_SETTING, &next_epoch.to_string());
+            self.session_epoch
+                .store(next_epoch, std::sync::atomic::Ordering::SeqCst);
         }
     }
 
-    /// Offline administrator password recovery helper (clears all active sessions).
+    /// Offline administrator password recovery helper (clears all active sessions across processes).
     pub fn reset_admin_password(&self, new_password: &str) -> Result<(), String> {
         let hash = hash_password(new_password)?;
         let mut store = self.store.lock().map_err(|_| "store lock poisoned")?;
+        let next_epoch = store
+            .get_setting(auth::SESSION_EPOCH_SETTING)
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0)
+            .saturating_add(1);
         store
             .set_setting(ADMIN_HASH_SETTING, &hash)
             .map_err(|e| e.to_string())?;
         let _ = store.set_setting(auth::SESSIONS_SETTING, "");
+        let _ = store.set_setting(auth::SESSION_EPOCH_SETTING, &next_epoch.to_string());
         drop(store);
+        self.session_epoch
+            .store(next_epoch, std::sync::atomic::Ordering::SeqCst);
         if let Ok(mut sessions) = self.sessions.lock() {
             sessions.clear();
         }
@@ -891,6 +920,27 @@ fn current_session(state: &WebState, headers: &HeaderMap) -> Option<Session> {
     let cookie = headers.get(header::COOKIE).and_then(|v| v.to_str().ok());
     let token = extract_session_cookie(cookie)?;
     let now = state.clock.now();
+    // Evict in-memory sessions if another process (for example `kaaval reset-password`)
+    // bumped the persisted session epoch (NK-1026).
+    let db_epoch = state
+        .store
+        .lock()
+        .ok()
+        .and_then(|s| s.get_setting(auth::SESSION_EPOCH_SETTING).ok().flatten())
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0);
+    if db_epoch
+        != state
+            .session_epoch
+            .load(std::sync::atomic::Ordering::SeqCst)
+    {
+        state
+            .session_epoch
+            .store(db_epoch, std::sync::atomic::Ordering::SeqCst);
+        if let Ok(mut sessions) = state.sessions.lock() {
+            sessions.clear();
+        }
+    }
     if let Some(sess) = state.sessions.lock().ok()?.get(&token, now) {
         return Some(sess);
     }
@@ -4325,5 +4375,211 @@ mod tests {
             rt_restored.device_registry.unknown_policy(),
             rt_startup.device_registry.unknown_policy()
         );
+    }
+
+    #[tokio::test]
+    async fn separate_process_password_reset_invalidates_running_dashboard_sessions() {
+        let tmp = std::env::temp_dir().join(format!(
+            "kaaval-reset-epoch-{}.db",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let store_daemon = Store::open(&tmp).unwrap();
+        let daemon_state = Arc::new(WebState::new(store_daemon, DEFAULT_SESSION_TTL, false));
+        daemon_state
+            .reset_admin_password("old-password-1234")
+            .unwrap();
+        let rule = Rule {
+            id: RuleId::new("keep-me").unwrap(),
+            scope: RuleScope::Household,
+            pattern: DomainPattern::parse("keep.example").unwrap(),
+            action: Action::Block,
+            note: None,
+        };
+        daemon_state
+            .store
+            .lock()
+            .unwrap()
+            .upsert_rule(rule)
+            .unwrap();
+
+        // Simulate two signed-in clients whose sessions live in memory and SQLite.
+        let now = daemon_state.clock.now();
+        let sess_a = daemon_state.sessions.lock().unwrap().create(now);
+        let sess_b = daemon_state.sessions.lock().unwrap().create(now);
+        daemon_state.persist_session(&sess_a);
+        daemon_state.persist_session(&sess_b);
+        let cookie_a = format!("{}={}", auth::SESSION_COOKIE_NAME, sess_a.id);
+        let cookie_b = format!("{}={}", auth::SESSION_COOKIE_NAME, sess_b.id);
+
+        let app = build_router(Arc::clone(&daemon_state));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let ok_a = raw_http(
+            addr,
+            &format!(
+                "GET / HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie_a}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(ok_a.starts_with("HTTP/1.1 200"));
+
+        // Separate process opens the same SQLite DB and resets the password.
+        let cli_store = Store::open(&tmp).unwrap();
+        let cli_state = WebState::new(cli_store, DEFAULT_SESSION_TTL, false);
+        cli_state.reset_admin_password("new-password-5678").unwrap();
+
+        // Both previously signed-in clients are redirected to /login immediately.
+        for c in [&cookie_a, &cookie_b] {
+            let resp = raw_http(
+                addr,
+                &format!(
+                    "GET / HTTP/1.1\r\nHost: {addr}\r\nCookie: {c}\r\nConnection: close\r\n\r\n"
+                ),
+            )
+            .await;
+            assert!(
+                resp.starts_with("HTTP/1.1 303") && resp.contains("/login"),
+                "expected redirect to /login, got: {resp}"
+            );
+        }
+
+        // Old password fails, new password succeeds, and existing rules survive.
+        let hash = daemon_state
+            .store
+            .lock()
+            .unwrap()
+            .get_setting(ADMIN_HASH_SETTING)
+            .unwrap()
+            .unwrap();
+        assert!(!verify_password("old-password-1234", &hash));
+        assert!(verify_password("new-password-5678", &hash));
+        let snap = daemon_state
+            .store
+            .lock()
+            .unwrap()
+            .load_active_snapshot()
+            .unwrap();
+        assert_eq!(snap.rules().len(), 1);
+
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[tokio::test]
+    async fn lists_multipart_file_upload_validates_rejects_bad_and_rolls_back() {
+        let store = Store::open_in_memory().unwrap();
+        let state = Arc::new(WebState::new(store, DEFAULT_SESSION_TTL, false));
+        state.reset_admin_password("correct-horse-battery").unwrap();
+        let session = state.sessions.lock().unwrap().create(state.clock.now());
+        let cookie = format!("{}={}", auth::SESSION_COOKIE_NAME, session.id);
+        let csrf = session.csrf_token;
+        let app = build_router(Arc::clone(&state));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let boundary = "----KaavalTestBoundary";
+        let multipart = |id: &str, file_bytes: &[u8]| -> Vec<u8> {
+            let mut out = Vec::new();
+            let push_field = |buf: &mut Vec<u8>, name: &str, val: &str| {
+                buf.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+                buf.extend_from_slice(
+                    format!("Content-Disposition: form-data; name=\"{name}\"\r\n\r\n{val}\r\n")
+                        .as_bytes(),
+                );
+            };
+            push_field(&mut out, "csrf_token", &csrf);
+            push_field(&mut out, "id", id);
+            push_field(&mut out, "category", "adult");
+            push_field(&mut out, "license", "CC0-1.0");
+            push_field(&mut out, "raw_text", "");
+            push_field(&mut out, "exceptions", "");
+            out.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+            out.extend_from_slice(
+                b"Content-Disposition: form-data; name=\"list_file\"; filename=\"syn.txt\"\r\nContent-Type: text/plain\r\n\r\n",
+            );
+            out.extend_from_slice(file_bytes);
+            out.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+            out
+        };
+        let post_multipart = |payload: Vec<u8>| {
+            let cookie_hdr = cookie.clone();
+            async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+                let hdr = format!(
+                    "POST /lists HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie_hdr}\r\nContent-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    payload.len()
+                );
+                stream.write_all(hdr.as_bytes()).await.unwrap();
+                stream.write_all(&payload).await.unwrap();
+                let mut buf = Vec::new();
+                stream.read_to_end(&mut buf).await.unwrap();
+                String::from_utf8_lossy(&buf).into_owned()
+            }
+        };
+
+        // Upload v1 via file picker.
+        let r1 = post_multipart(multipart("syn-upload", b"0.0.0.0 first.test\n")).await;
+        assert!(r1.starts_with("HTTP/1.1 200"));
+        assert!(r1.contains("v1"));
+        {
+            let map = state.lists.lock().unwrap();
+            let active = map.get("syn-upload").unwrap().active().unwrap();
+            assert_eq!(active.metadata.source_name, "dashboard-file-upload");
+            assert!(active.matches(&kaaval_core::DomainName::parse("first.test").unwrap()));
+        }
+
+        // Upload v2 via file picker.
+        let r2 = post_multipart(multipart("syn-upload", b"second.test\n")).await;
+        assert!(r2.starts_with("HTTP/1.1 200"));
+        assert!(r2.contains("v2"));
+
+        // Upload invalid UTF-8 bytes: rejected with 400 and v2 stays active.
+        let bad = post_multipart(multipart("syn-upload", &[0xff, 0xfe, 0xfd])).await;
+        assert!(bad.starts_with("HTTP/1.1 400"));
+        assert!(bad.contains("valid UTF-8"));
+        let active_v2 = state
+            .lists
+            .lock()
+            .unwrap()
+            .get("syn-upload")
+            .unwrap()
+            .active()
+            .unwrap()
+            .clone();
+        assert_eq!(active_v2.metadata.version, 2);
+        assert!(active_v2.matches(&kaaval_core::DomainName::parse("second.test").unwrap()));
+
+        // Roll back to v1 cleanly.
+        let rb_body = format!("csrf_token={csrf}&id=syn-upload");
+        let rb = raw_http(
+            addr,
+            &format!(
+                "POST /lists/rollback HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{rb_body}",
+                rb_body.len()
+            ),
+        )
+        .await;
+        assert!(rb.starts_with("HTTP/1.1 200"));
+        let active_v1 = state
+            .lists
+            .lock()
+            .unwrap()
+            .get("syn-upload")
+            .unwrap()
+            .active()
+            .unwrap()
+            .clone();
+        assert_eq!(active_v1.metadata.version, 1);
+        assert!(active_v1.matches(&kaaval_core::DomainName::parse("first.test").unwrap()));
     }
 }
