@@ -4,6 +4,7 @@ set -euo pipefail
 # Independent DNS watchdog for Kaaval (NK-1007).
 # Checks whether Kaaval still owns host DNS and distinguishes a local resolver
 # failure (hang/stop) from an upstream outage before taking safe recovery action.
+# Respects `outage_policy = recover|strict` in kaaval.conf (default: recover).
 #
 # Usage:
 #   dns-watchdog.sh --service <name> --backup-file <path> [--config <kaaval.conf>] [--probe-domain <domain>] [--auto-recover]
@@ -40,35 +41,52 @@ if [[ -z "$BACKUP_FILE" ]]; then
 fi
 
 UPSTREAM_IP=""
+OUTAGE_POLICY="recover"
 if [[ -n "$CONFIG_PATH" && -f "$CONFIG_PATH" ]]; then
-  UPSTREAM_IP="$(python3 - "$CONFIG_PATH" <<'PY'
+  read -r UPSTREAM_IP OUTAGE_POLICY <<< "$(python3 - "$CONFIG_PATH" <<'PY'
 import ipaddress, sys
 path = sys.argv[1]
+upstream = "-"
+policy = "recover"
 with open(path, "r", encoding="utf-8") as fh:
     for raw in fh:
         line = raw.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
         k, v = [p.strip() for p in line.split("=", 1)]
-        if k == "upstream":
+        if k == "upstream" and upstream == "-":
             first = v.split(",", 1)[0].strip()
             host = first.rsplit(":", 1)[0].strip().strip("[]") if ":" in first else first
             try:
                 ipaddress.ip_address(host)
-                print(host)
+                upstream = host
             except ValueError:
                 pass
-            break
+        elif k == "outage_policy":
+            val = v.lower()
+            if val in ("strict", "fail_closed", "keep_filtering"):
+                policy = "strict"
+            elif val in ("recover", "fail_open", "auto_restore"):
+                policy = "recover"
+print(f"{upstream} {policy}")
 PY
 )"
+  if [[ "$UPSTREAM_IP" == "-" ]]; then
+    UPSTREAM_IP=""
+  fi
 fi
 
 ARGS=(healthcheck --service "$SERVICE" --backup-file "$BACKUP_FILE" --probe-domain "$PROBE_DOMAIN")
 if [[ -n "$UPSTREAM_IP" ]]; then
   ARGS+=(--upstream "$UPSTREAM_IP")
 fi
-if [[ "$AUTO_RECOVER" -eq 1 ]]; then
+if [[ "$AUTO_RECOVER" -eq 1 && "$OUTAGE_POLICY" != "strict" ]]; then
   ARGS+=(--auto-recover)
 fi
 
-exec "$HELPER" "${ARGS[@]}"
+RC=0
+"$HELPER" "${ARGS[@]}" || RC=$?
+if [[ "$RC" -eq 4 && "$AUTO_RECOVER" -eq 1 && "$OUTAGE_POLICY" == "strict" ]]; then
+  echo "outage_policy=strict: keeping DNS filtering active; restore manually if needed." >&2
+fi
+exit "$RC"

@@ -2,19 +2,21 @@
 set -euo pipefail
 
 # Install or upgrade the Kaaval macOS LaunchDaemon with preflight checks,
-# live DNS lookup verification, and automatic rollback on failure (NK-1004, NK-1007).
-
-if [[ "${EUID}" -ne 0 ]]; then
-  echo "Please run with sudo:"
-  echo "  sudo $0"
-  exit 1
-fi
+# migration preview, live DNS lookup verification, optional watchdog scheduling,
+# and automatic rollback on failure (NK-1004, NK-1007).
 
 MIGRATE_HOUSEHOLD=0
+PREVIEW_ONLY=0
+INSTALL_WATCHDOG=0
+DNS_SERVICE="${KAAVAL_DNS_SERVICE:-Wi-Fi}"
 PROBE_DOMAIN="${KAAVAL_PROBE_DOMAIN:-example.com}"
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --migrate-household) MIGRATE_HOUSEHOLD=1; shift ;;
+    --preview) PREVIEW_ONLY=1; shift ;;
+    --install-watchdog) INSTALL_WATCHDOG=1; shift ;;
+    --service) DNS_SERVICE="${2:-Wi-Fi}"; shift 2 ;;
     --probe-domain) PROBE_DOMAIN="${2:-example.com}"; shift 2 ;;
     *)
       echo "Unknown option: $1" >&2
@@ -23,24 +25,36 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-TARGET_USER="${SUDO_USER:-${KAAVAL_USER:-}}"
+if [[ "$PREVIEW_ONLY" -eq 0 && "$(id -u)" -ne 0 ]]; then
+  echo "Please run with sudo:" >&2
+  echo "  sudo $0" >&2
+  exit 1
+fi
+
+TARGET_USER="${SUDO_USER:-${KAAVAL_USER:-$(id -un)}}"
 if [[ -z "$TARGET_USER" ]]; then
   echo "Could not determine invoking user (SUDO_USER/KAAVAL_USER is empty)." >&2
   exit 1
 fi
 
-TARGET_HOME="$(dscl . -read "/Users/$TARGET_USER" NFSHomeDirectory | awk '{print $2}')"
-if [[ -z "$TARGET_HOME" || ! -d "$TARGET_HOME" ]]; then
-  echo "Could not locate home directory for user '$TARGET_USER'." >&2
-  exit 1
+APP_DIR="${KAAVAL_APP_DIR:-}"
+if [[ -z "$APP_DIR" ]]; then
+  TARGET_HOME="$(dscl . -read "/Users/$TARGET_USER" NFSHomeDirectory | awk '{print $2}')"
+  if [[ -z "$TARGET_HOME" || ! -d "$TARGET_HOME" ]]; then
+    echo "Could not locate home directory for user '$TARGET_USER'." >&2
+    exit 1
+  fi
+  APP_DIR="$TARGET_HOME/Library/Application Support/Kaaval"
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-APP_DIR="$TARGET_HOME/Library/Application Support/Kaaval"
 CONFIG_PATH="$APP_DIR/kaaval.conf"
-PLIST_DEST="/Library/LaunchDaemons/dev.pallattu.kaaval.plist"
-BIN_DEST="/usr/local/bin/kaaval"
+PLIST_DEST="${KAAVAL_PLIST_DEST:-/Library/LaunchDaemons/dev.pallattu.kaaval.plist}"
+WATCHDOG_PLIST="${KAAVAL_WATCHDOG_PLIST:-/Library/LaunchDaemons/dev.pallattu.kaaval-watchdog.plist}"
+BIN_DEST="${KAAVAL_BIN_DEST:-/usr/local/bin/kaaval}"
+WATCHDOG_DEST="${KAAVAL_WATCHDOG_DEST:-/usr/local/libexec/kaaval/dns-watchdog.sh}"
+HELPER_DEST="${KAAVAL_HELPER_DEST:-/usr/local/libexec/kaaval/host-dns.sh}"
 
 if [[ -x "$SCRIPT_DIR/kaaval" ]]; then
   BIN_SRC="$SCRIPT_DIR/kaaval"
@@ -53,14 +67,6 @@ else
   exit 1
 fi
 
-if [[ ! -f "$CONFIG_PATH" ]]; then
-  echo "Initializing default household config at '$CONFIG_PATH'..."
-  mkdir -p "$APP_DIR"
-  chown "$TARGET_USER" "$APP_DIR"
-  su - "$TARGET_USER" -c "\"$BIN_SRC\" init --dir \"$APP_DIR\" --household"
-fi
-
-# Inspect configured listen address and port so local-only (5354) vs household (53) is explicit.
 read_listen_info() {
   python3 - "$1" <<'PY'
 import sys
@@ -83,7 +89,85 @@ print(f"{ip} {port}")
 PY
 }
 
+if [[ "$PREVIEW_ONLY" -eq 1 ]]; then
+  echo "Install preview:"
+  echo "  Binary: $BIN_SRC -> $BIN_DEST"
+  echo "  Config: $CONFIG_PATH"
+  echo "  LaunchDaemon: $PLIST_DEST"
+  if [[ "$INSTALL_WATCHDOG" -eq 1 ]]; then
+    echo "  Watchdog: $WATCHDOG_PLIST (checks DNS every 60s)"
+  fi
+  if [[ -f "$CONFIG_PATH" ]]; then
+    read -r LISTEN_IP LISTEN_PORT <<< "$(read_listen_info "$CONFIG_PATH")"
+    if [[ "$LISTEN_PORT" == "53" ]]; then
+      echo "  Mode: household DNS on port 53 (probe ${LISTEN_IP}:${LISTEN_PORT})"
+    else
+      echo "  Mode: local-only DNS on port $LISTEN_PORT (pass --migrate-household to move to port 53)"
+    fi
+  else
+    echo "  Mode: fresh household config on 0.0.0.0:53"
+  fi
+  if pgrep -f "kaaval start" >/dev/null 2>&1; then
+    echo "  Note: an existing kaaval process is running; quit the menu bar app resolver before switching to the background service to avoid port conflicts."
+  fi
+  exit 0
+fi
+
+if [[ ! -f "$CONFIG_PATH" ]]; then
+  echo "Initializing default household config at '$CONFIG_PATH'..."
+  mkdir -p "$APP_DIR"
+  chown "$TARGET_USER" "$APP_DIR" 2>/dev/null || true
+  su - "$TARGET_USER" -c "\"$BIN_SRC\" init --dir \"$APP_DIR\" --household"
+fi
+
 read -r LISTEN_IP LISTEN_PORT <<< "$(read_listen_info "$CONFIG_PATH")"
+
+if pgrep -f "kaaval start" >/dev/null 2>&1; then
+  echo "Note: an existing 'kaaval start' process is running; if it binds the same port, LaunchDaemon verification will roll back safely."
+fi
+
+# Save rollback snapshot BEFORE migrating config or replacing binary/plist (NK-1004).
+ROLLBACK_DIR="$(mktemp -d /tmp/kaaval-install-rollback.XXXXXX)"
+chmod 700 "$ROLLBACK_DIR"
+HAD_OLD_BIN=0
+HAD_OLD_PLIST=0
+if [[ -f "$BIN_DEST" ]]; then
+  cp -p "$BIN_DEST" "$ROLLBACK_DIR/kaaval"
+  HAD_OLD_BIN=1
+fi
+if [[ -f "$PLIST_DEST" ]]; then
+  cp -p "$PLIST_DEST" "$ROLLBACK_DIR/dev.pallattu.kaaval.plist"
+  HAD_OLD_PLIST=1
+fi
+cp -p "$CONFIG_PATH" "$ROLLBACK_DIR/kaaval.conf"
+
+cleanup_rollback() {
+  rm -rf "$ROLLBACK_DIR"
+}
+
+perform_rollback() {
+  echo "Rolling back to previous Kaaval binary and settings..." >&2
+  launchctl bootout system/dev.pallattu.kaaval >/dev/null 2>&1 || true
+  if [[ "$HAD_OLD_BIN" -eq 1 ]]; then
+    install -m 0755 "$ROLLBACK_DIR/kaaval" "$BIN_DEST"
+  else
+    rm -f "$BIN_DEST"
+  fi
+  if [[ "$HAD_OLD_PLIST" -eq 1 ]]; then
+    cp -p "$ROLLBACK_DIR/dev.pallattu.kaaval.plist" "$PLIST_DEST"
+  else
+    rm -f "$PLIST_DEST"
+  fi
+  cp -p "$ROLLBACK_DIR/kaaval.conf" "$CONFIG_PATH"
+  chown "$TARGET_USER" "$CONFIG_PATH" 2>/dev/null || true
+  if [[ "$HAD_OLD_PLIST" -eq 1 ]]; then
+    launchctl bootstrap system "$PLIST_DEST" >/dev/null 2>&1 || true
+    launchctl kickstart -k system/dev.pallattu.kaaval >/dev/null 2>&1 || true
+  fi
+  cleanup_rollback
+}
+
+trap 'echo "Install failed; attempting rollback..." >&2; perform_rollback' ERR
 
 if [[ "$LISTEN_PORT" != "53" ]]; then
   echo "Note: '$CONFIG_PATH' currently uses local-only DNS port $LISTEN_PORT (not standard port 53)."
@@ -118,7 +202,7 @@ for k, v in updates.items():
         out.append(v)
 open(path, "w", encoding="utf-8").write("\n".join(out) + "\n")
 PY
-    chown "$TARGET_USER" "$CONFIG_PATH"
+    chown "$TARGET_USER" "$CONFIG_PATH" 2>/dev/null || true
     read -r LISTEN_IP LISTEN_PORT <<< "$(read_listen_info "$CONFIG_PATH")"
   else
     echo "Other phones/TVs cannot use port $LISTEN_PORT. Re-run with --migrate-household to switch to port 53."
@@ -133,8 +217,8 @@ verify_live_dns() {
   local port="$2"
   local domain="$3"
   if ! command -v dig >/dev/null 2>&1; then
-    echo "Warning: dig not found; skipping live DNS query verification." >&2
-    return 0
+    echo "UNVERIFIED_NO_DIG"
+    return 2
   fi
   local attempt out rc
   for attempt in $(seq 1 10); do
@@ -149,54 +233,12 @@ verify_live_dns() {
   return 1
 }
 
-# Save rollback snapshot of previous working binary, plist, and config.
-ROLLBACK_DIR="$(mktemp -d /tmp/kaaval-install-rollback.XXXXXX)"
-chmod 700 "$ROLLBACK_DIR"
-HAD_OLD_BIN=0
-HAD_OLD_PLIST=0
-if [[ -f "$BIN_DEST" ]]; then
-  cp -p "$BIN_DEST" "$ROLLBACK_DIR/kaaval"
-  HAD_OLD_BIN=1
-fi
-if [[ -f "$PLIST_DEST" ]]; then
-  cp -p "$PLIST_DEST" "$ROLLBACK_DIR/dev.pallattu.kaaval.plist"
-  HAD_OLD_PLIST=1
-fi
-cp -p "$CONFIG_PATH" "$ROLLBACK_DIR/kaaval.conf"
-
-cleanup_rollback() {
-  rm -rf "$ROLLBACK_DIR"
-}
-
-perform_rollback() {
-  echo "Rolling back to previous Kaaval binary and settings..." >&2
-  launchctl bootout system/dev.pallattu.kaaval >/dev/null 2>&1 || true
-  if [[ "$HAD_OLD_BIN" -eq 1 ]]; then
-    install -m 0755 -o root -g wheel "$ROLLBACK_DIR/kaaval" "$BIN_DEST"
-  else
-    rm -f "$BIN_DEST"
-  fi
-  if [[ "$HAD_OLD_PLIST" -eq 1 ]]; then
-    cp -p "$ROLLBACK_DIR/dev.pallattu.kaaval.plist" "$PLIST_DEST"
-  else
-    rm -f "$PLIST_DEST"
-  fi
-  cp -p "$ROLLBACK_DIR/kaaval.conf" "$CONFIG_PATH"
-  chown "$TARGET_USER" "$CONFIG_PATH"
-  if [[ "$HAD_OLD_PLIST" -eq 1 ]]; then
-    launchctl bootstrap system "$PLIST_DEST" >/dev/null 2>&1 || true
-    launchctl kickstart -k system/dev.pallattu.kaaval >/dev/null 2>&1 || true
-  fi
-  cleanup_rollback
-}
-
-trap 'echo "Install failed; attempting rollback..." >&2; perform_rollback' ERR
-
 echo "Installing binary to $BIN_DEST..."
-mkdir -p /usr/local/bin
-install -m 0755 -o root -g wheel "$BIN_SRC" "$BIN_DEST"
+mkdir -p "$(dirname "$BIN_DEST")"
+install -m 0755 "$BIN_SRC" "$BIN_DEST"
 
 echo "Writing LaunchDaemon plist to $PLIST_DEST..."
+mkdir -p "$(dirname "$PLIST_DEST")"
 cat > "$PLIST_DEST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -229,7 +271,6 @@ cat > "$PLIST_DEST" <<EOF
 </dict>
 </plist>
 EOF
-chown root:wheel "$PLIST_DEST"
 chmod 0644 "$PLIST_DEST"
 plutil -lint "$PLIST_DEST"
 
@@ -239,12 +280,71 @@ launchctl bootstrap system "$PLIST_DEST"
 launchctl kickstart -k system/dev.pallattu.kaaval
 
 echo "Verifying live DNS lookup on ${LISTEN_IP}:${LISTEN_PORT}..."
-verify_live_dns "$LISTEN_IP" "$LISTEN_PORT" "$PROBE_DOMAIN"
+VERIFY_RC=0
+verify_live_dns "$LISTEN_IP" "$LISTEN_PORT" "$PROBE_DOMAIN" || VERIFY_RC=$?
+if [[ "$VERIFY_RC" -eq 1 ]]; then
+  false
+fi
+
+if [[ "$INSTALL_WATCHDOG" -eq 1 ]]; then
+  HELPER_SRC=""
+  WATCHDOG_SRC=""
+  for cand in "$SCRIPT_DIR/host-dns.sh" "$SCRIPT_DIR/../helpers/host-dns.sh"; do
+    [[ -x "$cand" ]] && HELPER_SRC="$cand" && break
+  done
+  for cand in "$SCRIPT_DIR/dns-watchdog.sh" "$SCRIPT_DIR/../helpers/dns-watchdog.sh"; do
+    [[ -x "$cand" ]] && WATCHDOG_SRC="$cand" && break
+  done
+  if [[ -n "$HELPER_SRC" && -n "$WATCHDOG_SRC" ]]; then
+    mkdir -p "$(dirname "$WATCHDOG_DEST")" "$(dirname "$HELPER_DEST")"
+    install -m 0755 "$HELPER_SRC" "$HELPER_DEST"
+    install -m 0755 "$WATCHDOG_SRC" "$WATCHDOG_DEST"
+    mkdir -p "$(dirname "$WATCHDOG_PLIST")"
+    cat > "$WATCHDOG_PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>dev.pallattu.kaaval-watchdog</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>${WATCHDOG_DEST}</string>
+        <string>--service</string>
+        <string>${DNS_SERVICE}</string>
+        <string>--backup-file</string>
+        <string>${APP_DIR}/dns-backup.json</string>
+        <string>--config</string>
+        <string>${CONFIG_PATH}</string>
+        <string>--auto-recover</string>
+    </array>
+    <key>StartInterval</key>
+    <integer>60</integer>
+    <key>RunAtLoad</key>
+    <false/>
+    <key>StandardOutPath</key>
+    <string>/var/log/kaaval-watchdog.out.log</string>
+    <key>StandardErrorPath</key>
+    <string>/var/log/kaaval-watchdog.err.log</string>
+</dict>
+</plist>
+EOF
+    chmod 0644 "$WATCHDOG_PLIST"
+    plutil -lint "$WATCHDOG_PLIST"
+    launchctl bootout system/dev.pallattu.kaaval-watchdog >/dev/null 2>&1 || true
+    launchctl bootstrap system "$WATCHDOG_PLIST"
+    echo "Installed independent DNS watchdog (dev.pallattu.kaaval-watchdog, every 60s)."
+  else
+    echo "Warning: watchdog helper scripts not found; skipping watchdog LaunchDaemon install." >&2
+  fi
+fi
 
 trap - ERR
 cleanup_rollback
 
-if [[ "$LISTEN_PORT" == "53" ]]; then
+if [[ "$VERIFY_RC" -eq 2 ]]; then
+  echo "Installed (live DNS lookup unverified: dig not found)."
+elif [[ "$LISTEN_PORT" == "53" ]]; then
   echo "Ready (household DNS verified on port 53)!"
 else
   echo "Ready (local-only DNS verified on ${LISTEN_IP}:${LISTEN_PORT}; not listening on household port 53)."

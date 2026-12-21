@@ -5,16 +5,16 @@ set -euo pipefail
 # Checks active DNS ownership first, restores and verifies managed DNS before unloading,
 # and keeps the resolver running if recovery fails.
 
-if [[ "${EUID}" -ne 0 ]]; then
-  echo "Please run with sudo:"
-  echo "  sudo $0"
+if [[ "$(id -u)" -ne 0 ]]; then
+  echo "Please run with sudo:" >&2
+  echo "  sudo $0" >&2
   exit 1
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-PLIST_DEST="/Library/LaunchDaemons/dev.pallattu.kaaval.plist"
-WATCHDOG_PLIST="/Library/LaunchDaemons/dev.pallattu.kaaval-watchdog.plist"
-BIN_DEST="/usr/local/bin/kaaval"
+PLIST_DEST="${KAAVAL_PLIST_DEST:-/Library/LaunchDaemons/dev.pallattu.kaaval.plist}"
+WATCHDOG_PLIST="${KAAVAL_WATCHDOG_PLIST:-/Library/LaunchDaemons/dev.pallattu.kaaval-watchdog.plist}"
+BIN_DEST="${KAAVAL_BIN_DEST:-/usr/local/bin/kaaval}"
 HOST_DNS_HELPER="${KAAVAL_HOST_DNS_HELPER:-}"
 if [[ -z "$HOST_DNS_HELPER" ]]; then
   if [[ -x "$SCRIPT_DIR/host-dns.sh" ]]; then
@@ -25,14 +25,13 @@ if [[ -z "$HOST_DNS_HELPER" ]]; then
 fi
 
 TARGET_USER="${SUDO_USER:-${KAAVAL_USER:-}}"
-APP_DIR=""
-if [[ -n "$TARGET_USER" ]]; then
+APP_DIR="${KAAVAL_APP_DIR:-}"
+if [[ -z "$APP_DIR" && -n "$TARGET_USER" ]]; then
   TARGET_HOME="$(dscl . -read "/Users/$TARGET_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}' || true)"
   if [[ -n "$TARGET_HOME" && -d "$TARGET_HOME" ]]; then
     APP_DIR="$TARGET_HOME/Library/Application Support/Kaaval"
   fi
 fi
-APP_DIR="${KAAVAL_APP_DIR:-$APP_DIR}"
 BACKUP_FILE=""
 if [[ -n "$APP_DIR" ]]; then
   if [[ -f "$APP_DIR/dns-backup.json" ]]; then
@@ -53,7 +52,7 @@ if [[ -n "$BACKUP_FILE" ]]; then
     exit 1
   fi
   own_rc=0
-  own_state="$("$HOST_DNS_HELPER" is-owned --service "$DEFAULT_SERVICE" --backup-file "$BACKUP_FILE" 2>/dev/null || own_rc=$?)"
+  own_state="$("$HOST_DNS_HELPER" is-owned --service "$DEFAULT_SERVICE" --backup-file "$BACKUP_FILE" 2>/dev/null)" || own_rc=$?
   if [[ "$own_rc" -eq 0 && "$own_state" == "owned" ]]; then
     echo "Kaaval currently manages DNS settings; restoring and verifying original DNS before removal..."
     if ! "$HOST_DNS_HELPER" restore-if-owned --service "$DEFAULT_SERVICE" --backup-file "$BACKUP_FILE" --probe-domain "$PROBE_DOMAIN"; then

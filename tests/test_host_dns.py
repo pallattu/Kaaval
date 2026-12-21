@@ -17,6 +17,8 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HOST_DNS = REPO_ROOT / "packaging" / "helpers" / "host-dns.sh"
 WATCHDOG = REPO_ROOT / "packaging" / "helpers" / "dns-watchdog.sh"
+INSTALL_MACOS = REPO_ROOT / "packaging" / "launchd" / "install-macos.sh"
+UNINSTALL_MACOS = REPO_ROOT / "packaging" / "launchd" / "uninstall-macos.sh"
 
 
 def _write_exec(path: Path, body: str) -> None:
@@ -374,6 +376,175 @@ class HostDnsRegressionTests(unittest.TestCase):
             rno = env.run_helper("restore-if-owned", "--service", "Wi-Fi", "--backup-file", str(backup))
             self.assertEqual(rno.returncode, 0)
             self.assertEqual(env.load()["macos_services"]["Wi-Fi"], ["198.51.100.77"])
+
+    def test_nk1007_watchdog_respects_strict_outage_policy_without_log_spam(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            env = FakeDnsEnv(tmp, "Darwin")
+            backup = tmp / "dns-backup.json"
+            cfg = tmp / "kaaval.conf"
+            cfg.write_text("upstream = 9.9.9.9:53\noutage_policy = strict\n", encoding="utf-8")
+            self.assertEqual(env.run_helper("apply", "--service", "Wi-Fi", "--dns", "127.0.0.1", "--backup-file", str(backup)).returncode, 0)
+
+            # Healthy state must stay quiet even under strict policy.
+            wd_ok = env.run_watchdog("--service", "Wi-Fi", "--backup-file", str(backup), "--config", str(cfg), "--auto-recover")
+            self.assertEqual(wd_ok.returncode, 0)
+            self.assertEqual(wd_ok.stderr, "")
+
+            # Local fault under strict policy keeps filtering active (exit 4).
+            env.update(dig_by_server={"127.0.0.1": "timeout", "9.9.9.9": "ok"})
+            wd_strict = env.run_watchdog("--service", "Wi-Fi", "--backup-file", str(backup), "--config", str(cfg), "--auto-recover")
+            self.assertEqual(wd_strict.returncode, 4)
+            self.assertIn("outage_policy=strict", wd_strict.stderr)
+            self.assertEqual(env.load()["macos_services"]["Wi-Fi"], ["127.0.0.1"])
+            self.assertTrue(backup.exists())
+
+    def test_nk1003_uninstall_restores_before_unload_and_aborts_on_restore_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            env = FakeDnsEnv(tmp, "Darwin")
+            _write_exec(env.bin_dir / "launchctl", f"#!/usr/bin/env bash\necho \"launchctl $*\" >> '{env.calls_file}'\nexit 0\n")
+            _write_exec(env.bin_dir / "dscl", "#!/usr/bin/env bash\nexit 1\n")
+
+            app_dir = tmp / "app"
+            app_dir.mkdir()
+            plist = tmp / "dev.pallattu.kaaval.plist"
+            watchdog_plist = tmp / "dev.pallattu.kaaval-watchdog.plist"
+            bin_dest = tmp / "kaaval-bin"
+            plist.write_text("plist", encoding="utf-8")
+            watchdog_plist.write_text("wd", encoding="utf-8")
+            bin_dest.write_text("bin", encoding="utf-8")
+            backup = app_dir / "dns-backup.json"
+
+            self.assertEqual(env.run_helper("apply", "--service", "Wi-Fi", "--dns", "127.0.0.1", "--backup-file", str(backup)).returncode, 0)
+            env.calls_file.write_text("", encoding="utf-8")
+
+            base_env = env.env()
+            base_env.update({
+                "KAAVAL_APP_DIR": str(app_dir),
+                "KAAVAL_PLIST_DEST": str(plist),
+                "KAAVAL_WATCHDOG_PLIST": str(watchdog_plist),
+                "KAAVAL_BIN_DEST": str(bin_dest),
+                "KAAVAL_HOST_DNS_HELPER": str(HOST_DNS),
+            })
+
+            # If restore fails, uninstall must abort and leave resolver files intact.
+            env.update(dig_system="servfail")
+            fail_res = subprocess.run(["bash", str(UNINSTALL_MACOS)], env=base_env, text=True, capture_output=True, check=False)
+            self.assertNotEqual(fail_res.returncode, 0)
+            self.assertTrue(plist.exists())
+            self.assertTrue(bin_dest.exists())
+            self.assertNotIn("launchctl bootout system/dev.pallattu.kaaval", env.calls_file.read_text(encoding="utf-8"))
+
+            # When restore succeeds, DNS is restored BEFORE launchctl bootout runs.
+            env.update(dig_system="ok", macos_services={"Wi-Fi": ["127.0.0.1"]})
+            env.calls_file.write_text("", encoding="utf-8")
+            ok_res = subprocess.run(["bash", str(UNINSTALL_MACOS)], env=base_env, text=True, capture_output=True, check=False)
+            self.assertEqual(ok_res.returncode, 0, ok_res.stderr)
+            self.assertEqual(env.load()["macos_services"]["Wi-Fi"], ["192.0.2.53"])
+            self.assertFalse(plist.exists())
+            self.assertFalse(watchdog_plist.exists())
+            self.assertFalse(bin_dest.exists())
+            self.assertIn("router DHCP DNS", ok_res.stdout)
+            calls = env.calls_file.read_text(encoding="utf-8")
+            self.assertLess(calls.index("networksetup -setdnsservers Wi-Fi 192.0.2.53"), calls.index("launchctl bootout system/dev.pallattu.kaaval"))
+
+            # Manual override -> uninstall removes service without clobbering user DNS.
+            plist.write_text("plist", encoding="utf-8")
+            bin_dest.write_text("bin", encoding="utf-8")
+            self.assertEqual(env.run_helper("apply", "--service", "Wi-Fi", "--dns", "127.0.0.1", "--backup-file", str(backup)).returncode, 0)
+            env.update(macos_services={"Wi-Fi": ["198.51.100.88"]})
+            ov_res = subprocess.run(["bash", str(UNINSTALL_MACOS)], env=base_env, text=True, capture_output=True, check=False)
+            self.assertEqual(ov_res.returncode, 0, ov_res.stderr)
+            self.assertEqual(env.load()["macos_services"]["Wi-Fi"], ["198.51.100.88"])
+            self.assertFalse(bin_dest.exists())
+
+    def test_nk1004_install_preview_migrate_rollback_and_watchdog_plist(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            env = FakeDnsEnv(tmp, "Darwin")
+            _write_exec(env.bin_dir / "launchctl", f"#!/usr/bin/env bash\necho \"launchctl $*\" >> '{env.calls_file}'\nexit 0\n")
+            _write_exec(env.bin_dir / "plutil", "#!/usr/bin/env bash\nexit 0\n")
+            _write_exec(env.bin_dir / "pgrep", "#!/usr/bin/env bash\nexit 1\n")
+            _write_exec(env.bin_dir / "chown", "#!/usr/bin/env bash\nexit 0\n")
+
+            stage = tmp / "stage"
+            stage.mkdir()
+            inst_copy = stage / "install-macos.sh"
+            inst_copy.write_text(INSTALL_MACOS.read_text(encoding="utf-8"), encoding="utf-8")
+            inst_copy.chmod(0o755)
+            fake_bin = stage / "kaaval"
+            _write_exec(fake_bin, "#!/usr/bin/env bash\necho NEW_BIN\nexit 0\n")
+            (stage / "host-dns.sh").write_text(HOST_DNS.read_text(encoding="utf-8"), encoding="utf-8")
+            (stage / "host-dns.sh").chmod(0o755)
+            (stage / "dns-watchdog.sh").write_text(WATCHDOG.read_text(encoding="utf-8"), encoding="utf-8")
+            (stage / "dns-watchdog.sh").chmod(0o755)
+
+            app_dir = tmp / "app"
+            app_dir.mkdir()
+            cfg = app_dir / "kaaval.conf"
+            cfg.write_text("listen = 127.0.0.1:5354\nweb_listen = 127.0.0.1:8080\nupstream = 9.9.9.9:53\n", encoding="utf-8")
+            plist = tmp / "dev.pallattu.kaaval.plist"
+            watchdog_plist = tmp / "dev.pallattu.kaaval-watchdog.plist"
+            bin_dest = tmp / "kaaval-bin"
+            bin_dest.write_text("#!/usr/bin/env bash\necho OLD_BIN\n", encoding="utf-8")
+            bin_dest.chmod(0o755)
+            plist.write_text("OLD_PLIST", encoding="utf-8")
+
+            inst_env = env.env()
+            inst_env.update({
+                "KAAVAL_APP_DIR": str(app_dir),
+                "KAAVAL_PLIST_DEST": str(plist),
+                "KAAVAL_WATCHDOG_PLIST": str(watchdog_plist),
+                "KAAVAL_BIN_DEST": str(bin_dest),
+                "KAAVAL_WATCHDOG_DEST": str(tmp / "libexec" / "dns-watchdog.sh"),
+                "KAAVAL_HELPER_DEST": str(tmp / "libexec" / "host-dns.sh"),
+            })
+
+            # Preview flags local-only port 5354 without modifying config.
+            prev = subprocess.run(["bash", str(inst_copy), "--preview"], env=inst_env, text=True, capture_output=True, check=False)
+            self.assertEqual(prev.returncode, 0, prev.stderr)
+            self.assertIn("local-only DNS on port 5354", prev.stdout)
+            self.assertIn("127.0.0.1:5354", cfg.read_text(encoding="utf-8"))
+
+            # Failed live DNS probe rolls back binary, plist, and config cleanly.
+            env.update(dig_system="servfail")
+            fail = subprocess.run(["bash", str(inst_copy), "--migrate-household"], env=inst_env, text=True, capture_output=True, check=False)
+            self.assertNotEqual(fail.returncode, 0)
+            self.assertIn("Rolling back", fail.stderr)
+            self.assertIn("OLD_BIN", bin_dest.read_text(encoding="utf-8"))
+            self.assertEqual(plist.read_text(encoding="utf-8"), "OLD_PLIST")
+            self.assertIn("127.0.0.1:5354", cfg.read_text(encoding="utf-8"))
+
+            # Successful install with --migrate-household and --install-watchdog verifies port 53 and writes watchdog plist.
+            env.update(dig_system="ok")
+            ok = subprocess.run(["bash", str(inst_copy), "--migrate-household", "--install-watchdog"], env=inst_env, text=True, capture_output=True, check=False)
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+            self.assertIn("Ready (household DNS verified on port 53)!", ok.stdout)
+            self.assertIn("listen = 0.0.0.0:53", cfg.read_text(encoding="utf-8"))
+            self.assertTrue((app_dir / "kaaval.conf.pre-household.bak").exists())
+            self.assertIn("NEW_BIN", bin_dest.read_text(encoding="utf-8"))
+            self.assertTrue(watchdog_plist.exists())
+            self.assertIn("dev.pallattu.kaaval-watchdog", watchdog_plist.read_text(encoding="utf-8"))
+
+            # Missing dig must NOT claim live DNS verification succeeded.
+            nodig_env = env.env(omit_dig=True)
+            nodig_env.update({
+                "KAAVAL_APP_DIR": str(app_dir),
+                "KAAVAL_PLIST_DEST": str(plist),
+                "KAAVAL_WATCHDOG_PLIST": str(watchdog_plist),
+                "KAAVAL_BIN_DEST": str(bin_dest),
+            })
+            for tool in ("install", "launchctl", "plutil", "pgrep", "chown", "cp", "rm", "seq", "sleep"):
+                for d in ("/usr/bin", "/bin", "/opt/homebrew/bin"):
+                    cand = Path(d) / tool
+                    target = tmp / "bin-nodig" / tool
+                    if cand.exists() and not target.exists():
+                        target.symlink_to(cand)
+                        break
+            nodig = subprocess.run(["bash", str(inst_copy)], env=nodig_env, text=True, capture_output=True, check=False)
+            self.assertEqual(nodig.returncode, 0, nodig.stderr)
+            self.assertIn("unverified: dig not found", nodig.stdout)
 
 
 if __name__ == "__main__":
