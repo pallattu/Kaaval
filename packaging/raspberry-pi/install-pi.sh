@@ -35,9 +35,9 @@ fi
 chown -R kaaval:kaaval "$DATA_DIR"
 
 if [[ ! -f "$CONF_PATH" ]]; then
-  echo "Initializing default configuration in $CONF_DIR..."
+  echo "Initializing default household configuration in $CONF_DIR..."
   TMP_INIT="$(mktemp -d)"
-  "$BIN_DEST" init --dir "$TMP_INIT"
+  "$BIN_DEST" init --dir "$TMP_INIT" --household
   mv "$TMP_INIT/kaaval.conf" "$CONF_PATH"
   sed -i "s|$TMP_INIT|$DATA_DIR|g" "$CONF_PATH"
   rm -rf "$TMP_INIT"

@@ -38,10 +38,10 @@ else
 fi
 
 if [[ ! -f "$CONFIG_PATH" ]]; then
-  echo "Initializing default config at '$CONFIG_PATH'..."
+  echo "Initializing default household config at '$CONFIG_PATH'..."
   mkdir -p "$APP_DIR"
   chown "$TARGET_USER" "$APP_DIR"
-  su - "$TARGET_USER" -c "\"$BIN_SRC\" init --dir \"$APP_DIR\""
+  su - "$TARGET_USER" -c "\"$BIN_SRC\" init --dir \"$APP_DIR\" --household"
 fi
 
 echo "Validating config '$CONFIG_PATH'..."

@@ -647,10 +647,14 @@ final class DaemonController: ObservableObject {
             if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
             let parts = trimmed.split(separator: "=", maxSplits: 1)
             guard parts.count == 2 else { continue }
-            if parts[0].trimmingCharacters(in: .whitespaces) == "dns_listen" {
+            let key = parts[0].trimmingCharacters(in: .whitespaces)
+            if key == "listen" || key == "dns_listen" {
                 let val = parts[1].trimmingCharacters(in: .whitespaces)
                 if let colon = val.lastIndex(of: ":") {
-                    let ip = String(val[..<colon]).trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+                    var ip = String(val[..<colon]).trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+                    if ip == "0.0.0.0" || ip == "::" {
+                        ip = "127.0.0.1"
+                    }
                     let port = Int(val[val.index(after: colon)...]) ?? 53
                     return (ip, port)
                 }
@@ -661,7 +665,7 @@ final class DaemonController: ObservableObject {
 
     func applyHostDns(service: String = "Wi-Fi") {
         guard let dns = configuredDnsAddress(), dns.port == 53 else {
-            lastMessage = "Configure dns_listen on port 53 in kaaval.conf first."
+            lastMessage = "Configure listen on port 53 in kaaval.conf first."
             return
         }
         let backup = appDir.appendingPathComponent("dns-backup.txt").path

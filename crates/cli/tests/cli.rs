@@ -61,6 +61,30 @@ fn reports_the_package_version() {
 }
 
 #[test]
+fn init_household_creates_valid_lan_port53_config() {
+    let dir = temp_dir("init-household");
+    let out = run(&["init", "--dir", dir.to_str().unwrap(), "--household"]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let cfg_path = dir.join("kaaval.conf");
+    let text = std::fs::read_to_string(&cfg_path).unwrap();
+    assert!(text.contains("listen = 0.0.0.0:53"));
+    assert!(text.contains("allow_lan = true"));
+    assert!(text.contains("allow_privileged_port = true"));
+    assert!(text.contains("192.168.0.0/16"));
+    let check = run(&["check", "--config", cfg_path.to_str().unwrap()]);
+    assert!(
+        check.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn rejects_unknown_options_and_extra_arguments() {
     assert!(!run(&["--unknown"]).status.success());
     assert!(!run(&["--version", "extra"]).status.success());
