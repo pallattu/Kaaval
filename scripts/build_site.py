@@ -196,7 +196,7 @@ def page_home() -> str:
             <a class="btn btn-secondary" href="/radar/">Open Threat Radar</a>
           </div>
           <p class="hero-note">
-            Formerly NetKaaval during early pre-release. Cleanly renamed to <code>kaaval</code> before v1.0.
+            Local-first Rust core. Built with zero cloud accounts, no tracking cookies, and strict Apache-2.0 transparency.
           </p>
         </div>
 
@@ -379,8 +379,8 @@ def page_home() -> str:
             <div class="faq-body"><p>DNS rules apply to new lookups. Cached answers, VPNs, app-level encrypted DNS, and existing streams can bypass DNS rules. See the <a href="https://github.com/pallattu/Kaaval/blob/main/docs/bypass-paths.md">bypass paths guide</a> for details.</p></div>
           </details>
           <details>
-            <summary>Why was Kaaval formerly called NetKaaval?</summary>
-            <div class="faq-body"><p>The project was renamed to Kaaval before its first official release to cover household security, endpoint protection, and developer intelligence under one clean name and CLI (<code>kaaval</code>). See the <a href="https://github.com/pallattu/Kaaval/blob/main/docs/migration-kaaval.md">migration guide</a> if updating from the <code>v0.0.1</code> pre-release.</p></div>
+            <summary>Does Kaaval require any cloud account or subscription?</summary>
+            <div class="faq-body"><p>No. Kaaval Home runs locally on your own hardware and Threat Radar is free to search and read with no registration or tracking cookies.</p></div>
           </details>
         </section>
       </div>
@@ -842,7 +842,6 @@ def page_docs() -> str:
             <li><a href="https://github.com/pallattu/Kaaval/blob/main/docs/platform-support.md">Platform support matrix</a></li>
             <li><a href="https://github.com/pallattu/Kaaval/blob/main/docs/raspberry-pi.md">Raspberry Pi installation guide</a></li>
             <li><a href="https://github.com/pallattu/Kaaval/blob/main/docs/lan-https.md">Optional LAN HTTPS setup</a></li>
-            <li><a href="https://github.com/pallattu/Kaaval/blob/main/docs/migration-kaaval.md">Migrating from NetKaaval</a></li>
           </ul>
         </article>
         <article class="info-card" id="radar-methodology">

@@ -17,4 +17,4 @@ The project has expanded beyond DNS filtering into unified household cybersecuri
    - Environment variables: `KAAVAL_*`.
    - Release artifacts: `Kaaval-<version>-macos-<arch>.dmg`, `kaaval_<version>_<arch>.deb`, `kaaval-rpi-<version>-arm64.tar.gz`, `kaaval-<os>-<arch>.tar.gz`.
    - Config directories: `~/Library/Application Support/Kaaval` on macOS, `/etc/kaaval` or `~/.config/kaaval` on Linux.
-3. **Consequences:** Pre-release `v0.0.1` testers moving to the renamed build perform a clean one-time install under `Kaaval.app` / `kaaval.service` (old `NetKaaval` folders are left untouched so nothing is deleted automatically). See [migration-kaaval.md](../../docs/migration-kaaval.md).
+3. **Consequences:** All technical and user-facing identifiers use Kaaval consistently from the first official release forward.

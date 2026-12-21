@@ -2,8 +2,6 @@
 
 **Open-source cybersecurity for your entire household.**
 
-*(Formerly NetKaaval during early pre-release. See [migration guide](docs/migration-kaaval.md) if upgrading from `v0.0.1`.)*
-
 Kaaval is an open-source, local-first home cybersecurity and network control project written in Rust. Households can block threats, manage family access, inspect devices, and keep settings and recent activity at home with no required cloud account, subscription, or proprietary appliance.
 
 **Status: active pre-release (`v0.0.2`, macOS LAN and loopback tested).** The binary provides a UDP/TCP DNS forwarder (with optional DNS-over-TLS upstreams), pure policy engine, SQLite storage, and an authenticated local dashboard (with optional LAN HTTPS). Core modules for device discovery, family profiles, schedules, service groups, Safe Search, local DNS rewrites, threat feeds, security exceptions, cluster pairing/replication, and `nftables` ruleset generation are implemented and tested. Automated tests leave host network settings unchanged.
