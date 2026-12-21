@@ -67,6 +67,77 @@ def build_briefing(
     }
 
 
+class SubscriptionStore:
+    """In-memory opt-in briefing subscription manager with fake-sender support (NK-994)."""
+
+    def __init__(self) -> None:
+        self._subs: dict[str, dict] = {}
+
+    def subscribe(
+        self,
+        sub_id: str,
+        *,
+        frequency: str = "daily",
+        urgent_only: bool = False,
+        watchlist: list[dict] | None = None,
+    ) -> None:
+        self._subs[sub_id] = {
+            "active": True,
+            "frequency": frequency,
+            "urgentOnly": urgent_only,
+            "watchlist": list(watchlist or []),
+            "seenIds": set(),
+        }
+
+    def update_preferences(
+        self,
+        sub_id: str,
+        *,
+        frequency: str | None = None,
+        urgent_only: bool | None = None,
+    ) -> bool:
+        sub = self._subs.get(sub_id)
+        if not sub:
+            return False
+        if frequency is not None:
+            sub["frequency"] = frequency
+        if urgent_only is not None:
+            sub["urgentOnly"] = urgent_only
+        return True
+
+    def unsubscribe(self, sub_id: str) -> bool:
+        sub = self._subs.get(sub_id)
+        if not sub:
+            return False
+        sub["active"] = False
+        return True
+
+    def delete(self, sub_id: str) -> bool:
+        return self._subs.pop(sub_id, None) is not None
+
+    def get(self, sub_id: str) -> dict | None:
+        return self._subs.get(sub_id)
+
+    def deliver_all(self, *, catalog: dict, sender) -> int:
+        sent = 0
+        for sub_id, sub in self._subs.items():
+            if not sub["active"]:
+                continue
+            digest = build_briefing(
+                catalog=catalog,
+                watchlist=sub["watchlist"],
+                seen_ids=sub["seenIds"],
+                frequency=sub["frequency"],
+                urgent_only=sub["urgentOnly"],
+            )
+            if digest["itemCount"] == 0:
+                continue
+            sender(sub_id, digest)
+            sub["seenIds"] = set(digest["newSeenIds"])
+            sent += 1
+        return sent
+
+
 def main() -> int:
     if len(sys.argv) < 2:
         print("Usage: build_briefing.py <advisories.json>", file=sys.stderr)

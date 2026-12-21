@@ -151,7 +151,7 @@
       <span class="badge badge-warn">Plaintext DNS</span>
       {% endif %}
     </div>
-    <div class="capability-metric">{% if tracker_pack_enabled %}Trackers on{% else %}Trackers optional{% endif %}</div>
+    <div class="capability-metric">{{ tracker_status_label }}</div>
     <p class="hint">Activity log: {% if activity_log_enabled %}24h local (no backups){% else %}paused{% endif %}. No cloud account or telemetry.</p>
     <div class="capability-card-foot">
       <a class="btn btn-secondary btn-sm" href="/privacy">Manage privacy</a>

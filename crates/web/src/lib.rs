@@ -5915,4 +5915,202 @@ mod tests {
         dns_handle.shutdown();
         dns_task.abort();
     }
+
+    #[test]
+    fn tracker_pack_status_reflects_activation_failure_stale_and_refresh() {
+        use kaaval_policy::lists::{ListCategory, ListMetadata, ManagedList, ThreatFeedSource};
+        let now = 200_000i64;
+        let feed = |enabled: bool, last_ok: u64| ThreatFeedSource {
+            id: "ads-stevenblack".to_owned(),
+            display_name: "Ads & Trackers".to_owned(),
+            category: ListCategory::AdultContent,
+            url: "https://example.invalid/hosts".to_owned(),
+            license: "MIT".to_owned(),
+            expected_sha256: None,
+            bearer_token_env: None,
+            ca_cert_path: None,
+            min_domains: 1,
+            refresh_interval_secs: 86_400,
+            max_age_secs: 86_400,
+            enabled,
+            last_success_unix: last_ok,
+            last_error: None,
+        };
+        let empty_lists = std::collections::BTreeMap::new();
+
+        // Disabled -> optional.
+        assert_eq!(
+            routes_v2::evaluate_tracker_pack_status(&[feed(false, 0)], &empty_lists, now),
+            (false, "Trackers optional")
+        );
+        // Enabled, first download failed (no active list / no success) -> pending.
+        assert_eq!(
+            routes_v2::evaluate_tracker_pack_status(&[feed(true, 0)], &empty_lists, now),
+            (false, "Trackers pending (no active list)")
+        );
+
+        // Enabled with expired list -> stale.
+        let mut stale_list = ManagedList::new();
+        stale_list
+            .try_import(
+                ListMetadata {
+                    id: "ads-stevenblack".to_owned(),
+                    category: ListCategory::AdultContent,
+                    source_name: "test".to_owned(),
+                    version: 1,
+                    license: "MIT".to_owned(),
+                    updated_at_unix: (now - 100_000) as u64,
+                    max_age_secs: 86_400,
+                },
+                "tracker.example\n",
+                Vec::new(),
+            )
+            .unwrap();
+        let mut lists = std::collections::BTreeMap::new();
+        lists.insert("ads-stevenblack".to_owned(), stale_list);
+        assert_eq!(
+            routes_v2::evaluate_tracker_pack_status(&[feed(true, 100_000)], &lists, now),
+            (false, "Trackers stale")
+        );
+
+        // Fresh refresh -> active!
+        let mut fresh_list = ManagedList::new();
+        fresh_list
+            .try_import(
+                ListMetadata {
+                    id: "ads-stevenblack".to_owned(),
+                    category: ListCategory::AdultContent,
+                    source_name: "test".to_owned(),
+                    version: 2,
+                    license: "MIT".to_owned(),
+                    updated_at_unix: (now - 60) as u64,
+                    max_age_secs: 86_400,
+                },
+                "tracker.example\n",
+                Vec::new(),
+            )
+            .unwrap();
+        lists.insert("ads-stevenblack".to_owned(), fresh_list);
+        assert_eq!(
+            routes_v2::evaluate_tracker_pack_status(&[feed(true, now as u64)], &lists, now),
+            (true, "Trackers active")
+        );
+    }
+
+    #[tokio::test]
+    async fn activity_ratio_meter_renders_empty_mixed_and_all_blocked_states() {
+        use kaaval_core::{DomainName, DomainPattern, Rule, RuleId, RuleScope};
+        use kaaval_dns::{DnsConfig, DnsServer};
+        use kaaval_policy::PolicySnapshot;
+        use tokio::net::UdpSocket;
+
+        let up_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let up_addr = up_sock.local_addr().unwrap();
+        let up_task = tokio::spawn(async move {
+            let mut buf = [0u8; 512];
+            while let Ok((len, peer)) = up_sock.recv_from(&mut buf).await {
+                let mut reply = buf[..len].to_vec();
+                reply[2] = 0x81;
+                reply[3] = 0x80;
+                reply[6] = 0x00;
+                reply[7] = 0x01;
+                reply.extend_from_slice(&[
+                    0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3C, 0x00, 0x04, 203, 0,
+                    113, 9,
+                ]);
+                let _ = up_sock.send_to(&reply, peer).await;
+            }
+        });
+
+        let dns_server = DnsServer::bind(
+            DnsConfig::loopback(0, vec![up_addr]),
+            PolicySnapshot::new(
+                1,
+                Action::Allow,
+                vec![],
+                vec![Rule {
+                    id: RuleId::new("blk-m").unwrap(),
+                    scope: RuleScope::Household,
+                    pattern: DomainPattern::parse("blocked-meter.example").unwrap(),
+                    action: Action::Block,
+                    note: None,
+                }],
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        let dns_handle = dns_server.handle();
+        let dns_addr = dns_handle.local_addr();
+        let dns_task = tokio::spawn(async move {
+            let _ = dns_server.serve().await;
+        });
+
+        let store = Store::open_in_memory().unwrap();
+        let state = Arc::new(WebState::with_dependencies(
+            store,
+            DEFAULT_SESSION_TTL,
+            false,
+            Arc::new(kaaval_dns::SystemClock),
+            Some(dns_handle.clone()),
+        ));
+        state.reset_admin_password("admin-password-1234").unwrap();
+        let session = state.sessions.lock().unwrap().create(state.clock.now());
+        let cookie = format!("{}={}", auth::SESSION_COOKIE_NAME, session.id);
+        let app = build_router(Arc::clone(&state));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let query = |domain: &str| {
+            let dom = domain.to_owned();
+            async move {
+                let c = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+                let mut pkt = vec![
+                    0xAB, 0xCD, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                ];
+                for label in dom.split('.') {
+                    pkt.push(label.len() as u8);
+                    pkt.extend_from_slice(label.as_bytes());
+                }
+                pkt.extend_from_slice(&[0x00, 0x00, 0x01, 0x00, 0x01]);
+                c.send_to(&pkt, dns_addr).await.unwrap();
+                let mut buf = [0u8; 512];
+                let _ = c.recv_from(&mut buf).await.unwrap();
+            }
+        };
+        let get_act = || {
+            let c = cookie.clone();
+            async move {
+                raw_http(
+                    addr,
+                    &format!("GET /activity HTTP/1.1\r\nHost: {addr}\r\nCookie: {c}\r\nConnection: close\r\n\r\n"),
+                )
+                .await
+            }
+        };
+
+        // 1. Empty: no progress bar rendered.
+        let empty = get_act().await;
+        assert!(!empty.contains("class=\"ratio-meter\""));
+
+        // 2. Fully blocked: 100% blocked.
+        let _ = DomainName::parse("blocked-meter.example").unwrap();
+        query("blocked-meter.example").await;
+        let all_blk = get_act().await;
+        assert!(all_blk.contains("class=\"ratio-meter\""));
+        assert!(all_blk.contains("(100%)"));
+
+        // 3. Mixed: 1 allowed + 1 blocked -> 50%.
+        query("allowed-meter.example").await;
+        let mixed = get_act().await;
+        assert!(mixed.contains("class=\"ratio-meter\""));
+        assert!(mixed.contains("(50%)"));
+
+        dns_handle.shutdown();
+        dns_task.abort();
+        up_task.abort();
+    }
 }

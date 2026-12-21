@@ -2220,7 +2220,7 @@ struct HomeTemplate {
     endpoint_status_metric: String,
     endpoint_defs_summary: String,
     upstream_encrypted: bool,
-    tracker_pack_enabled: bool,
+    tracker_status_label: &'static str,
     // Recent activity (NK-720)
     activity_log_enabled: bool,
     recent_activity: Vec<HomeRecentRow>,
@@ -2896,21 +2896,26 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
         .dns_handle
         .as_ref()
         .is_some_and(|h| h.upstream_summary().tls_server_name.is_some());
-    let tracker_pack_enabled = state
-        .store
-        .lock()
-        .ok()
-        .and_then(|s| {
-            s.get_setting(crate::security_store::THREAT_FEEDS_SETTING)
-                .ok()
-                .flatten()
-        })
-        .map(|r| {
-            crate::security_store::deserialize_feed_sources(&r)
-                .into_iter()
-                .any(|f| f.id == "ads-stevenblack" && f.enabled)
-        })
-        .unwrap_or(false);
+    let (_tracker_pack_enabled, tracker_status_label) = {
+        let feeds = state
+            .store
+            .lock()
+            .ok()
+            .and_then(|s| {
+                s.get_setting(crate::security_store::THREAT_FEEDS_SETTING)
+                    .ok()
+                    .flatten()
+            })
+            .map(|r| crate::security_store::deserialize_feed_sources(&r))
+            .unwrap_or_default();
+        let lists = state
+            .lists
+            .lock()
+            .ok()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        evaluate_tracker_pack_status(&feeds, &lists, now_unix)
+    };
     render_html(
         HomeTemplate {
             title: "Home",
@@ -2942,7 +2947,7 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
             endpoint_status_metric,
             endpoint_defs_summary,
             upstream_encrypted,
-            tracker_pack_enabled,
+            tracker_status_label,
             activity_log_enabled,
             recent_activity,
             recent_arrivals,
@@ -2962,6 +2967,31 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
         },
         StatusCode::OK,
     )
+}
+
+/// Derive Home's tracker-blocking label from the last successful activation, not config alone (NK-947).
+pub(crate) fn evaluate_tracker_pack_status(
+    feeds: &[kaaval_policy::lists::ThreatFeedSource],
+    lists: &std::collections::BTreeMap<String, kaaval_policy::lists::ManagedList>,
+    now_unix: i64,
+) -> (bool, &'static str) {
+    let Some(feed) = feeds
+        .iter()
+        .find(|f| f.id == "ads-stevenblack" && f.enabled)
+    else {
+        return (false, "Trackers optional");
+    };
+    let Some(active) = lists.get("ads-stevenblack").and_then(|m| m.active()) else {
+        return (false, "Trackers pending (no active list)");
+    };
+    if feed.last_success_unix == 0 {
+        return (false, "Trackers pending (first refresh failed)");
+    }
+    let now_u64 = now_unix.max(0) as u64;
+    if active.is_stale(now_u64) {
+        return (false, "Trackers stale");
+    }
+    (true, "Trackers active")
 }
 
 /// Latest successful refresh timestamp across security-category feeds only (NK-715).
