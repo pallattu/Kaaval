@@ -643,6 +643,20 @@ def page_supply_chain() -> str:
 
         <h2 style="margin-block-start:2rem">Sample package advisories</h2>
         <div class="advisory-list" data-malicious-list></div>
+
+        <section class="panel" style="margin-block-start:2.5rem;padding:1.35rem;border:1px solid var(--border-soft);border-radius:var(--radius-md);background:var(--surface);" aria-labelledby="sbom-title">
+          <h2 id="sbom-title">Compare a local lockfile or SBOM (never uploaded)</h2>
+          <p class="hint">Paste lines from a <code>requirements.txt</code>, <code>package.json</code>, SPDX, or CycloneDX JSON inventory. Parsing runs strictly inside your browser; no package lists or files leave this device.</p>
+          <form id="sbom-form" style="display:flex;flex-direction:column;gap:0.75rem;margin-block-start:0.9rem">
+            <label for="sbom-input" class="visually-hidden">Paste lockfile or SBOM content</label>
+            <textarea id="sbom-input" name="inventory" rows="6" placeholder="Example:&#10;example-react-fetch==1.6.2&#10;demo-lodsh-utils@0.0.1" style="inline-size:100%;padding:0.7rem;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface-muted);color:var(--text);font-family:var(--font-mono);font-size:0.88rem"></textarea>
+            <div class="filter-actions">
+              <button type="submit" class="btn btn-primary">Compare locally</button>
+              <button type="button" class="btn btn-secondary" id="sbom-clear">Clear</button>
+            </div>
+          </form>
+          <div data-sbom-results style="margin-block-start:1rem"></div>
+        </section>
       </div>
     </section>"""
 
@@ -673,9 +687,20 @@ def page_ai_security() -> str:
             </ul>
           </article>
           <article class="info-card">
-            <h3>Self-assessment roadmap</h3>
-            <p>A local-only interactive checklist for reviewing tool permissions, extension trust, and data access is planned for Phase 3. All answers stay in your browser.</p>
-            <p><span class="badge badge-planned">Planned · P2</span></p>
+            <h3>Local agent security self-assessment</h3>
+            <p>Answers stay strictly in this browser. No prompts, credentials, or repository details are ever sent anywhere.</p>
+            <form id="agent-assess-form" style="display:flex;flex-direction:column;gap:0.55rem;margin-block-start:0.5rem">
+              <label style="display:flex;gap:0.5rem;align-items:flex-start"><input type="checkbox" name="check" value="approval"> <span>Require human approval before agents run shell commands or edit sensitive files.</span></label>
+              <label style="display:flex;gap:0.5rem;align-items:flex-start"><input type="checkbox" name="check" value="trust"> <span>Use only reviewed, pinned MCP servers, plugins, and extensions.</span></label>
+              <label style="display:flex;gap:0.5rem;align-items:flex-start"><input type="checkbox" name="check" value="secrets"> <span>Keep credentials, API tokens, and private customer data outside prompts and repos.</span></label>
+              <label style="display:flex;gap:0.5rem;align-items:flex-start"><input type="checkbox" name="check" value="deps"> <span>Require explicit review before adding any new third-party dependency.</span></label>
+              <label style="display:flex;gap:0.5rem;align-items:flex-start"><input type="checkbox" name="check" value="least_priv"> <span>Limit agent filesystem and network permissions to the active workspace only.</span></label>
+              <div class="filter-actions" style="margin-block-start:0.4rem">
+                <button type="submit" class="btn btn-primary">Check readiness</button>
+                <button type="button" class="btn btn-secondary" id="assess-reset">Reset</button>
+              </div>
+            </form>
+            <div data-assess-result role="status" aria-live="polite" style="margin-block-start:0.65rem"></div>
           </article>
         </div>
       </div>
@@ -703,7 +728,7 @@ def page_research() -> str:
           <ul>
             <li>Every published advisory cites upstream sources and records correction history.</li>
             <li>General security advice is separated from confirmed product incidents.</li>
-            <li>Original research advisories will be published here as investigations complete.</li>
+            <li>Coordinated disclosure and advisory identifiers (<code>KSA-YYYY-NNNN</code>) are documented in <a href="https://github.com/pallattu/Kaaval/blob/main/docs/research-disclosure.md">research-disclosure.md</a>.</li>
           </ul>
         </article>
       </div>
@@ -1053,6 +1078,9 @@ def main() -> None:
         sitemap.append(f"  <url><loc>{esc(url)}</loc><lastmod>2026-12-20</lastmod></url>")
     sitemap.append("</urlset>\n")
     (SITE / "sitemap.xml").write_text("\n".join(sitemap), encoding="utf-8")
+    api_target = SITE / "api" / "v1" / "advisories.json"
+    api_target.parent.mkdir(parents=True, exist_ok=True)
+    api_target.write_bytes(CATALOG_PATH.read_bytes())
     print(f"Generated {len(pages)} core pages, {len(catalog['advisories'])} advisory pages, and sitemap ({len(sitemap_urls)} URLs).")
 
 

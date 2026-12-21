@@ -101,6 +101,20 @@
 
         <h2 style="margin-block-start:2rem">Sample package advisories</h2>
         <div class="advisory-list" data-malicious-list></div>
+
+        <section class="panel" style="margin-block-start:2.5rem;padding:1.35rem;border:1px solid var(--border-soft);border-radius:var(--radius-md);background:var(--surface);" aria-labelledby="sbom-title">
+          <h2 id="sbom-title">Compare a local lockfile or SBOM (never uploaded)</h2>
+          <p class="hint">Paste lines from a <code>requirements.txt</code>, <code>package.json</code>, SPDX, or CycloneDX JSON inventory. Parsing runs strictly inside your browser; no package lists or files leave this device.</p>
+          <form id="sbom-form" style="display:flex;flex-direction:column;gap:0.75rem;margin-block-start:0.9rem">
+            <label for="sbom-input" class="visually-hidden">Paste lockfile or SBOM content</label>
+            <textarea id="sbom-input" name="inventory" rows="6" placeholder="Example:&#10;example-react-fetch==1.6.2&#10;demo-lodsh-utils@0.0.1" style="inline-size:100%;padding:0.7rem;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface-muted);color:var(--text);font-family:var(--font-mono);font-size:0.88rem"></textarea>
+            <div class="filter-actions">
+              <button type="submit" class="btn btn-primary">Compare locally</button>
+              <button type="button" class="btn btn-secondary" id="sbom-clear">Clear</button>
+            </div>
+          </form>
+          <div data-sbom-results style="margin-block-start:1rem"></div>
+        </section>
       </div>
     </section>
   </main>

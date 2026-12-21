@@ -91,9 +91,20 @@
             </ul>
           </article>
           <article class="info-card">
-            <h3>Self-assessment roadmap</h3>
-            <p>A local-only interactive checklist for reviewing tool permissions, extension trust, and data access is planned for Phase 3. All answers stay in your browser.</p>
-            <p><span class="badge badge-planned">Planned · P2</span></p>
+            <h3>Local agent security self-assessment</h3>
+            <p>Answers stay strictly in this browser. No prompts, credentials, or repository details are ever sent anywhere.</p>
+            <form id="agent-assess-form" style="display:flex;flex-direction:column;gap:0.55rem;margin-block-start:0.5rem">
+              <label style="display:flex;gap:0.5rem;align-items:flex-start"><input type="checkbox" name="check" value="approval"> <span>Require human approval before agents run shell commands or edit sensitive files.</span></label>
+              <label style="display:flex;gap:0.5rem;align-items:flex-start"><input type="checkbox" name="check" value="trust"> <span>Use only reviewed, pinned MCP servers, plugins, and extensions.</span></label>
+              <label style="display:flex;gap:0.5rem;align-items:flex-start"><input type="checkbox" name="check" value="secrets"> <span>Keep credentials, API tokens, and private customer data outside prompts and repos.</span></label>
+              <label style="display:flex;gap:0.5rem;align-items:flex-start"><input type="checkbox" name="check" value="deps"> <span>Require explicit review before adding any new third-party dependency.</span></label>
+              <label style="display:flex;gap:0.5rem;align-items:flex-start"><input type="checkbox" name="check" value="least_priv"> <span>Limit agent filesystem and network permissions to the active workspace only.</span></label>
+              <div class="filter-actions" style="margin-block-start:0.4rem">
+                <button type="submit" class="btn btn-primary">Check readiness</button>
+                <button type="button" class="btn btn-secondary" id="assess-reset">Reset</button>
+              </div>
+            </form>
+            <div data-assess-result role="status" aria-live="polite" style="margin-block-start:0.65rem"></div>
           </article>
         </div>
       </div>

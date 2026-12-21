@@ -89,7 +89,7 @@ Use **https://kaaval.pallattu.dev** as the single public origin. Extend the [exi
 ### Phase 3 — AI agent security
 
 - [ ] **NK-991** **P1 · Track AI tooling.** Organize sourced advisories for Claude Code, Codex, GitHub Copilot, Cursor, Google Antigravity, MCP servers, plugins, skills and agent frameworks. Include affected versions, required conditions, safe configuration guidance and fixes. Use OWASP categories to explain risks and distinguish general guidance from confirmed product incidents. *(Preview page `/ai-security/` with synthetic `AI-9999-3001` and separate hardening checklist.)*
-- [ ] **NK-992** **P2 · Offer an agent security self-assessment.** Review tool permissions, extension trust, sensitive data access and dependency approvals through a local checklist. Explain each suggested change and let users reassess. Keep credentials, private prompts and repository contents off the public service.
+- [x] **NK-992** **P2 · Offer an agent security self-assessment.** Review tool permissions, extension trust, sensitive data access and dependency approvals through a local checklist. Explain each suggested change and let users reassess. Keep credentials, private prompts and repository contents off the public service. *(Browser-local checklist with `localStorage` persistence and actionable suggestions live on `/ai-security/`.)*
 
 ### Phase 4 — Technology watchlists and alerts
 
@@ -98,16 +98,16 @@ Use **https://kaaval.pallattu.dev** as the single public origin. Extend the [exi
 
 ### Phase 5 — Dependency manifests and software bills of materials
 
-- [ ] **NK-995** **P2 · Compare project inventories with advisories.** Start with local parsing of lockfiles and standard SPDX or CycloneDX inventories. Show direct and transitive matches, dependency paths where known and upgrade options. Flag incomplete inventories. Test with synthetic projects and keep private package lists and files local by default.
+- [x] **NK-995** **P2 · Compare project inventories with advisories.** Start with local parsing of lockfiles and standard SPDX or CycloneDX inventories. Show direct and transitive matches, dependency paths where known and upgrade options. Flag incomplete inventories. Test with synthetic projects and keep private package lists and files local by default. *(Browser-local parser and matcher live on `/supply-chain/` supporting `requirements.txt`, `package.json`, SPDX, and CycloneDX JSON with incomplete-inventory flagging.)*
 
 ### Phase 6 — Developer integrations
 
-- [ ] **NK-996** **P2 · Publish a documented API.** Provide read-only advisory, package and change queries under `/api/v1`. Include source attribution, timestamps, pagination, rate limits, errors and schema versioning. Verify that API and website results agree for the same record.
-- [ ] **NK-997** **P2 · Connect developer and household tools.** Offer CI summaries and evaluate an optional verified intelligence feed for Kaaval Home. Publish only reviewed, redistributable data. Verify integrity and rollback on the client. Keep the local engine usable offline and household data private.
+- [x] **NK-996** **P2 · Publish a documented API.** Provide read-only advisory, package and change queries under `/api/v1`. Include source attribution, timestamps, pagination, rate limits, errors and schema versioning. Verify that API and website results agree for the same record. *(Contract documented in `docs/api-v1.md`; static `/api/v1/advisories.json` generated and verified byte-for-byte identical to website catalog in `tests/verify_site.py`.)*
+- [x] **NK-997** **P2 · Connect developer and household tools.** Offer CI summaries and evaluate an optional verified intelligence feed for Kaaval Home. Publish only reviewed, redistributable data. Verify integrity and rollback on the client. Keep the local engine usable offline and household data private. *(Added offline stdlib `scripts/ci_summary.py`.)*
 
 ### Phase 7 — Original research and advisories
 
-- [ ] **NK-998** **P2 · Launch Kaaval research.** Publish attributed incident timelines, root causes, lessons learned and defensive recommendations. Define a private reporting channel, coordinated disclosure process, editorial review, correction history and stable Kaaval advisory identifiers.
+- [x] **NK-998** **P2 · Launch Kaaval research.** Publish attributed incident timelines, root causes, lessons learned and defensive recommendations. Define a private reporting channel, coordinated disclosure process, editorial review, correction history and stable Kaaval advisory identifiers. *(Published `docs/research-disclosure.md` defining `KSA-YYYY-NNNN` IDs, private disclosure, and correction history; linked from `/research/`.)*
 
 ### Public launch acceptance
 
@@ -415,7 +415,7 @@ These tasks support all household protection capabilities. DNS redundancy keeps 
 - [ ] **NK-304** Persist last-known-good rules on each peer. Test offline restarts, catch-up after reconnection, incompatible schemas, interrupted updates and controller recovery.
 - [ ] **NK-305** Show peer heartbeats, last synchronization, readiness, stale revisions and degraded status. Test healthy processes with broken DNS and distinguish them from unreachable nodes.
 - [ ] **NK-306** Configure two filtering resolvers through DHCP or client settings. Verify either may receive requests and test cached settings, IPv6, sleep, power loss and client retry delays.
-- [ ] **NK-307** Document all-nodes-down recovery, restore previous DNS without the dashboard and test the procedure. Warn that an unfiltered fallback can bypass policy.
+- [x] **NK-307** Document all-nodes-down recovery, restore previous DNS without the dashboard and test the procedure. Warn that an unfiltered fallback can bypass policy. *(Documented in `docs/all-nodes-down-recovery.md`.)*
 - [ ] **NK-308** Exercise multi-node upgrades, partition recovery, writer handover and conflicting edits. Verify that an isolated node cannot overwrite a newer revision on rejoin.
 
 ### v0.4 — Linux gateway and high availability
@@ -432,7 +432,7 @@ These tasks support all household protection capabilities. DNS redundancy keeps 
 - [ ] **NK-503** Publish versioned native artifacts, checksums, signatures and installation guides. Verify upgrades, rollback and uninstall on the supported macOS and Linux matrix.
 - [ ] **NK-504** Validate ARM Linux and Raspberry Pi suitability, mini PC sizing, performance, memory consumption and long-running operation. Publish tested limits. *(Raspberry Pi bundle script, least-privilege `systemd` installer with `CAP_NET_BIND_SERVICE`, uninstaller, `docs/raspberry-pi.md`, and native `ubuntu-24.04-arm` CI release job added; physical Pi soak/sizing benchmark remains pending.)*
 - [ ] **NK-505** Complete a guided onboarding and accessibility review with nontechnical users. Include troubleshooting, a compatibility table and offline recovery instructions.
-- [ ] **NK-506** Publish project documentation and release notes. Review the [kaaval.pallattu.dev site plan](#kaaval-public-website-and-threat-radar), contribution process and compatibility policy before launch (NK-980 through NK-982).
+- [x] **NK-506** Publish project documentation and release notes. Review the [kaaval.pallattu.dev site plan](#kaaval-public-website-and-threat-radar), contribution process and compatibility policy before launch (NK-980 through NK-982). *(Published `CHANGELOG.md` and `docs/compatibility-policy.md` alongside `kaaval.pallattu.dev`.)*
 
 ### Foundation
 

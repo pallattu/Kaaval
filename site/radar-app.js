@@ -562,3 +562,180 @@
       });
   }
 })();
+
+(() => {
+  // NK-992: Browser-local AI agent security self-assessment (no network requests).
+  const ASSESS_KEY = "kaaval.ai.assess.v1";
+  const assessForm = document.getElementById("agent-assess-form");
+  const assessOut = document.querySelector("[data-assess-result]");
+  const assessReset = document.getElementById("assess-reset");
+  if (assessForm && assessOut) {
+    const tips = {
+      approval: "Turn off auto-approve for shell execution and file writes on untrusted repositories.",
+      trust: "Audit and pin extension/MCP server versions before enabling them.",
+      secrets: "Use environment secrets or vaults instead of storing keys inside repos or prompts.",
+      deps: "Review new libraries for license, maintenance, and transitive impact before installing.",
+      least_priv: "Restrict agent access to only the project folder and disable unnecessary network tools.",
+    };
+    const renderScore = () => {
+      const checked = [...assessForm.querySelectorAll('input[name="check"]:checked')].map((i) => i.value);
+      const total = Object.keys(tips).length;
+      const missing = Object.keys(tips).filter((k) => !checked.includes(k));
+      assessOut.replaceChildren();
+      const summary = document.createElement("p");
+      summary.textContent = `Completed ${checked.length} of ${total} controls.`;
+      assessOut.append(summary);
+      if (missing.length) {
+        const ul = document.createElement("ul");
+        for (const k of missing) {
+          const li = document.createElement("li");
+          li.textContent = `Suggested: ${tips[k]}`;
+          ul.append(li);
+        }
+        assessOut.append(ul);
+      } else {
+        const ok = document.createElement("p");
+        ok.textContent = "All listed baseline controls are enabled. Reassess whenever you add new tools or extensions.";
+        assessOut.append(ok);
+      }
+      try {
+        localStorage.setItem(ASSESS_KEY, JSON.stringify(checked));
+      } catch {
+        // Ignore storage errors.
+      }
+    };
+    try {
+      const saved = JSON.parse(localStorage.getItem(ASSESS_KEY) || "[]");
+      if (Array.isArray(saved)) {
+        for (const input of assessForm.querySelectorAll('input[name="check"]')) {
+          input.checked = saved.includes(input.value);
+        }
+      }
+    } catch {
+      // Ignore storage errors.
+    }
+    assessForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      renderScore();
+    });
+    if (assessReset) {
+      assessReset.addEventListener("click", () => {
+        for (const input of assessForm.querySelectorAll('input[name="check"]')) input.checked = false;
+        assessOut.replaceChildren();
+        try {
+          localStorage.removeItem(ASSESS_KEY);
+        } catch {
+          // Ignore.
+        }
+      });
+    }
+  }
+
+  // NK-995: Browser-local lockfile / SPDX / CycloneDX inventory comparison.
+  const sbomForm = document.getElementById("sbom-form");
+  const sbomInput = document.getElementById("sbom-input");
+  const sbomOut = document.querySelector("[data-sbom-results]");
+  const sbomClear = document.getElementById("sbom-clear");
+  if (sbomForm && sbomInput && sbomOut) {
+    const parseInventory = (raw) => {
+      const trimmed = raw.trim();
+      if (!trimmed) return { items: [], incomplete: false };
+      if (trimmed.startsWith("{")) {
+        try {
+          const doc = JSON.parse(trimmed);
+          const items = [];
+          let incomplete = false;
+          if (Array.isArray(doc.components)) {
+            for (const c of doc.components) {
+              if (c && c.name) items.push({ name: String(c.name), version: c.version ? String(c.version) : "" });
+              else incomplete = true;
+            }
+          } else if (Array.isArray(doc.packages)) {
+            for (const p of doc.packages) {
+              if (p && p.name) items.push({ name: String(p.name), version: p.versionInfo ? String(p.versionInfo) : "" });
+              else incomplete = true;
+            }
+          } else if (doc.dependencies && typeof doc.dependencies === "object") {
+            for (const [name, meta] of Object.entries(doc.dependencies)) {
+              items.push({ name, version: meta && meta.version ? String(meta.version) : "" });
+            }
+          } else {
+            incomplete = true;
+          }
+          return { items, incomplete };
+        } catch {
+          return { items: [], incomplete: true };
+        }
+      }
+      const items = [];
+      let incomplete = false;
+      for (const line of trimmed.split(/\r?\n/)) {
+        const clean = line.trim();
+        if (!clean || clean.startsWith("#")) continue;
+        const eq = clean.match(/^([@a-zA-Z0-9._:/-]+)(?:==|@)([0-9][0-9a-zA-Z._+-]*)$/);
+        if (eq) items.push({ name: eq[1], version: eq[2] });
+        else {
+          items.push({ name: clean, version: "" });
+          incomplete = true;
+        }
+      }
+      return { items, incomplete };
+    };
+
+    sbomForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      sbomOut.replaceChildren();
+      const { items, incomplete } = parseInventory(sbomInput.value);
+      if (!items.length) {
+        const p = document.createElement("p");
+        p.textContent = "Paste at least one package line or valid SPDX/CycloneDX JSON document.";
+        sbomOut.append(p);
+        return;
+      }
+      try {
+        const res = await fetch("/data/advisories.json", { headers: { Accept: "application/json" } });
+        if (!res.ok) throw new Error("catalog unavailable");
+        const catalog = await res.json();
+        const active = catalog.advisories.filter((a) => a.status === "active");
+        const matches = [];
+        for (const pkg of items) {
+          const low = pkg.name.toLowerCase();
+          for (const adv of active) {
+            if (adv.package.toLowerCase() === low || adv.package.toLowerCase().endsWith(":" + low)) {
+              matches.push({ pkg, adv });
+            }
+          }
+        }
+        const meta = document.createElement("p");
+        meta.textContent = `Checked ${items.length} package(s) locally: ${matches.length} sample advisory match(es)${incomplete ? " (inventory incomplete or some versions missing)" : ""}.`;
+        sbomOut.append(meta);
+        if (matches.length) {
+          const ul = document.createElement("ul");
+          for (const { pkg, adv } of matches) {
+            const li = document.createElement("li");
+            const link = document.createElement("a");
+            link.href = `/cve/${encodeURIComponent(adv.id)}/`;
+            link.textContent = adv.id;
+            li.append(
+              document.createTextNode(`${pkg.name}${pkg.version ? `@${pkg.version}` : " (version missing)"} -> `),
+              link,
+              document.createTextNode(` (${adv.fixAvailable && adv.fixedVersion ? `upgrade to ${adv.fixedVersion}` : adv.kind === "malicious_package" ? "remove package" : "fix unknown"})`)
+            );
+            ul.append(li);
+          }
+          sbomOut.append(ul);
+        }
+      } catch {
+        const p = document.createElement("p");
+        p.textContent = "Catalog temporarily unavailable. Unable to compare inventory right now.";
+        sbomOut.append(p);
+      }
+    });
+    if (sbomClear) {
+      sbomClear.addEventListener("click", () => {
+        sbomInput.value = "";
+        sbomOut.replaceChildren();
+      });
+    }
+  }
+})();

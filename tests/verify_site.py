@@ -129,6 +129,11 @@ def main() -> None:
     if "—" in css:
         fail("styles.css contains em dash")
 
+    catalog_bytes = (SITE / "data" / "advisories.json").read_bytes()
+    api_bytes = (SITE / "api" / "v1" / "advisories.json").read_bytes()
+    if catalog_bytes != api_bytes:
+        fail("/api/v1/advisories.json does not match /data/advisories.json")
+
     print(
         f"PASS: {len(html_files)} HTML pages, {len(active)} active + {len(withdrawn)} withdrawn synthetic advisories, "
         f"{len(sitemap_locs)} sitemap URLs, zero broken links, strict CSP assets."
