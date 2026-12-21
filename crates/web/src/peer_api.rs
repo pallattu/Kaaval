@@ -137,7 +137,7 @@ pub(crate) async fn peer_enroll_handler(
     peer_enroll_with_expected(state, headers, req, expected.as_deref())
 }
 
-fn load_enrollment_registry(state: &WebState) -> EnrollmentRegistry {
+pub(crate) fn load_enrollment_registry(state: &WebState) -> EnrollmentRegistry {
     let (raw, rev) = state
         .store
         .lock()
@@ -157,7 +157,7 @@ fn load_enrollment_registry(state: &WebState) -> EnrollmentRegistry {
     reg
 }
 
-fn save_enrollment_registry(state: &WebState, reg: &EnrollmentRegistry) {
+pub(crate) fn save_enrollment_registry(state: &WebState, reg: &EnrollmentRegistry) {
     if let Ok(mut store) = state.store.lock() {
         let _ = store.set_setting(ENROLLMENT_SETTING, &reg.serialize());
     }

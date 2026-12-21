@@ -636,6 +636,8 @@ pub fn build_router(state: Arc<WebState>) -> Router {
         .route("/diagnostics", post(diagnostics_update_submit))
         .route("/diagnostics/delete", post(diagnostics_delete_submit))
         .route("/passkeys/revoke", post(passkey_revoke_submit))
+        .route("/enroll/issue", post(enroll_issue_submit))
+        .route("/enroll/revoke", post(enroll_revoke_submit))
         .route("/backup/download", get(routes_v2::backup_download_handler))
         .route("/backup/restore", post(routes_v2::backup_restore_submit))
         .route("/api/peer/status", get(peer_api::peer_status_handler))
@@ -789,6 +791,14 @@ struct PasskeyRow {
     sign_count: u32,
 }
 
+struct EnrolledDeviceRow {
+    device_id: String,
+    role_label: &'static str,
+    software_version: String,
+    applied_revision: u64,
+    revoked: bool,
+}
+
 #[derive(Template)]
 #[template(path = "status.html")]
 struct StatusTemplate {
@@ -819,9 +829,22 @@ struct StatusTemplate {
     passkey_host: String,
     passkey_host_eligible: bool,
     passkeys: Vec<PasskeyRow>,
+    enrolled_devices: Vec<EnrolledDeviceRow>,
     in_desktop_app: bool,
     flash: Option<String>,
     error: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct EnrollIssueForm {
+    csrf_token: String,
+    role: String,
+}
+
+#[derive(serde::Deserialize)]
+struct EnrollRevokeForm {
+    csrf_token: String,
+    device_id: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -1640,6 +1663,22 @@ fn render_status_page(
         })
         .collect();
 
+    let enrolled_devices: Vec<EnrolledDeviceRow> = peer_api::load_enrollment_registry(state)
+        .devices()
+        .map(|d| EnrolledDeviceRow {
+            device_id: d.device_id.clone(),
+            role_label: match d.role {
+                kaaval_cluster::enrollment::EnrolledRole::EndpointOnly => "Managed computer",
+                kaaval_cluster::enrollment::EnrolledRole::ConsoleOnly => "Console only",
+                kaaval_cluster::enrollment::EnrolledRole::HouseholdAdmin => "Household admin",
+                kaaval_cluster::enrollment::EnrolledRole::BackupDnsPeer => "Backup DNS peer",
+            },
+            software_version: d.software_version.clone(),
+            applied_revision: d.applied_revision,
+            revoked: d.revoked,
+        })
+        .collect();
+
     render_html(
         StatusTemplate {
             title: "Resolver status",
@@ -1679,12 +1718,101 @@ fn render_status_page(
             passkey_host,
             passkey_host_eligible,
             passkeys: passkeys_list,
+            enrolled_devices,
             in_desktop_app,
             flash,
             error,
         },
         StatusCode::OK,
     )
+}
+
+async fn enroll_issue_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<EnrollIssueForm>,
+) -> Response {
+    let session = match validate_mutation(&state, &headers, &form.csrf_token) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("localhost");
+    let in_desktop = is_desktop_app_request(&headers);
+    let role = match form.role.trim() {
+        "endpoint" => kaaval_cluster::enrollment::EnrolledRole::EndpointOnly,
+        "console" => kaaval_cluster::enrollment::EnrolledRole::ConsoleOnly,
+        "admin" => kaaval_cluster::enrollment::EnrolledRole::HouseholdAdmin,
+        "backup_dns" => kaaval_cluster::enrollment::EnrolledRole::BackupDnsPeer,
+        _ => {
+            return render_status_page(
+                &state,
+                &session,
+                host,
+                in_desktop,
+                None,
+                Some("Select a valid enrollment role.".to_owned()),
+            );
+        }
+    };
+    use rand_core::RngCore as _;
+    let mut bytes = [0u8; 4];
+    rand_core::OsRng.fill_bytes(&mut bytes);
+    let num = u32::from_be_bytes(bytes) % 1_000_000;
+    let code = format!("{:03}-{:03}", num / 1000, num % 1000);
+    let now_unix = state.wall_clock.unix_secs().max(0) as u64;
+    let mut reg = peer_api::load_enrollment_registry(&state);
+    reg.issue_token(&code, role, now_unix.saturating_add(900));
+    peer_api::save_enrollment_registry(&state, &reg);
+    render_status_page(
+        &state,
+        &session,
+        host,
+        in_desktop,
+        Some(format!(
+            "Single-use enrollment code (expires in 15 minutes): {code}"
+        )),
+        None,
+    )
+}
+
+async fn enroll_revoke_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<EnrollRevokeForm>,
+) -> Response {
+    let session = match validate_mutation(&state, &headers, &form.csrf_token) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("localhost");
+    let in_desktop = is_desktop_app_request(&headers);
+    let mut reg = peer_api::load_enrollment_registry(&state);
+    if reg.revoke(form.device_id.trim()) {
+        peer_api::save_enrollment_registry(&state, &reg);
+        render_status_page(
+            &state,
+            &session,
+            host,
+            in_desktop,
+            Some("Enrolled computer revoked.".to_owned()),
+            None,
+        )
+    } else {
+        render_status_page(
+            &state,
+            &session,
+            host,
+            in_desktop,
+            None,
+            Some("Device not found.".to_owned()),
+        )
+    }
 }
 
 async fn diagnostics_update_submit(
@@ -3063,5 +3191,59 @@ mod tests {
         assert!(page_after_sched.contains("Ready to run its next scheduled scan."));
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn status_enrollment_issue_and_revoke_flow() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut reg = kaaval_cluster::enrollment::EnrollmentRegistry::new(0);
+        reg.issue_token(
+            "111-222",
+            kaaval_cluster::enrollment::EnrolledRole::EndpointOnly,
+            u64::MAX,
+        );
+        reg.enroll("111-222", "office-laptop", "0.0.3", 100)
+            .unwrap();
+        store
+            .set_setting(peer_api::ENROLLMENT_SETTING, &reg.serialize())
+            .unwrap();
+
+        let state = Arc::new(WebState::new(store, DEFAULT_SESSION_TTL, false));
+        state.reset_admin_password("correct-horse-battery").unwrap();
+        let session = state.sessions.lock().unwrap().create(state.clock.now());
+        let cookie = format!("{}={}", auth::SESSION_COOKIE_NAME, session.id);
+        let csrf = session.csrf_token;
+        let app = build_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let issue_body = format!("csrf_token={csrf}&role=console");
+        let issued = raw_http(
+            addr,
+            &format!(
+                "POST /enroll/issue HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{issue_body}",
+                issue_body.len()
+            ),
+        )
+        .await;
+        assert!(issued.starts_with("HTTP/1.1 200"));
+        assert!(issued.contains("Single-use enrollment code"));
+        assert!(issued.contains("office-laptop"));
+
+        let revoke_body = format!("csrf_token={csrf}&device_id=office-laptop");
+        let revoked = raw_http(
+            addr,
+            &format!(
+                "POST /enroll/revoke HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{revoke_body}",
+                revoke_body.len()
+            ),
+        )
+        .await;
+        assert!(revoked.starts_with("HTTP/1.1 200"));
+        assert!(revoked.contains("Enrolled computer revoked."));
+        assert!(revoked.contains("Revoked"));
     }
 }

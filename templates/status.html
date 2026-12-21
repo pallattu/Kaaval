@@ -207,8 +207,51 @@
 </section>
 
 <section class="panel" id="backup-peer">
-  <h2>Backup DNS computer (redundancy preview)</h2>
+  <h2>Backup DNS computer &amp; enrolled devices</h2>
   <p>This node is serving policy revision <strong>{{ revision }}</strong> with <strong>{{ active_security_lists }}</strong> local security list(s). For uninterrupted home DNS when one computer sleeps or reboots, run a second Kaaval host on a fixed IP (for example a Linux mini PC or Raspberry Pi) and configure both addresses in your router DHCP settings.</p>
-  <p class="hint">Full encrypted short-code peer pairing and live peer heartbeats are modeled in <code>crates/cluster</code>; multi-node transport setup requires two separate LAN hosts.</p>
+  <form method="post" action="/enroll/issue" class="compact-form spacer-top">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label for="enroll-role">Issue single-use enrollment code (15-minute expiry)</label>
+    <div class="btn-row">
+      <select id="enroll-role" name="role">
+        <option value="endpoint">Managed computer (endpoint only)</option>
+        <option value="console">Console only (view &amp; manage)</option>
+        <option value="admin">Household admin</option>
+        <option value="backup_dns">Backup DNS peer</option>
+      </select>
+      <button class="btn btn-secondary btn-sm" type="submit">Generate code</button>
+    </div>
+  </form>
+  {% if enrolled_devices.is_empty() %}
+  <p class="hint spacer-top">No other computers are enrolled with this host yet.</p>
+  {% else %}
+  <div class="table-wrap spacer-top">
+    <table>
+      <thead>
+        <tr><th>Device ID</th><th>Role</th><th>Version</th><th>Policy rev</th><th>Status</th><th>Action</th></tr>
+      </thead>
+      <tbody>
+        {% for dev in enrolled_devices %}
+        <tr>
+          <td><code>{{ dev.device_id }}</code></td>
+          <td>{{ dev.role_label }}</td>
+          <td>{{ dev.software_version }}</td>
+          <td>{{ dev.applied_revision }}</td>
+          <td>{% if dev.revoked %}<span class="badge badge-block">Revoked</span>{% else %}<span class="badge badge-allow">Active</span>{% endif %}</td>
+          <td>
+            {% if !dev.revoked %}
+            <form method="post" action="/enroll/revoke">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="device_id" value="{{ dev.device_id }}">
+              <button class="btn btn-danger btn-sm" type="submit">Revoke</button>
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
 </section>
 {% endblock %}
