@@ -371,9 +371,65 @@ def normalize_records(
         picked_cvss = max(cvss_scores) if cvss_scores else None
 
         primary = recs[0]
-        fixed_ver = next((r.get("fixedVersion") for r in recs if r.get("fixedVersion")), None)
+        # NK-984: Merge affected ranges, versions, fixes, source links, and per-source revisions
+        # across all deduplicated records instead of dropping fields from non-primary aliases.
+        merged_versions: set[str] = set()
+        merged_ranges: list[str] = []
+        merged_fixes: list[str] = []
+        merged_links: list[dict[str, str]] = []
+        seen_links: set[str] = set()
+        source_revisions: dict[str, str] = {}
+        corrections: list[dict[str, str]] = []
+        interim_mitigation: str | None = None
+        for r in recs:
+            for v in r.get("affectedVersions") or []:
+                vs = str(v).strip()
+                if vs:
+                    merged_versions.add(vs)
+            ar = str(r.get("affectedRange") or "").strip()
+            if ar and ar != "unknown":
+                for part in (p.strip() for p in ar.split(";")):
+                    if part and part not in merged_ranges:
+                        merged_ranges.append(part)
+            fv = r.get("fixedVersion")
+            if fv:
+                fvs = str(fv).strip()
+                if fvs and fvs not in merged_fixes:
+                    merged_fixes.append(fvs)
+            src_name = str(r.get("source") or "").strip()
+            upd = str(r.get("updated") or "").strip()
+            if src_name and upd:
+                prev = source_revisions.get(src_name, "")
+                if upd > prev:
+                    source_revisions[src_name] = upd
+            for lnk in r.get("sourceLinks") or []:
+                if isinstance(lnk, dict):
+                    url = str(lnk.get("url") or "").strip()
+                    if url and url not in seen_links:
+                        seen_links.add(url)
+                        merged_links.append(lnk)
+            if not interim_mitigation and r.get("interimMitigation"):
+                interim_mitigation = sanitize_text(r.get("interimMitigation"))
+            for corr in r.get("corrections") or []:
+                if isinstance(corr, dict) and corr not in corrections:
+                    corrections.append(corr)
+        fixed_ver = merged_fixes[0] if merged_fixes else None
         updated_dates = sorted(str(r.get("updated", "")) for r in recs if r.get("updated"))
         published_dates = sorted(str(r.get("published", "")) for r in recs if r.get("published"))
+        if withdrawn and not any(c.get("kind") == "withdrawal" for c in corrections):
+            corrections.append(
+                {
+                    "date": updated_dates[-1] if updated_dates else "",
+                    "kind": "withdrawal",
+                    "note": "Advisory marked withdrawn by an upstream source.",
+                }
+            )
+        if not interim_mitigation:
+            interim_mitigation = (
+                "No interim mitigation published upstream. Apply the fixed version when available."
+                if fixed_ver
+                else "No interim mitigation or fixed release published upstream yet."
+            )
 
         normalized.append(
             {
@@ -386,9 +442,10 @@ def normalize_records(
                 "vendor": primary.get("vendor") or (kev_hit or {}).get("vendor") or "unknown",
                 "ecosystem": primary.get("ecosystem") or "generic",
                 "package": primary.get("package") or "unknown",
-                "affectedRange": primary.get("affectedRange") or "unknown",
-                "affectedVersions": primary.get("affectedVersions") or [],
+                "affectedRange": "; ".join(merged_ranges) if merged_ranges else "unknown",
+                "affectedVersions": sorted(merged_versions),
                 "fixedVersion": fixed_ver,
+                "fixedVersions": merged_fixes,
                 "fixAvailable": bool(fixed_ver),
                 "severity": picked_sev,
                 "cvss": picked_cvss,
@@ -398,10 +455,13 @@ def normalize_records(
                 "published": published_dates[0] if published_dates else "",
                 "updated": updated_dates[-1] if updated_dates else "",
                 "sources": sorted(sources_seen),
-                "sourceLinks": primary.get("sourceLinks") or [],
+                "sourceRevisions": dict(sorted(source_revisions.items())),
+                "sourceLinks": merged_links,
                 "owasp": primary.get("owasp"),
                 "aiTools": primary.get("aiTools") or [],
                 "disagreements": disagreement,
+                "interimMitigation": interim_mitigation,
+                "corrections": corrections,
                 "summary": sanitize_text(primary.get("summary")),
                 "views": primary.get(
                     "views",

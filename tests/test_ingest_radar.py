@@ -117,6 +117,53 @@ class IngestRadarTests(unittest.TestCase):
         self.assertEqual(sources["kev"]["status"], "ok")
         self.assertEqual(sources["epss"]["status"], "stale")
 
+        # NK-984 & NK-988: Source revisions, missing guidance label, and withdrawal correction history.
+        self.assertEqual(merged["sourceRevisions"], {"ghsa": "2026-12-19", "nvd": "2026-12-20"})
+        self.assertIn("No interim mitigation", pred["interimMitigation"])
+        self.assertEqual(by_id["CVE-9999-0400"]["corrections"][0]["kind"], "withdrawal")
+
+    def test_merges_affected_ranges_versions_fixes_and_revisions_across_aliases(self) -> None:
+        now = dt.datetime(2026, 12, 20, 20, 0, 0, tzinfo=dt.timezone.utc)
+        catalog = ingest_radar.normalize_records(
+            raw_advisories=[
+                {
+                    "id": "GHSA-merge-0001",
+                    "aliases": ["CVE-9999-7777"],
+                    "source": "ghsa",
+                    "affectedRange": ">=1.0.0,<1.2.0",
+                    "affectedVersions": ["1.0.0", "1.1.0"],
+                    "fixedVersion": "1.2.0",
+                    "sourceLinks": [{"label": "GHSA", "url": "https://example.invalid/ghsa"}],
+                    "updated": "2026-12-18",
+                },
+                {
+                    "id": "CVE-9999-7777",
+                    "aliases": ["GHSA-merge-0001"],
+                    "source": "nvd",
+                    "affectedRange": ">=2.0.0,<2.0.3",
+                    "affectedVersions": ["2.0.0", "2.0.2"],
+                    "fixedVersion": "2.0.3",
+                    "interimMitigation": "Disable legacy endpoint until patched.",
+                    "sourceLinks": [{"label": "NVD", "url": "https://example.invalid/nvd"}],
+                    "updated": "2026-12-20",
+                },
+            ],
+            kev_map={},
+            epss_map={},
+            source_meta=[],
+            now=now,
+            min_active_count=1,
+        )
+        self.assertEqual(len(catalog["advisories"]), 1)
+        adv = catalog["advisories"][0]
+        self.assertEqual(adv["id"], "CVE-9999-7777")
+        self.assertEqual(adv["affectedRange"], ">=1.0.0,<1.2.0; >=2.0.0,<2.0.3")
+        self.assertEqual(adv["affectedVersions"], ["1.0.0", "1.1.0", "2.0.0", "2.0.2"])
+        self.assertEqual(adv["fixedVersions"], ["1.2.0", "2.0.3"])
+        self.assertEqual(adv["sourceRevisions"], {"ghsa": "2026-12-18", "nvd": "2026-12-20"})
+        self.assertEqual(len(adv["sourceLinks"]), 2)
+        self.assertEqual(adv["interimMitigation"], "Disable legacy endpoint until patched.")
+
     def test_refuses_truncated_catalog_and_writes_atomically(self) -> None:
         now = dt.datetime(2026, 12, 20, 20, 0, 0, tzinfo=dt.timezone.utc)
         with self.assertRaises(ValueError):

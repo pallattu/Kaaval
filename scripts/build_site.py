@@ -572,6 +572,22 @@ def page_advisory_detail(adv: dict, notice_html: str) -> str:
         if links
         else ""
     )
+    mitigation_text = (
+        adv.get("interimMitigation")
+        or "No interim mitigation guidance published upstream yet. Monitor vendor updates or restrict exposure until a fixed release is available."
+    )
+    corrections = adv.get("corrections") or []
+    corrections_html = (
+        "<ul>"
+        + "".join(
+            f"<li><strong>{esc(str(c.get('date') or 'Undated'))}</strong> ({esc(str(c.get('kind') or 'update'))}): {esc(str(c.get('note') or ''))}</li>"
+            for c in corrections
+            if isinstance(c, dict)
+        )
+        + "</ul>"
+        if corrections
+        else "<p>No corrections or withdrawals recorded.</p>"
+    )
 
     return f"""    <section class="page-hero">
       <div class="container">
@@ -606,12 +622,16 @@ def page_advisory_detail(adv: dict, notice_html: str) -> str:
           </div>
 
           <div class="detail-panel">
+            <h2>Interim mitigation</h2>
+            <p>{esc(mitigation_text)}</p>
             <h2>How to verify the fix</h2>
             <p>{esc(adv['verification'])}</p>
             <h2>What remains uncertain</h2>
             <p>{esc(adv['uncertain'])}</p>
             <h2>Source disagreements &amp; corrections</h2>
             <p>{esc(adv['disagreements'])}</p>
+            <h3>Correction history</h3>
+            {corrections_html}
           </div>
         </div>
 
