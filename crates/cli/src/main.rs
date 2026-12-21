@@ -28,6 +28,8 @@ Usage: kaaval [--help | --version]
        kaaval restore        --config <path> --from <file>
        kaaval reset-password --config <path> --password-stdin
        kaaval scan           --path <dir> --signatures <file>
+       kaaval update-defs    --db <active> --payload <file> --sha256 <hex> --revision <n>
+       kaaval quarantine     list|restore|delete --dir <dir> [--id <id>]
 
 Local-first DNS filtering service. Plain init defaults to loopback; pass --household for full LAN port-53 protection.";
 
@@ -88,6 +90,28 @@ fn main() -> ExitCode {
         {
             run_scan(Path::new(target), Path::new(sig_path))
         }
+        [cmd, db_flag, db_path, p_flag, payload_path, h_flag, sha, r_flag, rev]
+            if cmd == "update-defs"
+                && db_flag == "--db"
+                && p_flag == "--payload"
+                && h_flag == "--sha256"
+                && r_flag == "--revision" =>
+        {
+            run_update_defs(Path::new(db_path), Path::new(payload_path), sha, rev)
+        }
+        [cmd, action, d_flag, dir]
+            if cmd == "quarantine" && action == "list" && d_flag == "--dir" =>
+        {
+            run_quarantine_list(Path::new(dir))
+        }
+        [cmd, action, d_flag, dir, id_flag, id]
+            if cmd == "quarantine"
+                && (action == "restore" || action == "delete")
+                && d_flag == "--dir"
+                && id_flag == "--id" =>
+        {
+            run_quarantine_action(action, Path::new(dir), id)
+        }
         _ => reject_args(),
     }
 }
@@ -120,6 +144,16 @@ fn run_scan(target: &Path, signatures_path: &Path) -> ExitCode {
             m.path.display()
         );
     }
+    if target.is_file() {
+        if let Ok(bytes) = std::fs::read(target) {
+            for h in kaaval_heuristics::inspect(target, &bytes) {
+                println!(
+                    "HEURISTIC (uncertain) code={} confidence={:?} reason={}",
+                    h.code, h.confidence, h.reason
+                );
+            }
+        }
+    }
     for s in &report.skipped {
         println!("SKIPPED path={} reason={:?}", s.path.display(), s.reason);
     }
@@ -136,6 +170,102 @@ fn run_scan(target: &Path, signatures_path: &Path) -> ExitCode {
             report.cancelled
         );
         ExitCode::from(3)
+    }
+}
+
+fn run_update_defs(
+    db_path: &Path,
+    payload_path: &Path,
+    sha256: &str,
+    revision_raw: &str,
+) -> ExitCode {
+    let Ok(revision) = revision_raw.parse::<u64>() else {
+        eprintln!("Invalid --revision '{revision_raw}'");
+        return ExitCode::from(2);
+    };
+    let payload = match std::fs::read(payload_path) {
+        Ok(b) => b,
+        Err(err) => {
+            eprintln!("Failed to read payload '{}': {err}", payload_path.display());
+            return ExitCode::from(1);
+        }
+    };
+    let updater = kaaval_updater::DefinitionUpdater::new(db_path);
+    let manifest = kaaval_updater::UpdateManifest {
+        revision,
+        sha256_hex: sha256.to_owned(),
+        format: kaaval_signatures::FORMAT_MAGIC.to_owned(),
+    };
+    match updater.apply_update(&payload, &manifest) {
+        Ok(out) => {
+            println!(
+                "OK updated definitions rev={} rules={} (previous={:?})",
+                out.active_revision, out.rule_count, out.previous_revision
+            );
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("Definition update rejected: {err}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run_quarantine_list(dir: &Path) -> ExitCode {
+    let store = match kaaval_quarantine::QuarantineStore::open(dir) {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("Quarantine error: {err}");
+            return ExitCode::from(1);
+        }
+    };
+    match store.list() {
+        Ok(entries) => {
+            for e in entries {
+                println!(
+                    "{}\trule={}\tbytes={}\tpath={}",
+                    e.id,
+                    e.rule_id,
+                    e.byte_len,
+                    e.original_path.display()
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("Quarantine error: {err}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run_quarantine_action(action: &str, dir: &Path, id: &str) -> ExitCode {
+    let store = match kaaval_quarantine::QuarantineStore::open(dir) {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("Quarantine error: {err}");
+            return ExitCode::from(1);
+        }
+    };
+    let now = SystemWallClock.unix_secs();
+    let res = if action == "restore" {
+        store
+            .restore(id, now)
+            .map(|p| format!("OK restored {}", p.display()))
+    } else {
+        store
+            .delete_permanently(id, now)
+            .map(|()| format!("OK deleted {id}"))
+    };
+    match res {
+        Ok(msg) => {
+            println!("{msg}");
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("Quarantine error: {err}");
+            ExitCode::from(1)
+        }
     }
 }
 

@@ -13,12 +13,16 @@ workspace = true
 [dependencies]
 kaaval-core = { path = "../core" }
 kaaval-dns = { path = "../dns" }
+kaaval-heuristics = { path = "../heuristics" }
 kaaval-policy = { path = "../policy" }
+kaaval-quarantine = { path = "../quarantine" }
 kaaval-scanner = { path = "../scanner" }
 kaaval-signatures = { path = "../signatures" }
 kaaval-storage = { path = "../storage" }
+kaaval-updater = { path = "../updater" }
 kaaval-web = { path = "../web" }
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 
 [dev-dependencies]
 hickory-proto = { version = "0.26", default-features = false }
+kaaval-intelligence = { path = "../intelligence" }

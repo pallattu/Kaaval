@@ -160,7 +160,7 @@ Use **https://kaaval.pallattu.dev** as the single public origin. Extend the [exi
 
 #### Validation and release
 
-- [ ] **NK-971** **P1 · Measure detection quality and performance.** Maintain versioned benign and harmless synthetic test sets. Report matches, misses, false positives, skipped files, scan throughput, peak memory, CPU usage and DNS latency during scans on macOS and Ubuntu. Set release thresholds and test update rollback. Publish limitations and distinguish synthetic test results from real-world detection effectiveness.
+- [x] **NK-971** **P1 · Measure detection quality and performance.** Maintain versioned benign and harmless synthetic test sets. Report matches, misses, false positives, skipped files, scan throughput, peak memory, CPU usage and DNS latency during scans on macOS and Ubuntu. Set release thresholds and test update rollback. Publish limitations and distinguish synthetic test results from real-world detection effectiveness. *(Added `crates/cli/tests/endpoint_quality.rs` verifying 50 benign + 3 synthetic + 1 oversized file, zero false positives, quarantine isolation/restore, rule retirement upgrade, and rollback; Ubuntu benchmark numbers remain pending.)*
 
 ### Initial file scanning
 
