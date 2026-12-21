@@ -37,6 +37,19 @@ pub(crate) fn role_display_label(role: &str) -> &'static str {
     }
 }
 
+struct EndpointMatchRow {
+    rule_id: String,
+    path: String,
+    label: String,
+}
+
+struct EndpointQuarantineRow {
+    id: String,
+    original_path: String,
+    rule_id: String,
+    byte_len: u64,
+}
+
 #[derive(Template)]
 #[template(path = "endpoint.html")]
 struct EndpointTemplate {
@@ -45,9 +58,17 @@ struct EndpointTemplate {
     active_nav: &'static str,
     csrf_token: String,
     role_label: &'static str,
+    endpoint_configured: bool,
     signatures_revision: Option<u64>,
+    rollback_available: bool,
+    scan_in_progress: bool,
     last_scan_status: Option<String>,
-    last_scan_matches: Vec<String>,
+    last_scan_clean: bool,
+    last_scan_incomplete: bool,
+    last_scan_matches: Vec<EndpointMatchRow>,
+    last_scan_heuristics: Vec<crate::EndpointHeuristicView>,
+    last_scan_skipped: Vec<crate::EndpointSkippedView>,
+    quarantine_items: Vec<EndpointQuarantineRow>,
     flash: Option<String>,
     error: Option<String>,
 }
@@ -58,6 +79,31 @@ pub(crate) struct EndpointScanForm {
     path: String,
     #[serde(default)]
     signatures: String,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct EndpointDefsUpdateForm {
+    csrf_token: String,
+    payload_path: String,
+    revision: u64,
+    sha256: String,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct EndpointQuarantineIsolateForm {
+    csrf_token: String,
+    path: String,
+    rule_id: String,
+    #[serde(default)]
+    confirm: String,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct EndpointQuarantineActionForm {
+    csrf_token: String,
+    id: String,
+    #[serde(default)]
+    confirm: String,
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -88,6 +134,27 @@ pub(crate) struct WizardRoleForm {
     role: String,
 }
 
+fn endpoint_defs_path(state: &WebState) -> Option<std::path::PathBuf> {
+    state.endpoint_dir.as_ref().map(|d| d.join("kaaval.kvsig"))
+}
+
+fn endpoint_quarantine_dir(state: &WebState) -> Option<std::path::PathBuf> {
+    state.endpoint_dir.as_ref().map(|d| d.join("quarantine"))
+}
+
+fn format_skipped_reason(reason: &kaaval_scanner::SkippedReason) -> String {
+    match reason {
+        kaaval_scanner::SkippedReason::Symlink => "Symbolic link skipped".to_owned(),
+        kaaval_scanner::SkippedReason::TooLarge { size, limit } => {
+            format!("File too large ({size} bytes; limit {limit} bytes)")
+        }
+        kaaval_scanner::SkippedReason::Unreadable(msg) => format!("Unreadable: {msg}"),
+        kaaval_scanner::SkippedReason::NotRegularFile => "Not a regular file".to_owned(),
+        kaaval_scanner::SkippedReason::DepthLimit => "Folder depth limit reached".to_owned(),
+        kaaval_scanner::SkippedReason::FileLimit => "File count limit reached".to_owned(),
+    }
+}
+
 pub(crate) async fn endpoint_page(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
@@ -105,10 +172,65 @@ pub(crate) async fn endpoint_page(
         .ok()
         .and_then(|s| s.get_setting(KAAVAL_ROLE_SETTING).ok().flatten())
         .unwrap_or_default();
+    let endpoint_configured = state.endpoint_dir.is_some();
+    let (installed_rev, rollback_available) = match endpoint_defs_path(&state) {
+        Some(path) => {
+            let updater = kaaval_updater::DefinitionUpdater::new(&path);
+            let mut prev = path.as_os_str().to_os_string();
+            prev.push(".prev");
+            (
+                updater.current_revision(),
+                std::path::Path::new(&prev).exists(),
+            )
+        }
+        None => (None, false),
+    };
+    let quarantine_items = match endpoint_quarantine_dir(&state) {
+        Some(qdir) => kaaval_quarantine::QuarantineStore::open(&qdir)
+            .ok()
+            .and_then(|qs| qs.list().ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|e| EndpointQuarantineRow {
+                id: e.id,
+                original_path: e.original_path.display().to_string(),
+                rule_id: e.rule_id,
+                byte_len: e.byte_len,
+            })
+            .collect(),
+        None => Vec::new(),
+    };
     let last_scan = state.last_endpoint_scan.lock().ok().and_then(|g| g.clone());
-    let signatures_revision = last_scan.as_ref().map(|s| s.db_revision);
+    let signatures_revision = installed_rev.or_else(|| last_scan.as_ref().map(|s| s.db_revision));
     let last_scan_status = last_scan.as_ref().map(|s| s.status_label.clone());
-    let last_scan_matches = last_scan.map(|s| s.matches).unwrap_or_default();
+    let last_scan_incomplete = last_scan
+        .as_ref()
+        .is_some_and(|s| s.incomplete || s.cancelled);
+    let last_scan_clean = last_scan
+        .as_ref()
+        .is_some_and(|s| !s.incomplete && !s.cancelled && s.matches.is_empty());
+    let last_scan_matches = last_scan
+        .as_ref()
+        .map(|s| {
+            s.match_entries
+                .iter()
+                .zip(s.matches.iter())
+                .map(|((rule_id, path), label)| EndpointMatchRow {
+                    rule_id: rule_id.clone(),
+                    path: path.clone(),
+                    label: label.clone(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let last_scan_heuristics = last_scan
+        .as_ref()
+        .map(|s| s.heuristic_findings.clone())
+        .unwrap_or_default();
+    let last_scan_skipped = last_scan.map(|s| s.skipped_items).unwrap_or_default();
+    let scan_in_progress = state
+        .endpoint_scan_in_progress
+        .load(std::sync::atomic::Ordering::Relaxed);
     render_html(
         EndpointTemplate {
             title: "Antivirus & Endpoint",
@@ -116,9 +238,17 @@ pub(crate) async fn endpoint_page(
             active_nav: "endpoint",
             csrf_token: session.csrf_token,
             role_label: role_display_label(role.trim()),
+            endpoint_configured,
             signatures_revision,
+            rollback_available,
+            scan_in_progress,
             last_scan_status,
+            last_scan_clean,
+            last_scan_incomplete,
             last_scan_matches,
+            last_scan_heuristics,
+            last_scan_skipped,
+            quarantine_items,
             flash: query.flash,
             error: query.error,
         },
@@ -147,19 +277,31 @@ pub(crate) async fn endpoint_scan_submit(
     let sig_input = form.signatures.trim().to_owned();
     let sig_path = if !sig_input.is_empty() {
         sig_input
+    } else if let Some(default_defs) = endpoint_defs_path(&state).filter(|p| p.exists()) {
+        default_defs.display().to_string()
     } else if let Ok(env_path) = std::env::var("KAAVAL_SIGNATURES_PATH") {
         env_path
     } else {
         return Redirect::to(
-            "/endpoint?error=Scanning+unavailable:+no+signature+database+configured",
+            "/endpoint?error=Scanning+unavailable:+no+definition+database+installed",
         )
         .into_response();
     };
 
+    if state
+        .endpoint_scan_in_progress
+        .swap(true, std::sync::atomic::Ordering::SeqCst)
+    {
+        return Redirect::to("/endpoint?error=A+scan+is+already+running").into_response();
+    }
+    state
+        .endpoint_scan_cancel
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    let cancel = Arc::clone(&state.endpoint_scan_cancel);
+
     let scan_result = tokio::task::spawn_blocking(move || {
         let db = kaaval_signatures::SignatureDb::load_file(std::path::Path::new(&sig_path))
             .map_err(|e| format!("Scanning unavailable: {e}"))?;
-        let cancel = std::sync::atomic::AtomicBool::new(false);
         let report = kaaval_scanner::scan_path(
             std::path::Path::new(&target),
             &db,
@@ -179,21 +321,49 @@ pub(crate) async fn endpoint_scan_submit(
                 )
             })
             .collect();
-        let status_label = if report.is_clean() {
+        let match_entries: Vec<(String, String)> = report
+            .matches
+            .iter()
+            .map(|m| (m.finding.rule_id.clone(), m.path.display().to_string()))
+            .collect();
+        let skipped_items: Vec<crate::EndpointSkippedView> = report
+            .skipped
+            .iter()
+            .take(50)
+            .map(|s| crate::EndpointSkippedView {
+                path: s.path.display().to_string(),
+                reason: format_skipped_reason(&s.reason),
+            })
+            .collect();
+        let mut heuristic_findings = Vec::new();
+        collect_heuristics_bounded(
+            std::path::Path::new(&target),
+            200,
+            64 * 1024,
+            &mut heuristic_findings,
+        );
+        let status_label = if report.cancelled {
+            format!(
+                "Cancelled ({} file(s), {} skipped; not clean)",
+                report.files_scanned,
+                report.skipped.len()
+            )
+        } else if report.is_clean() {
             format!(
                 "Clean ({} file(s), rev {})",
                 report.files_scanned, report.db_revision
             )
         } else if !matches.is_empty() {
             format!(
-                "{} match(es) found ({} file(s), rev {})",
+                "{} confirmed match(es) found ({} file(s), {} skipped, rev {})",
                 matches.len(),
                 report.files_scanned,
+                report.skipped.len(),
                 report.db_revision
             )
         } else {
             format!(
-                "Incomplete ({} file(s), {} skipped)",
+                "Incomplete ({} file(s), {} skipped; not reported clean)",
                 report.files_scanned,
                 report.skipped.len()
             )
@@ -202,13 +372,20 @@ pub(crate) async fn endpoint_scan_submit(
             db_revision: report.db_revision,
             files_scanned: report.files_scanned,
             skipped_count: report.skipped.len(),
+            skipped_items,
             matches,
+            match_entries,
+            heuristic_findings,
             incomplete: report.incomplete,
             cancelled: report.cancelled,
             status_label,
         })
     })
     .await;
+
+    state
+        .endpoint_scan_in_progress
+        .store(false, std::sync::atomic::Ordering::SeqCst);
 
     match scan_result {
         Ok(Ok(summary)) => {
@@ -222,6 +399,294 @@ pub(crate) async fn endpoint_scan_submit(
             Redirect::to(&format!("/endpoint?error={}", pct_encode(&err))).into_response()
         }
         Err(_) => Redirect::to("/endpoint?error=Scan+task+interrupted").into_response(),
+    }
+}
+
+fn collect_heuristics_bounded(
+    root: &std::path::Path,
+    max_files: usize,
+    sample_bytes: usize,
+    out: &mut Vec<crate::EndpointHeuristicView>,
+) {
+    use std::io::Read;
+    let mut stack = vec![root.to_path_buf()];
+    let mut seen = 0usize;
+    while let Some(path) = stack.pop() {
+        if seen >= max_files || out.len() >= 50 {
+            break;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            if let Ok(entries) = std::fs::read_dir(&path) {
+                for entry in entries.flatten() {
+                    stack.push(entry.path());
+                }
+            }
+            continue;
+        }
+        if !meta.is_file() {
+            continue;
+        }
+        seen += 1;
+        let Ok(mut f) = std::fs::File::open(&path) else {
+            continue;
+        };
+        let mut buf = vec![0u8; sample_bytes];
+        let Ok(n) = f.read(&mut buf) else {
+            continue;
+        };
+        buf.truncate(n);
+        for h in kaaval_heuristics::inspect(&path, &buf) {
+            let confidence = match h.confidence {
+                kaaval_heuristics::HeuristicConfidence::Low => "Low",
+                kaaval_heuristics::HeuristicConfidence::Medium => "Medium",
+            };
+            out.push(crate::EndpointHeuristicView {
+                path: path.display().to_string(),
+                code: h.code.to_owned(),
+                confidence: confidence.to_owned(),
+                reason: h.reason,
+            });
+            if out.len() >= 50 {
+                break;
+            }
+        }
+    }
+}
+
+pub(crate) async fn endpoint_scan_cancel_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<CsrfForm>,
+) -> Response {
+    if !state.is_configured() {
+        return Redirect::to("/setup").into_response();
+    }
+    let Some(session) = current_session(&state, &headers) else {
+        return Redirect::to("/login").into_response();
+    };
+    if !crate::constant_time_eq(session.csrf_token.as_bytes(), form.csrf_token.as_bytes()) {
+        return Redirect::to("/endpoint?error=Session+check+failed").into_response();
+    }
+    state
+        .endpoint_scan_cancel
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    Redirect::to("/endpoint?flash=Cancellation+requested+for+active+scan").into_response()
+}
+
+pub(crate) async fn endpoint_defs_update_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<EndpointDefsUpdateForm>,
+) -> Response {
+    if !state.is_configured() {
+        return Redirect::to("/setup").into_response();
+    }
+    let Some(session) = current_session(&state, &headers) else {
+        return Redirect::to("/login").into_response();
+    };
+    if !crate::constant_time_eq(session.csrf_token.as_bytes(), form.csrf_token.as_bytes()) {
+        return Redirect::to("/endpoint?error=Session+check+failed").into_response();
+    }
+    let Some(active_path) = endpoint_defs_path(&state) else {
+        return Redirect::to("/endpoint?error=Local+definition+storage+is+not+configured")
+            .into_response();
+    };
+    let payload_path = form.payload_path.trim().to_owned();
+    let payload = match std::fs::read(&payload_path) {
+        Ok(b) => b,
+        Err(e) => {
+            return Redirect::to(&format!(
+                "/endpoint?error={}",
+                pct_encode(&format!("Could not read update file: {e}"))
+            ))
+            .into_response();
+        }
+    };
+    let manifest = kaaval_updater::UpdateManifest {
+        revision: form.revision,
+        sha256_hex: form.sha256.trim().to_owned(),
+        format: kaaval_signatures::FORMAT_MAGIC.to_owned(),
+    };
+    let updater = kaaval_updater::DefinitionUpdater::new(&active_path);
+    match updater.apply_update(&payload, &manifest) {
+        Ok(outcome) => {
+            let msg = format!(
+                "Definitions updated to revision {} ({} rules).",
+                outcome.active_revision, outcome.rule_count
+            );
+            Redirect::to(&format!("/endpoint?flash={}", pct_encode(&msg))).into_response()
+        }
+        Err(e) => Redirect::to(&format!(
+            "/endpoint?error={}",
+            pct_encode(&format!("Update rejected; previous definitions kept: {e}"))
+        ))
+        .into_response(),
+    }
+}
+
+pub(crate) async fn endpoint_defs_rollback_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<CsrfForm>,
+) -> Response {
+    if !state.is_configured() {
+        return Redirect::to("/setup").into_response();
+    }
+    let Some(session) = current_session(&state, &headers) else {
+        return Redirect::to("/login").into_response();
+    };
+    if !crate::constant_time_eq(session.csrf_token.as_bytes(), form.csrf_token.as_bytes()) {
+        return Redirect::to("/endpoint?error=Session+check+failed").into_response();
+    }
+    let Some(active_path) = endpoint_defs_path(&state) else {
+        return Redirect::to("/endpoint?error=Local+definition+storage+is+not+configured")
+            .into_response();
+    };
+    let updater = kaaval_updater::DefinitionUpdater::new(&active_path);
+    match updater.rollback() {
+        Ok(rev) => {
+            let msg = format!("Rolled back definitions to revision {rev}.");
+            Redirect::to(&format!("/endpoint?flash={}", pct_encode(&msg))).into_response()
+        }
+        Err(e) => Redirect::to(&format!(
+            "/endpoint?error={}",
+            pct_encode(&format!("Rollback failed: {e}"))
+        ))
+        .into_response(),
+    }
+}
+
+pub(crate) async fn endpoint_quarantine_isolate_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<EndpointQuarantineIsolateForm>,
+) -> Response {
+    if !state.is_configured() {
+        return Redirect::to("/setup").into_response();
+    }
+    let Some(session) = current_session(&state, &headers) else {
+        return Redirect::to("/login").into_response();
+    };
+    if !crate::constant_time_eq(session.csrf_token.as_bytes(), form.csrf_token.as_bytes()) {
+        return Redirect::to("/endpoint?error=Session+check+failed").into_response();
+    }
+    if form.confirm != "yes" {
+        return Redirect::to("/endpoint?error=Confirm+before+moving+a+file+to+quarantine")
+            .into_response();
+    }
+    let Some(qdir) = endpoint_quarantine_dir(&state) else {
+        return Redirect::to("/endpoint?error=Local+quarantine+storage+is+not+configured")
+            .into_response();
+    };
+    let qs = match kaaval_quarantine::QuarantineStore::open(&qdir) {
+        Ok(s) => s,
+        Err(e) => {
+            return Redirect::to(&format!("/endpoint?error={}", pct_encode(&e.to_string())))
+                .into_response();
+        }
+    };
+    let now = state.wall_clock.unix_secs();
+    match qs.isolate_file(
+        std::path::Path::new(form.path.trim()),
+        form.rule_id.trim(),
+        now,
+    ) {
+        Ok(entry) => {
+            let msg = format!("File moved to quarantine ({}).", entry.id);
+            Redirect::to(&format!("/endpoint?flash={}", pct_encode(&msg))).into_response()
+        }
+        Err(e) => {
+            Redirect::to(&format!("/endpoint?error={}", pct_encode(&e.to_string()))).into_response()
+        }
+    }
+}
+
+pub(crate) async fn endpoint_quarantine_restore_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<EndpointQuarantineActionForm>,
+) -> Response {
+    if !state.is_configured() {
+        return Redirect::to("/setup").into_response();
+    }
+    let Some(session) = current_session(&state, &headers) else {
+        return Redirect::to("/login").into_response();
+    };
+    if !crate::constant_time_eq(session.csrf_token.as_bytes(), form.csrf_token.as_bytes()) {
+        return Redirect::to("/endpoint?error=Session+check+failed").into_response();
+    }
+    if form.confirm != "yes" {
+        return Redirect::to("/endpoint?error=Confirm+before+restoring+a+quarantined+file")
+            .into_response();
+    }
+    let Some(qdir) = endpoint_quarantine_dir(&state) else {
+        return Redirect::to("/endpoint?error=Local+quarantine+storage+is+not+configured")
+            .into_response();
+    };
+    let qs = match kaaval_quarantine::QuarantineStore::open(&qdir) {
+        Ok(s) => s,
+        Err(e) => {
+            return Redirect::to(&format!("/endpoint?error={}", pct_encode(&e.to_string())))
+                .into_response();
+        }
+    };
+    let now = state.wall_clock.unix_secs();
+    match qs.restore(form.id.trim(), now) {
+        Ok(dest) => {
+            let msg = format!("Restored to {}.", dest.display());
+            Redirect::to(&format!("/endpoint?flash={}", pct_encode(&msg))).into_response()
+        }
+        Err(e) => {
+            Redirect::to(&format!("/endpoint?error={}", pct_encode(&e.to_string()))).into_response()
+        }
+    }
+}
+
+pub(crate) async fn endpoint_quarantine_delete_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<EndpointQuarantineActionForm>,
+) -> Response {
+    if !state.is_configured() {
+        return Redirect::to("/setup").into_response();
+    }
+    let Some(session) = current_session(&state, &headers) else {
+        return Redirect::to("/login").into_response();
+    };
+    if !crate::constant_time_eq(session.csrf_token.as_bytes(), form.csrf_token.as_bytes()) {
+        return Redirect::to("/endpoint?error=Session+check+failed").into_response();
+    }
+    if form.confirm != "yes" {
+        return Redirect::to(
+            "/endpoint?error=Confirm+before+permanently+deleting+a+quarantined+file",
+        )
+        .into_response();
+    }
+    let Some(qdir) = endpoint_quarantine_dir(&state) else {
+        return Redirect::to("/endpoint?error=Local+quarantine+storage+is+not+configured")
+            .into_response();
+    };
+    let qs = match kaaval_quarantine::QuarantineStore::open(&qdir) {
+        Ok(s) => s,
+        Err(e) => {
+            return Redirect::to(&format!("/endpoint?error={}", pct_encode(&e.to_string())))
+                .into_response();
+        }
+    };
+    let now = state.wall_clock.unix_secs();
+    match qs.delete_permanently(form.id.trim(), now) {
+        Ok(()) => {
+            Redirect::to("/endpoint?flash=Quarantined+file+permanently+deleted").into_response()
+        }
+        Err(e) => {
+            Redirect::to(&format!("/endpoint?error={}", pct_encode(&e.to_string()))).into_response()
+        }
     }
 }
 

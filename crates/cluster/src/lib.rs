@@ -529,4 +529,34 @@ mod tests {
         assert!(!peer.is_threat_stale(6));
         assert_eq!(peer.active_threat_revision(), 6);
     }
+
+    #[test]
+    fn revision_mismatch_between_envelope_and_snapshot_is_rejected() {
+        let controller = nid("ctrl-check");
+        let mut peer = PeerReplica::new(nid("dns-mac"), NodeRole::DnsPeer, 1, snap(1));
+        peer.add_trusted_peer(TrustedPeer {
+            id: controller.clone(),
+            role: NodeRole::Controller,
+            key_fingerprint: "fp-check".to_owned(),
+            key_version: 1,
+            revoked: false,
+        });
+        let err = peer.apply_envelope(SnapshotEnvelope {
+            schema_version: 1,
+            writer_id: controller,
+            writer_epoch: 1,
+            revision: 9,
+            snapshot: snap(2),
+            threat_revision: 1,
+            security_exceptions: vec![],
+        });
+        assert_eq!(
+            err,
+            Err(ClusterError::RevisionMismatch {
+                envelope: 9,
+                snapshot: 2,
+            })
+        );
+        assert_eq!(peer.active_revision(), 1);
+    }
 }

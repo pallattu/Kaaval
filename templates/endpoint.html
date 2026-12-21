@@ -14,7 +14,12 @@
   <h2>Scanner readiness</h2>
   <p>
     Current role: <strong>{{ role_label }}</strong> |
-    Scanner: <span class="badge badge-allow">Ready</span>
+    Scanner:
+    {% if scan_in_progress %}
+    <span class="badge badge-warn">Scanning</span>
+    {% else %}
+    <span class="badge badge-allow">Ready</span>
+    {% endif %}
   </p>
   <p>
     Definitions:
@@ -27,11 +32,18 @@
     Last scan:
     {% if let Some(summary) = last_scan_status %}
     <strong>{{ summary }}</strong>
+    {% if last_scan_clean %}
+    <span class="badge badge-allow">Clean</span>
+    {% else if last_scan_incomplete %}
+    <span class="badge badge-warn">Incomplete</span>
+    {% else %}
+    <span class="badge badge-block">Needs review</span>
+    {% endif %}
     {% else %}
     <strong>Not scanned yet</strong> <span class="badge badge-warn">Unverified</span>
     {% endif %}
   </p>
-  <p class="hint">Kaaval scans files directly on this device without uploading them to any cloud service. It never reports a device as "clean" unless a full scan finishes with no skipped files. Network-only devices (such as smart TVs or consoles) do not have file scanning.</p>
+  <p class="hint">Kaaval scans files directly on this device without uploading them to any cloud service. It never reports a device as clean unless a full scan finishes with no skipped files. Network-only devices (such as smart TVs or consoles) do not have file scanning.</p>
 </section>
 
 <section class="panel">
@@ -40,21 +52,127 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label for="scan-path">Folder or file path on this computer</label>
     <input id="scan-path" name="path" type="text" placeholder="/path/to/folder" required>
-    <label for="scan-sigs">Definition file path (optional)</label>
-    <input id="scan-sigs" name="signatures" type="text" placeholder="/path/to/kaaval.kvsig">
+    <label for="scan-sigs">Definition file path (optional when installed below)</label>
+    <input id="scan-sigs" name="signatures" type="text" placeholder="/path/to/definitions">
     <div class="btn-row spacer-top">
       <button class="btn btn-primary" type="submit">Run scan</button>
     </div>
   </form>
+  {% if scan_in_progress %}
+  <form method="post" action="/endpoint/scan/cancel" class="spacer-top">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button class="btn btn-secondary" type="submit">Cancel active scan</button>
+  </form>
+  {% endif %}
   {% if !last_scan_matches.is_empty() %}
   <div class="spacer-top">
-    <h3>Matches found ({{ last_scan_matches.len() }})</h3>
-    <ul>
+    <h3>Confirmed matches ({{ last_scan_matches.len() }})</h3>
+    <ul class="stack-list">
       {% for m in last_scan_matches %}
-      <li><code>{{ m }}</code></li>
+      <li>
+        <code>{{ m.label }}</code>
+        {% if endpoint_configured %}
+        <form method="post" action="/endpoint/quarantine/isolate" class="inline-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="path" value="{{ m.path }}">
+          <input type="hidden" name="rule_id" value="{{ m.rule_id }}">
+          <label><input type="checkbox" name="confirm" value="yes" required> Confirm isolate</label>
+          <button class="btn btn-secondary" type="submit">Move to quarantine</button>
+        </form>
+        {% endif %}
+      </li>
       {% endfor %}
     </ul>
   </div>
+  {% endif %}
+  {% if !last_scan_heuristics.is_empty() %}
+  <div class="spacer-top">
+    <h3>Uncertain findings to review ({{ last_scan_heuristics.len() }})</h3>
+    <p class="hint">These cues highlight unusual file traits, not confirmed malware. Review each file before taking action.</p>
+    <ul>
+      {% for h in last_scan_heuristics %}
+      <li>
+        <span class="badge badge-warn">Uncertain ({{ h.confidence }})</span>
+        <strong>{{ h.code }}</strong>: <code>{{ h.path }}</code> ({{ h.reason }})
+      </li>
+      {% endfor %}
+    </ul>
+  </div>
+  {% endif %}
+  {% if !last_scan_skipped.is_empty() %}
+  <div class="spacer-top">
+    <h3>Skipped files ({{ last_scan_skipped.len() }})</h3>
+    <p class="hint">Skipped paths mean this scan is incomplete and is never reported as clean.</p>
+    <ul>
+      {% for s in last_scan_skipped %}
+      <li><code>{{ s.path }}</code>: {{ s.reason }}</li>
+      {% endfor %}
+    </ul>
+  </div>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <h2>Definitions &amp; rollback</h2>
+  <p class="hint">Definition updates are checked for integrity and revision before activation, separate from home network blocklists. If an update fails, the previous working definitions stay active.</p>
+  {% if endpoint_configured %}
+  <form method="post" action="/endpoint/defs/update" class="compact-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label for="def-payload">Local verified definition file</label>
+    <input id="def-payload" name="payload_path" type="text" placeholder="/path/to/definitions" required>
+    <label for="def-revision">Revision number</label>
+    <input id="def-revision" name="revision" type="number" min="1" required>
+    <label for="def-sha256">Expected SHA-256 checksum</label>
+    <input id="def-sha256" name="sha256" type="text" placeholder="64-character hex checksum" required>
+    <div class="btn-row spacer-top">
+      <button class="btn btn-primary" type="submit">Verify and activate</button>
+    </div>
+  </form>
+  {% if rollback_available %}
+  <form method="post" action="/endpoint/defs/rollback" class="spacer-top">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button class="btn btn-secondary" type="submit">Roll back to previous definitions</button>
+  </form>
+  {% endif %}
+  {% else %}
+  <p class="hint">Local definition storage is not configured in this session yet.</p>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <h2>Quarantine</h2>
+  <p class="hint">Quarantined files are locked away in private local storage. Restoring refuses to overwrite any newer file at the original path. File quarantine is completely separate from network device isolation.</p>
+  {% if quarantine_items.is_empty() %}
+  <p class="hint">No files are currently quarantined.</p>
+  {% else %}
+  <table>
+    <thead>
+      <tr><th>Original location</th><th>Rule</th><th>Size</th><th>Actions</th></tr>
+    </thead>
+    <tbody>
+      {% for q in quarantine_items %}
+      <tr>
+        <td><code>{{ q.original_path }}</code></td>
+        <td>{{ q.rule_id }}</td>
+        <td>{{ q.byte_len }} B</td>
+        <td>
+          <form method="post" action="/endpoint/quarantine/restore" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="id" value="{{ q.id }}">
+            <label><input type="checkbox" name="confirm" value="yes" required> Confirm</label>
+            <button class="btn btn-secondary" type="submit">Restore</button>
+          </form>
+          <form method="post" action="/endpoint/quarantine/delete" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="id" value="{{ q.id }}">
+            <label><input type="checkbox" name="confirm" value="yes" required> Confirm</label>
+            <button class="btn btn-secondary" type="submit">Delete permanently</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
   {% endif %}
 </section>
 

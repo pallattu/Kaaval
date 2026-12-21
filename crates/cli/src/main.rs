@@ -574,7 +574,13 @@ fn run_start(config_path: &Path) -> ExitCode {
                 Arc::new(SystemClock),
                 Some(handle.clone()),
             )
-            .with_profile_resolver(profile_resolver.clone());
+            .with_profile_resolver(profile_resolver.clone())
+            .with_endpoint_dir(
+                db_path
+                    .parent()
+                    .unwrap_or_else(|| Path::new("."))
+                    .join("endpoint"),
+            );
             if let Ok(mut act_store) = kaaval_storage::ActivityStore::open(&activity_db_path) {
                 if handle.activity_log_enabled() {
                     let now_unix = SystemWallClock.unix_secs();

@@ -113,11 +113,28 @@ impl std::error::Error for WebConfigError {}
 
 /// Shared runtime state injected into Axum handlers.
 #[derive(Clone, Debug)]
+pub struct EndpointHeuristicView {
+    pub path: String,
+    pub code: String,
+    pub confidence: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct EndpointSkippedView {
+    pub path: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug)]
 pub struct EndpointScanSummary {
     pub db_revision: u64,
     pub files_scanned: usize,
     pub skipped_count: usize,
+    pub skipped_items: Vec<EndpointSkippedView>,
     pub matches: Vec<String>,
+    pub match_entries: Vec<(String, String)>,
+    pub heuristic_findings: Vec<EndpointHeuristicView>,
     pub incomplete: bool,
     pub cancelled: bool,
     pub status_label: String,
@@ -139,6 +156,9 @@ pub struct WebState {
     pub last_scan_unix: std::sync::atomic::AtomicI64,
     pub scan_in_progress: std::sync::atomic::AtomicBool,
     pub last_endpoint_scan: Mutex<Option<EndpointScanSummary>>,
+    pub endpoint_dir: Option<std::path::PathBuf>,
+    pub endpoint_scan_in_progress: std::sync::atomic::AtomicBool,
+    pub endpoint_scan_cancel: Arc<std::sync::atomic::AtomicBool>,
     pub secure_cookies: bool,
 }
 
@@ -191,6 +211,9 @@ impl WebState {
                     last_scan_unix: std::sync::atomic::AtomicI64::new(0),
                     scan_in_progress: std::sync::atomic::AtomicBool::new(false),
                     last_endpoint_scan: Mutex::new(None),
+                    endpoint_dir: None,
+                    endpoint_scan_in_progress: std::sync::atomic::AtomicBool::new(false),
+                    endpoint_scan_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                     secure_cookies,
                 };
             }
@@ -211,6 +234,9 @@ impl WebState {
             last_scan_unix: std::sync::atomic::AtomicI64::new(0),
             scan_in_progress: std::sync::atomic::AtomicBool::new(false),
             last_endpoint_scan: Mutex::new(None),
+            endpoint_dir: None,
+            endpoint_scan_in_progress: std::sync::atomic::AtomicBool::new(false),
+            endpoint_scan_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             secure_cookies,
         }
     }
@@ -218,6 +244,12 @@ impl WebState {
     /// Override the network scanner (used in offline tests).
     pub fn with_scanner(mut self, scanner: Arc<dyn NetworkScanner>) -> Self {
         self.scanner = scanner;
+        self
+    }
+
+    /// Configure the private local directory for endpoint definitions and quarantine.
+    pub fn with_endpoint_dir(mut self, dir: std::path::PathBuf) -> Self {
+        self.endpoint_dir = Some(dir);
         self
     }
 
@@ -564,6 +596,30 @@ pub fn build_router(state: Arc<WebState>) -> Router {
         .route("/guide", get(routes_v2::guide_page))
         .route("/endpoint", get(routes_v2::endpoint_page))
         .route("/endpoint/scan", post(routes_v2::endpoint_scan_submit))
+        .route(
+            "/endpoint/scan/cancel",
+            post(routes_v2::endpoint_scan_cancel_submit),
+        )
+        .route(
+            "/endpoint/defs/update",
+            post(routes_v2::endpoint_defs_update_submit),
+        )
+        .route(
+            "/endpoint/defs/rollback",
+            post(routes_v2::endpoint_defs_rollback_submit),
+        )
+        .route(
+            "/endpoint/quarantine/isolate",
+            post(routes_v2::endpoint_quarantine_isolate_submit),
+        )
+        .route(
+            "/endpoint/quarantine/restore",
+            post(routes_v2::endpoint_quarantine_restore_submit),
+        )
+        .route(
+            "/endpoint/quarantine/delete",
+            post(routes_v2::endpoint_quarantine_delete_submit),
+        )
         .route("/privacy", get(routes_v2::privacy_page))
         .route("/wizard", get(routes_v2::wizard_page))
         .route("/wizard/role", post(routes_v2::wizard_role_submit))
@@ -2777,5 +2833,209 @@ mod tests {
         assert!(privacy_resp.starts_with("HTTP/1.1 200"));
         assert!(privacy_resp.contains("Household privacy review"));
         assert!(privacy_resp.contains("Disabled by default"));
+    }
+
+    #[tokio::test]
+    async fn endpoint_defs_update_rollback_scan_heuristics_and_quarantine_flow() {
+        let tmp = std::env::temp_dir().join(format!(
+            "kaaval-web-endpoint-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let endpoint_dir = tmp.join("endpoint");
+        let scan_dir = tmp.join("scan");
+        std::fs::create_dir_all(&scan_dir).unwrap();
+
+        let hex1: String = b"SYNTH-TEST-ONE"
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let hex2: String = b"SYNTH-TEST-TWO"
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let sig_v1 =
+            format!("KVSIG1\nrevision=1\nrule\tKV-SYN-1\thigh\tSynthetic marker one\t{hex1}\n");
+        let sig_v2 = format!(
+            "KVSIG1\nrevision=2\nrule\tKV-SYN-1\thigh\tSynthetic marker one\t{hex1}\nrule\tKV-SYN-2\tmedium\tSynthetic marker two\t{hex2}\n"
+        );
+        let v1_path = tmp.join("v1.kvsig");
+        let v2_path = tmp.join("v2.kvsig");
+        std::fs::write(&v1_path, &sig_v1).unwrap();
+        std::fs::write(&v2_path, &sig_v2).unwrap();
+        let sha_v1 = kaaval_updater::sha256_hex(sig_v1.as_bytes());
+        let sha_v2 = kaaval_updater::sha256_hex(sig_v2.as_bytes());
+
+        let match_file = scan_dir.join("synthetic_hit.txt");
+        let benign_file = scan_dir.join("notes.txt");
+        let decoy_file = scan_dir.join("invoice.pdf.exe");
+        std::fs::write(&match_file, "harmless SYNTH-TEST-ONE fixture").unwrap();
+        std::fs::write(&benign_file, "ordinary household note").unwrap();
+        std::fs::write(&decoy_file, "not really executable").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&benign_file, scan_dir.join("loop_link")).unwrap();
+
+        let store = Store::open_in_memory().unwrap();
+        let state = Arc::new(
+            WebState::new(store, DEFAULT_SESSION_TTL, false).with_endpoint_dir(endpoint_dir),
+        );
+        state.reset_admin_password("correct-horse-battery").unwrap();
+        let session = state.sessions.lock().unwrap().create(state.clock.now());
+        let cookie = format!("{}={}", auth::SESSION_COOKIE_NAME, session.id);
+        let csrf = session.csrf_token;
+        let app = build_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let post = |path: String, body: String| {
+            let cookie = cookie.clone();
+            async move {
+                raw_http(
+                    addr,
+                    &format!(
+                        "POST {path} HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    ),
+                )
+                .await
+            }
+        };
+
+        // Bad CSRF rejected.
+        let bad_csrf = post(
+            "/endpoint/defs/update".to_owned(),
+            format!(
+                "csrf_token=wrong&payload_path={}&revision=1&sha256={sha_v1}",
+                v1_path.display()
+            ),
+        )
+        .await;
+        assert!(bad_csrf.contains("Session+check+failed"));
+
+        // Tampered checksum rejected.
+        let bad_sha = post(
+            "/endpoint/defs/update".to_owned(),
+            format!(
+                "csrf_token={csrf}&payload_path={}&revision=1&sha256=deadbeef",
+                v1_path.display()
+            ),
+        )
+        .await;
+        assert!(bad_sha.contains("Update+rejected"));
+
+        // Activate rev 1, then rev 2, then roll back to rev 1.
+        let upd1 = post(
+            "/endpoint/defs/update".to_owned(),
+            format!(
+                "csrf_token={csrf}&payload_path={}&revision=1&sha256={sha_v1}",
+                v1_path.display()
+            ),
+        )
+        .await;
+        assert!(upd1.contains("revision+1"));
+        let upd2 = post(
+            "/endpoint/defs/update".to_owned(),
+            format!(
+                "csrf_token={csrf}&payload_path={}&revision=2&sha256={sha_v2}",
+                v2_path.display()
+            ),
+        )
+        .await;
+        assert!(upd2.contains("revision+2"));
+        let rb = post(
+            "/endpoint/defs/rollback".to_owned(),
+            format!("csrf_token={csrf}"),
+        )
+        .await;
+        assert!(rb.contains("revision+1"));
+
+        // Scan directory: confirmed match + uncertain heuristic + skipped symlink (incomplete).
+        let scan = post(
+            "/endpoint/scan".to_owned(),
+            format!("csrf_token={csrf}&path={}", scan_dir.display()),
+        )
+        .await;
+        assert!(scan.starts_with("HTTP/1.1 303"));
+        assert!(!scan.contains("Clean+("));
+
+        let page = raw_http(
+            addr,
+            &format!("GET /endpoint HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(page.contains("KV-SYN-1"));
+        assert!(page.contains("DOUBLE_EXT"));
+        assert!(page.contains("Uncertain (Medium)"));
+        #[cfg(unix)]
+        assert!(page.contains("Symbolic link skipped"));
+
+        // Isolate requires confirm=yes.
+        let no_confirm = post(
+            "/endpoint/quarantine/isolate".to_owned(),
+            format!(
+                "csrf_token={csrf}&path={}&rule_id=KV-SYN-1",
+                match_file.display()
+            ),
+        )
+        .await;
+        assert!(no_confirm.contains("Confirm+before"));
+        assert!(match_file.exists());
+
+        // Isolate with confirm=yes moves file out of scan_dir.
+        let iso = post(
+            "/endpoint/quarantine/isolate".to_owned(),
+            format!(
+                "csrf_token={csrf}&path={}&rule_id=KV-SYN-1&confirm=yes",
+                match_file.display()
+            ),
+        )
+        .await;
+        assert!(iso.contains("moved+to+quarantine"));
+        assert!(!match_file.exists());
+
+        let page_after_iso = raw_http(
+            addr,
+            &format!("GET /endpoint HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(page_after_iso.contains("synthetic_hit.txt"));
+
+        // Extract quarantine ID from the rendered hidden input.
+        let marker = "name=\"id\" value=\"";
+        let start = page_after_iso.find(marker).unwrap() + marker.len();
+        let qid = &page_after_iso[start..start + page_after_iso[start..].find('"').unwrap()];
+
+        // Refuse overwriting a newer file at original location.
+        std::fs::write(&match_file, "newer user file").unwrap();
+        let conflict = post(
+            "/endpoint/quarantine/restore".to_owned(),
+            format!("csrf_token={csrf}&id={qid}&confirm=yes"),
+        )
+        .await;
+        assert!(conflict.contains("refusing+to+overwrite"));
+        assert_eq!(
+            std::fs::read_to_string(&match_file).unwrap(),
+            "newer user file"
+        );
+
+        // Remove newer file and restore cleanly.
+        std::fs::remove_file(&match_file).unwrap();
+        let restored = post(
+            "/endpoint/quarantine/restore".to_owned(),
+            format!("csrf_token={csrf}&id={qid}&confirm=yes"),
+        )
+        .await;
+        assert!(restored.contains("Restored+to+"));
+        assert_eq!(
+            std::fs::read_to_string(&match_file).unwrap(),
+            "harmless SYNTH-TEST-ONE fixture"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

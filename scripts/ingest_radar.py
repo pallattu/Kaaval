@@ -16,6 +16,7 @@ import io
 import json
 import sys
 import urllib.request
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -127,6 +128,153 @@ def extract_cvss_and_sev(rec: dict[str, Any]) -> tuple[str | None, float | None]
     else:
         cvss = None
     return sev, cvss
+
+
+def normalize_ecosystem(raw: str | None) -> str:
+    val = (raw or "").strip().lower()
+    mapping = {
+        "crates.io": "cargo",
+        "rust": "cargo",
+        "cargo": "cargo",
+        "pypi": "pypi",
+        "python": "pypi",
+        "npm": "npm",
+        "maven": "maven",
+    }
+    return mapping.get(val, val or "generic")
+
+
+def parse_osv_record(rec: dict[str, Any], source_id: str = "osv") -> dict[str, Any] | None:
+    """Parse a single OSV-schema JSON advisory (covers OSV, GHSA, and OpenSSF MAL-*)."""
+    rid = str(rec.get("id", "")).strip()
+    if not rid:
+        return None
+    aliases = [str(a).strip() for a in rec.get("aliases", []) if str(a).strip()]
+    withdrawn = bool(rec.get("withdrawn"))
+
+    ecosystem = "generic"
+    package = "unknown"
+    affected_versions: list[str] = []
+    affected_ranges: list[str] = []
+    fixed_version: str | None = None
+
+    for item in rec.get("affected", []):
+        if not isinstance(item, dict):
+            continue
+        pkg = item.get("package") or {}
+        if isinstance(pkg, dict):
+            if ecosystem == "generic" and pkg.get("ecosystem"):
+                ecosystem = normalize_ecosystem(str(pkg.get("ecosystem")))
+            if package == "unknown" and pkg.get("name"):
+                package = str(pkg.get("name")).strip()
+        for ver in item.get("versions", []):
+            v = str(ver).strip()
+            if v and v not in affected_versions:
+                affected_versions.append(v)
+        for rng in item.get("ranges", []):
+            if not isinstance(rng, dict):
+                continue
+            intro = None
+            fixed = None
+            for ev in rng.get("events", []):
+                if not isinstance(ev, dict):
+                    continue
+                if "introduced" in ev:
+                    intro = str(ev["introduced"])
+                if "fixed" in ev:
+                    fixed = str(ev["fixed"])
+            if fixed and not fixed_version:
+                fixed_version = fixed
+            if intro is not None or fixed is not None:
+                affected_ranges.append(f">={intro or '0'},<{fixed or '?'}")
+
+    kind = "malicious_package" if rid.startswith("MAL-") else "vulnerability"
+    summary = str(rec.get("summary") or rec.get("details") or "").strip()
+    sev_label = None
+    db_spec = rec.get("database_specific")
+    if isinstance(db_spec, dict) and isinstance(db_spec.get("severity"), str):
+        sev_label = db_spec["severity"].strip().lower()
+
+    return {
+        "id": rid,
+        "aliases": aliases,
+        "source": "openssf-mal" if kind == "malicious_package" else source_id,
+        "kind": kind,
+        "withdrawn": withdrawn,
+        "title": summary[:120] if summary else rid,
+        "summary": summary,
+        "ecosystem": ecosystem,
+        "technology": ecosystem,
+        "package": package,
+        "affectedVersions": sorted(affected_versions),
+        "affectedRange": "; ".join(affected_ranges) if affected_ranges else ("exact" if affected_versions else "unknown"),
+        "fixedVersion": fixed_version,
+        "severity_label": sev_label,
+        "published": str(rec.get("published") or ""),
+        "updated": str(rec.get("modified") or rec.get("published") or ""),
+    }
+
+
+def load_osv_zip(
+    zip_path: Path,
+    source_id: str = "osv",
+    *,
+    max_entries: int = 5000,
+    max_entry_bytes: int = 2 * 1024 * 1024,
+) -> list[dict[str, Any]]:
+    """Safely load OSV JSON records from a local zip archive (no extraction to disk)."""
+    out: list[dict[str, Any]] = []
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        for info in zf.infolist()[:max_entries]:
+            name = info.filename
+            if name.startswith("/") or ".." in Path(name).parts or not name.endswith(".json"):
+                continue
+            if info.file_size > max_entry_bytes:
+                continue
+            with zf.open(info, "r") as fh:
+                data = json.loads(fh.read().decode("utf-8"))
+            if isinstance(data, dict):
+                parsed = parse_osv_record(data, source_id=source_id)
+                if parsed is not None:
+                    out.append(parsed)
+    return out
+
+
+def match_package_version(
+    advisories: list[dict[str, Any]],
+    ecosystem: str,
+    package: str,
+    version: str,
+) -> list[dict[str, Any]]:
+    """Return advisories matching exact normalized ecosystem, exact package name, and version.
+
+    Distinguishes exact version hits from missing/unknown fix status without fuzzy name matching.
+    """
+    target_eco = normalize_ecosystem(ecosystem)
+    target_pkg = package.strip()
+    target_ver = version.strip()
+    matches: list[dict[str, Any]] = []
+    for adv in advisories:
+        if adv.get("status") == "withdrawn":
+            continue
+        if normalize_ecosystem(adv.get("ecosystem")) != target_eco:
+            continue
+        if str(adv.get("package", "")).strip() != target_pkg:
+            continue
+        versions = adv.get("affectedVersions") or []
+        if target_ver in versions:
+            matches.append(
+                {
+                    "id": adv["id"],
+                    "kind": adv.get("kind", "vulnerability"),
+                    "ecosystem": target_eco,
+                    "package": target_pkg,
+                    "version": target_ver,
+                    "fixedVersion": adv.get("fixedVersion"),
+                    "fixStatus": "fixed" if adv.get("fixedVersion") else "unknown",
+                }
+            )
+    return matches
 
 
 def normalize_records(

@@ -19,11 +19,14 @@ hyper-util = { version = "0.1", features = ["service", "tokio"] }
 kaaval-core = { path = "../core" }
 kaaval-devices = { path = "../devices" }
 kaaval-dns = { path = "../dns" }
+kaaval-heuristics = { path = "../heuristics" }
 kaaval-policy = { path = "../policy" }
+kaaval-quarantine = { path = "../quarantine" }
 kaaval-scanner = { path = "../scanner" }
 kaaval-scheduler = { path = "../scheduler" }
 kaaval-signatures = { path = "../signatures" }
 kaaval-storage = { path = "../storage" }
+kaaval-updater = { path = "../updater" }
 rand_core = { version = "0.6", features = ["getrandom"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pki-types = "1"

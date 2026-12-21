@@ -135,6 +135,87 @@ class IngestRadarTests(unittest.TestCase):
             self.assertEqual(len(digest), 64)
             self.assertEqual(json.loads(out.read_text(encoding="utf-8")), {"ok": True})
 
+    def test_osv_zip_mal_records_and_exact_package_lookup(self) -> None:
+        import zipfile
+
+        now = dt.datetime(2026, 12, 20, 20, 0, 0, tzinfo=dt.timezone.utc)
+        osv_ghsa = {
+            "id": "GHSA-demo-9001",
+            "aliases": ["CVE-9999-9001"],
+            "summary": "Demo library flaw",
+            "published": "2026-12-18T00:00:00Z",
+            "modified": "2026-12-19T00:00:00Z",
+            "database_specific": {"severity": "HIGH"},
+            "affected": [
+                {
+                    "package": {"ecosystem": "crates.io", "name": "demo-lib"},
+                    "versions": ["1.0.0", "1.0.1"],
+                    "ranges": [{"events": [{"introduced": "1.0.0"}, {"fixed": "1.0.2"}]}],
+                }
+            ],
+        }
+        osv_mal = {
+            "id": "MAL-9999-9002",
+            "summary": "Malicious demo package release",
+            "published": "2026-12-20T00:00:00Z",
+            "modified": "2026-12-20T00:00:00Z",
+            "affected": [
+                {
+                    "package": {"ecosystem": "npm", "name": "evil-helper"},
+                    "versions": ["0.9.0"],
+                }
+            ],
+        }
+        osv_retracted = {
+            "id": "MAL-9999-9003",
+            "summary": "Retracted report",
+            "withdrawn": "2026-12-20T12:00:00Z",
+            "affected": [
+                {
+                    "package": {"ecosystem": "npm", "name": "good-helper"},
+                    "versions": ["1.0.0"],
+                }
+            ],
+        }
+        with tempfile.TemporaryDirectory() as td:
+            zpath = Path(td) / "osv_sample.zip"
+            with zipfile.ZipFile(zpath, "w") as zf:
+                zf.writestr("GHSA-demo-9001.json", json.dumps(osv_ghsa))
+                zf.writestr("MAL-9999-9002.json", json.dumps(osv_mal))
+                zf.writestr("MAL-9999-9003.json", json.dumps(osv_retracted))
+                zf.writestr("../escape.json", json.dumps({"id": "BAD-1"}))
+            parsed = ingest_radar.load_osv_zip(zpath)
+            self.assertEqual(len(parsed), 3)
+
+        catalog = ingest_radar.normalize_records(
+            raw_advisories=parsed,
+            kev_map={},
+            epss_map={},
+            source_meta=[],
+            now=now,
+            catalog_mode="synthetic-demo",
+            min_active_count=1,
+        )
+        advs = catalog["advisories"]
+
+        # Exact crate match (ecosystem alias normalized crates.io -> cargo).
+        hit = ingest_radar.match_package_version(advs, "cargo", "demo-lib", "1.0.1")
+        self.assertEqual(len(hit), 1)
+        self.assertEqual(hit[0]["fixedVersion"], "1.0.2")
+        self.assertEqual(hit[0]["fixStatus"], "fixed")
+
+        # Unaffected version & similarly named package must not match.
+        self.assertEqual(ingest_radar.match_package_version(advs, "cargo", "demo-lib", "1.0.2"), [])
+        self.assertEqual(ingest_radar.match_package_version(advs, "cargo", "demo-lib-extra", "1.0.1"), [])
+        self.assertEqual(ingest_radar.match_package_version(advs, "npm", "demo-lib", "1.0.1"), [])
+
+        # Malicious package reports unknown fix status; withdrawn record ignored.
+        mal_hit = ingest_radar.match_package_version(advs, "npm", "evil-helper", "0.9.0")
+        self.assertEqual(len(mal_hit), 1)
+        self.assertEqual(mal_hit[0]["kind"], "malicious_package")
+        self.assertEqual(mal_hit[0]["fixStatus"], "unknown")
+        self.assertEqual(ingest_radar.match_package_version(advs, "npm", "good-helper", "1.0.0"), [])
+
 
 if __name__ == "__main__":
     unittest.main()
