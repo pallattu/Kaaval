@@ -169,7 +169,7 @@ def render_layout(
 
 
 SAMPLE_NOTICE = """    <div class="notice-banner" role="note">
-      <div><strong>Synthetic sample catalog:</strong> Records shown here use reserved demo IDs (<code>CVE-9999-*</code>, <code>MAL-9999-*</code>, <code>AI-9999-*</code>) for layout and search verification (<code>NK-999</code>). Live NVD, OSV, GHSA, CISA KEV, FIRST EPSS, and OpenSSF feeds are tracked in <code>NK-984</code>.</div>
+      <div><strong>Sample preview data:</strong> Records shown here use reserved demo IDs (<code>CVE-9999-*</code>, <code>MAL-9999-*</code>, <code>AI-9999-*</code>) while live NVD, OSV, GHSA, CISA KEV, FIRST EPSS, and OpenSSF feeds are being connected.</div>
       <a href="/docs/#radar-methodology">Methodology</a>
     </div>"""
 
@@ -196,7 +196,7 @@ def page_home() -> str:
             <a class="btn btn-secondary" href="/radar/">Open Threat Radar</a>
           </div>
           <p class="hero-note">
-            Local-first Rust core. Built with zero cloud accounts, no tracking cookies, and strict Apache-2.0 transparency.
+            Local-first and open source. No cloud accounts, no tracking cookies, and full transparency under Apache-2.0.
           </p>
         </div>
 
@@ -243,7 +243,7 @@ def page_home() -> str:
                 </div>
                 <div class="mini-card">
                   <span class="mini-label">Antivirus &amp; Endpoint</span>
-                  <strong class="mini-state state-muted">In design (Rust)</strong>
+                  <strong class="mini-state state-muted">In design</strong>
                 </div>
               </div>
               <div class="preview-footer-bar">
@@ -276,7 +276,7 @@ def page_home() -> str:
         <article class="principle">
           <h2>Open and reversible</h2>
           <p>
-            Written in stable Rust with <code>unsafe_code = "forbid"</code> and Apache-2.0 licensing. Built-in DNS rollback restores previous network settings anytime.
+            Open source under Apache-2.0 with memory-safe defaults and built-in DNS rollback to restore your previous network settings anytime.
           </p>
         </article>
       </div>
@@ -319,8 +319,8 @@ def page_home() -> str:
             <p class="cap-status"><span class="badge badge-staged">Phase 3 preview</span></p>
           </article>
           <article class="cap-card">
-            <div class="cap-head"><h3><a href="/products/">Native Rust Antivirus</a></h3></div>
-            <p>First-party Rust scanning engine and local signature database in design (<code>NK-949</code>, <code>NK-960</code>–<code>NK-971</code>), isolated from DNS.</p>
+            <div class="cap-head"><h3><a href="/products/">Antivirus &amp; Endpoint</a></h3></div>
+            <p>Private, offline file scanning and local definitions, kept separate from home network filtering.</p>
             <p class="cap-status"><span class="badge badge-planned">In design</span></p>
           </article>
         </div>
@@ -372,7 +372,7 @@ def page_home() -> str:
           </details>
           <details>
             <summary>Is Threat Radar live yet?</summary>
-            <div class="faq-body"><p>Not yet. Current Radar and CVE pages run on a clearly labeled synthetic catalog (<code>CVE-9999-*</code>) to verify search, alias deduplication, and stale-source handling before live ingestion launches (<code>NK-984</code>).</p></div>
+            <div class="faq-body"><p>Not yet. Current Radar and CVE pages run on a clearly labeled sample preview (<code>CVE-9999-*</code>) while live advisory feed ingestion is being connected.</p></div>
           </details>
           <details>
             <summary>What can DNS filtering not stop?</summary>
@@ -669,11 +669,11 @@ def page_ai_security() -> str:
               <li>Require approval before agents run shell commands or modify sensitive files.</li>
               <li>Pin MCP servers and extensions to trusted publishers and reviewed versions.</li>
               <li>Keep credentials, private prompts, and production tokens out of repository text.</li>
-              <li>Review every new dependency against project license and approval policy (<code>NK-962</code>).</li>
+              <li>Review every new dependency for license, security, and maintainability before approving it.</li>
             </ul>
           </article>
           <article class="info-card">
-            <h3>Self-assessment roadmap (<code>NK-992</code>)</h3>
+            <h3>Self-assessment roadmap</h3>
             <p>A local-only interactive checklist for reviewing tool permissions, extension trust, and data access is planned for Phase 3. All answers stay in your browser.</p>
             <p><span class="badge badge-planned">Planned · P2</span></p>
           </article>
@@ -703,7 +703,7 @@ def page_research() -> str:
           <ul>
             <li>Every published advisory cites upstream sources and records correction history.</li>
             <li>General security advice is separated from confirmed product incidents.</li>
-            <li>No Kaaval research posts are published yet (<code>NK-998</code>).</li>
+            <li>Original research advisories will be published here as investigations complete.</li>
           </ul>
         </article>
       </div>
@@ -732,23 +732,23 @@ def page_products() -> str:
           <p class="cap-status"><span class="badge badge-staged">Synthetic preview</span></p>
         </article>
         <article class="cap-card">
-          <div class="cap-head"><h3>Native Rust Antivirus</h3></div>
-          <p>First-party Rust file scanner and local signature database isolated from DNS (<code>NK-949</code>, <code>NK-960</code>–<code>NK-971</code>). No external AV bundled.</p>
+          <div class="cap-head"><h3>Antivirus &amp; Endpoint</h3></div>
+          <p>Private, offline file scanning and local definitions, kept separate from home network filtering.</p>
           <p class="cap-status"><span class="badge badge-planned">In design</span></p>
         </article>
         <article class="cap-card">
           <div class="cap-head"><h3>Linux Gateway Mode</h3></div>
-          <p>Optional routed gateway enforcement for internet pauses and quotas beyond DNS alone (<code>NK-4xx</code>).</p>
+          <p>Optional routed gateway enforcement for internet pauses and quotas beyond DNS alone.</p>
           <p class="cap-status"><span class="badge badge-planned">Planned</span></p>
         </article>
         <article class="cap-card">
           <div class="cap-head"><h3>Windows Desktop</h3></div>
-          <p>Unified Kaaval app for Windows (<code>NK-925</code>).</p>
+          <p>Unified Kaaval app for Windows.</p>
           <p class="cap-status"><span class="badge badge-planned">Planned</span></p>
         </article>
         <article class="cap-card">
           <div class="cap-head"><h3>iOS &amp; Android Companions</h3></div>
-          <p>Optional DNS client companion apps for mobile devices (<code>NK-927</code>). Never runs a server on a phone.</p>
+          <p>Optional DNS client companion apps for mobile devices. Never runs a server on a phone.</p>
           <p class="cap-status"><span class="badge badge-planned">Planned</span></p>
         </article>
       </div>
@@ -795,7 +795,7 @@ def page_kaaval_home() -> str:
           </article>
           <article class="cap-card">
             <div class="cap-head"><h3>Antivirus &amp; Endpoint</h3></div>
-            <p>First-party native Rust scanning engine in design (<code>NK-949</code>, <code>NK-960</code>–<code>NK-971</code>). Dashboard honestly shows <em>Not scanned yet</em>.</p>
+            <p>Private, offline file scanning on your computer. The dashboard honestly shows <em>Not scanned yet</em> until a full scan completes.</p>
             <p class="cap-status"><span class="badge badge-planned">In design</span></p>
           </article>
         </div>
@@ -856,7 +856,7 @@ def page_docs() -> str:
         <article class="info-card">
           <h2>Architecture &amp; publishing</h2>
           <ul>
-            <li><a href="https://github.com/pallattu/Kaaval/blob/main/docs/radar-architecture.md">Public site &amp; Threat Radar architecture (<code>NK-983</code>)</a></li>
+            <li><a href="https://github.com/pallattu/Kaaval/blob/main/docs/radar-architecture.md">Public site &amp; Threat Radar architecture</a></li>
             <li><a href="https://github.com/pallattu/Kaaval/blob/main/docs/bypass-paths.md">DNS bypass paths and limits</a></li>
             <li><a href="https://github.com/pallattu/Kaaval/blob/main/ROADMAP.md">Project roadmap</a></li>
             <li><a href="https://github.com/pallattu/Kaaval/blob/main/BACKLOG.md">Complete backlog</a></li>
@@ -864,7 +864,7 @@ def page_docs() -> str:
         </article>
         <article class="info-card">
           <h2>Public API (<code>/api/v1</code>)</h2>
-          <p>A versioned, read-only public advisory API is planned in Phase 6 (<code>NK-996</code>) alongside the proposed <code>pallattu/kaaval-radar</code> Rust service.</p>
+          <p>A versioned, read-only public advisory API is planned alongside our upcoming live Threat Radar service.</p>
           <p><span class="badge badge-planned">Planned · P2</span></p>
         </article>
       </div>
