@@ -525,7 +525,7 @@ def catalog_notice(catalog: dict) -> str:
         gen = esc(catalog.get("generatedAt", ""))
         return (
             '    <div class="notice-banner" role="note">\n'
-            f'      <div><strong>Live public feed snapshot:</strong> Showing real advisories fetched from CISA KEV, FIRST EPSS, and OSV.dev (generated <code>{gen}</code>). Check upstream links on each advisory for vendor patches.</div>\n'
+            f'      <div><strong>Live public feed snapshot:</strong> Showing real advisories fetched from CISA KEV, FIRST EPSS, OSV.dev, and OpenSSF Malicious Packages (generated <code>{gen}</code>). Check upstream links on each advisory for vendor patches.</div>\n'
             '    </div>'
         )
     return (
@@ -1077,6 +1077,7 @@ def main() -> None:
                 body.replace("Synthetic preview", "Live feed snapshot")
                 .replace("Loading sample advisories...", "Loading live advisories...")
                 .replace("Sample package advisories", "Package advisories")
+                .replace("Tracked sample alerts", "Tracked AI tooling alerts")
                 .replace("Sample catalog matches", "Catalog matches")
                 .replace(
                     "Not yet. Current Radar and CVE pages run on a clearly labeled sample preview (<code>CVE-9999-*</code>) while live advisory feed ingestion is being connected.",

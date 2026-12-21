@@ -59,6 +59,8 @@
   <url><loc>https://kaaval.pallattu.dev/cve/CVE-2026-142748/</loc><lastmod>2026-12-20</lastmod></url>
   <url><loc>https://kaaval.pallattu.dev/cve/CVE-2026-131530/</loc><lastmod>2026-12-20</lastmod></url>
   <url><loc>https://kaaval.pallattu.dev/cve/CVE-2026-145693/</loc><lastmod>2026-12-20</lastmod></url>
+  <url><loc>https://kaaval.pallattu.dev/cve/CVE-2026-145673/</loc><lastmod>2026-12-20</lastmod></url>
+  <url><loc>https://kaaval.pallattu.dev/cve/CVE-2026-145676/</loc><lastmod>2026-12-20</lastmod></url>
   <url><loc>https://kaaval.pallattu.dev/cve/CVE-2026-139934/</loc><lastmod>2026-12-20</lastmod></url>
   <url><loc>https://kaaval.pallattu.dev/cve/CVE-2026-87887/</loc><lastmod>2026-12-20</lastmod></url>
   <url><loc>https://kaaval.pallattu.dev/cve/CVE-2026-61500/</loc><lastmod>2026-12-20</lastmod></url>
@@ -70,16 +72,24 @@
   <url><loc>https://kaaval.pallattu.dev/cve/CVE-2026-133324/</loc><lastmod>2026-12-20</lastmod></url>
   <url><loc>https://kaaval.pallattu.dev/cve/CVE-2026-133323/</loc><lastmod>2026-12-20</lastmod></url>
   <url><loc>https://kaaval.pallattu.dev/cve/CVE-2026-133311/</loc><lastmod>2026-12-20</lastmod></url>
+  <url><loc>https://kaaval.pallattu.dev/cve/CVE-2026-115563/</loc><lastmod>2026-12-20</lastmod></url>
   <url><loc>https://kaaval.pallattu.dev/cve/CVE-2025-13465/</loc><lastmod>2026-12-20</lastmod></url>
   <url><loc>https://kaaval.pallattu.dev/cve/CVE-2026-2950/</loc><lastmod>2026-12-20</lastmod></url>
+  <url><loc>https://kaaval.pallattu.dev/cve/CVE-2026-116686/</loc><lastmod>2026-12-20</lastmod></url>
+  <url><loc>https://kaaval.pallattu.dev/cve/GHSA-f897-62hf-6gxq/</loc><lastmod>2026-12-20</lastmod></url>
+  <url><loc>https://kaaval.pallattu.dev/cve/CVE-2023-32785/</loc><lastmod>2026-12-20</lastmod></url>
   <url><loc>https://kaaval.pallattu.dev/cve/CVE-2026-34479/</loc><lastmod>2026-12-20</lastmod></url>
+  <url><loc>https://kaaval.pallattu.dev/cve/CVE-2026-111768/</loc><lastmod>2026-12-20</lastmod></url>
   <url><loc>https://kaaval.pallattu.dev/cve/CVE-2024-47081/</loc><lastmod>2026-12-20</lastmod></url>
   <url><loc>https://kaaval.pallattu.dev/cve/CVE-2026-4800/</loc><lastmod>2026-12-20</lastmod></url>
   <url><loc>https://kaaval.pallattu.dev/cve/CVE-2021-21299/</loc><lastmod>2026-12-20</lastmod></url>
   <url><loc>https://kaaval.pallattu.dev/cve/CVE-2021-32715/</loc><lastmod>2026-12-20</lastmod></url>
   <url><loc>https://kaaval.pallattu.dev/cve/CVE-2021-32714/</loc><lastmod>2026-12-20</lastmod></url>
   <url><loc>https://kaaval.pallattu.dev/cve/CVE-2021-45046/</loc><lastmod>2026-12-20</lastmod></url>
+  <url><loc>https://kaaval.pallattu.dev/cve/CVE-2026-55443/</loc><lastmod>2026-12-20</lastmod></url>
   <url><loc>https://kaaval.pallattu.dev/cve/CVE-2026-34477/</loc><lastmod>2026-12-20</lastmod></url>
   <url><loc>https://kaaval.pallattu.dev/cve/CVE-2026-25645/</loc><lastmod>2026-12-20</lastmod></url>
   <url><loc>https://kaaval.pallattu.dev/cve/CVE-2024-35195/</loc><lastmod>2026-12-20</lastmod></url>
+  <url><loc>https://kaaval.pallattu.dev/cve/MAL-2026-3744/</loc><lastmod>2026-12-20</lastmod></url>
+  <url><loc>https://kaaval.pallattu.dev/cve/MAL-2025-20690/</loc><lastmod>2026-12-20</lastmod></url>
 </urlset>

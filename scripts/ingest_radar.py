@@ -399,6 +399,8 @@ def normalize_records(
                 "updated": updated_dates[-1] if updated_dates else "",
                 "sources": sorted(sources_seen),
                 "sourceLinks": primary.get("sourceLinks") or [],
+                "owasp": primary.get("owasp"),
+                "aiTools": primary.get("aiTools") or [],
                 "disagreements": disagreement,
                 "summary": sanitize_text(primary.get("summary")),
                 "views": primary.get(
@@ -621,6 +623,86 @@ def main() -> int:
                 "url": "https://osv.dev/",
             }
         )
+
+        # Fetch confirmed OpenSSF Malicious Packages (MAL-*) records via public api.osv.dev.
+        mal_ok = False
+        try:
+            for eco, pkg in [("npm", "flatmap-stream"), ("npm", "node-ipc"), ("npm", "peacenotwar")]:
+                req = urllib.request.Request(
+                    "https://api.osv.dev/v1/query",
+                    data=json.dumps({"package": {"ecosystem": eco, "name": pkg}}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "User-Agent": "Kaaval-Radar-Ingest/0.1"},
+                )
+                with urllib.request.urlopen(req, timeout=15) as resp:  # nosec B310
+                    osv_data = json.loads(resp.read().decode("utf-8"))
+                for v in osv_data.get("vulns", []):
+                    vid = str(v.get("id", ""))
+                    if not vid.startswith("MAL-"):
+                        continue
+                    parsed = parse_osv_record(v, source_id="openssf-mal")
+                    if parsed:
+                        parsed["kind"] = "malicious_package"
+                        parsed["severity_label"] = parsed.get("severity_label") or "critical"
+                        parsed["title"] = sanitize_text(parsed.get("title"))
+                        parsed["summary"] = sanitize_text(parsed.get("summary"))[:600]
+                        parsed["sourceLinks"] = [
+                            {
+                                "label": f"OSV / OpenSSF ({parsed['id']})",
+                                "url": f"https://osv.dev/vulnerability/{parsed['id']}",
+                            }
+                        ]
+                        raw.append(parsed)
+                        mal_ok = True
+        except Exception as exc:
+            print(f"Warning: OpenSSF MAL enrichment skipped ({exc})", file=sys.stderr)
+        source_meta.append(
+            {
+                "id": "openssf-mal",
+                "name": "OpenSSF Malicious Packages",
+                "lastRefresh": now.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if mal_ok else None,
+                "url": "https://github.com/ossf/malicious-packages",
+            }
+        )
+
+        # Fetch recent AI tooling / MCP / agent framework advisories via public api.osv.dev.
+        try:
+            ai_targets = [
+                ("npm", "@modelcontextprotocol/sdk", ["MCP", "Claude Code", "Cursor"], "LLM06: Excessive Agency"),
+                ("PyPI", "mcp", ["MCP", "Agent frameworks"], "LLM06: Excessive Agency"),
+                ("PyPI", "langchain", ["LangChain", "Agent frameworks"], "LLM03: Supply Chain"),
+                ("PyPI", "litellm", ["LiteLLM", "Agent frameworks"], "LLM06: Excessive Agency"),
+            ]
+            for eco, pkg, tools, owasp in ai_targets:
+                req = urllib.request.Request(
+                    "https://api.osv.dev/v1/query",
+                    data=json.dumps({"package": {"ecosystem": eco, "name": pkg}}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "User-Agent": "Kaaval-Radar-Ingest/0.1"},
+                )
+                with urllib.request.urlopen(req, timeout=15) as resp:  # nosec B310
+                    osv_data = json.loads(resp.read().decode("utf-8"))
+                vulns = sorted(
+                    osv_data.get("vulns", []),
+                    key=lambda v: str(v.get("modified") or v.get("published") or ""),
+                    reverse=True,
+                )
+                for v in vulns[:2]:
+                    parsed = parse_osv_record(v, source_id="osv")
+                    if parsed and not parsed["id"].startswith("MAL-"):
+                        parsed["kind"] = "ai_alert"
+                        parsed["aiTools"] = tools
+                        parsed["owasp"] = owasp
+                        parsed["title"] = sanitize_text(parsed.get("title"))
+                        parsed["summary"] = sanitize_text(parsed.get("summary"))[:600]
+                        parsed["sourceLinks"] = [
+                            {
+                                "label": f"OSV ({parsed['id']})",
+                                "url": f"https://osv.dev/vulnerability/{parsed['id']}",
+                            }
+                        ]
+                        raw.append(parsed)
+        except Exception as exc:
+            print(f"Warning: AI tooling enrichment skipped ({exc})", file=sys.stderr)
+
         catalog = normalize_records(
             raw_advisories=raw,
             kev_map=kev_map,
