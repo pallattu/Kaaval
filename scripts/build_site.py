@@ -792,6 +792,14 @@ def page_research() -> str:
           </ul>
         </article>
       </div>
+      <div class="container mt-2">
+        <article class="info-card">
+          <h2>Published research</h2>
+          <ul>
+            <li><strong><a href="https://github.com/pallattu/Kaaval/blob/main/docs/advisories/KSA-2026-0001.md">KSA-2026-0001</a></strong> (2026-12-21): DNS Recovery and Policy Reload Hardening. Attributed timeline, root causes, defensive recommendations, and correction-reporting process.</li>
+          </ul>
+        </article>
+      </div>
     </section>"""
 
 

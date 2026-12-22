@@ -564,6 +564,22 @@ def normalize_records(
                 "sourceLinks": merged_links,
                 "owasp": primary.get("owasp"),
                 "aiTools": primary.get("aiTools") or [],
+                "aiMatchConfidence": (
+                    "confirmed"
+                    if (
+                        kind == "ai_alert"
+                        and primary.get("exposureConditions")
+                        and (merged_versions or merged_ranges)
+                    )
+                    else ("possible_match" if kind == "ai_alert" else None)
+                ),
+                "exposureConditions": sanitize_text(primary.get("exposureConditions"))
+                if primary.get("exposureConditions")
+                else (
+                    "Possible match: package name alone does not confirm an AI product is affected; verify installed integration version and exposure conditions."
+                    if kind == "ai_alert"
+                    else None
+                ),
                 "disagreements": disagreement,
                 "interimMitigation": interim_mitigation,
                 "corrections": corrections,

@@ -198,6 +198,43 @@ class IngestRadarTests(unittest.TestCase):
             1,
         )
 
+    def test_ai_alert_labels_optional_integration_as_possible_match_without_conditions(self) -> None:
+        now = dt.datetime(2026, 12, 20, 20, 0, 0, tzinfo=dt.timezone.utc)
+        catalog = ingest_radar.normalize_records(
+            raw_advisories=[
+                {
+                    "id": "GHSA-ai-0001",
+                    "source": "osv",
+                    "kind": "ai_alert",
+                    "ecosystem": "PyPI",
+                    "package": "optional-agent-plugin",
+                    "aiTools": ["MCP servers"],
+                    "affectedRange": ">=0.1.0,<0.3.0",
+                    "updated": "2026-12-20",
+                },
+                {
+                    "id": "GHSA-ai-0002",
+                    "source": "osv",
+                    "kind": "ai_alert",
+                    "ecosystem": "npm",
+                    "package": "agent-core",
+                    "aiTools": ["DemoAgent"],
+                    "affectedRange": ">=1.0.0,<1.2.0",
+                    "exposureConditions": "Remote MCP transport enabled on untrusted network.",
+                    "updated": "2026-12-20",
+                },
+            ],
+            kev_map={},
+            epss_map={},
+            source_meta=[],
+            now=now,
+            min_active_count=1,
+        )
+        by_id = {a["id"]: a for a in catalog["advisories"]}
+        self.assertEqual(by_id["GHSA-ai-0001"]["aiMatchConfidence"], "possible_match")
+        self.assertIn("does not confirm", by_id["GHSA-ai-0001"]["exposureConditions"])
+        self.assertEqual(by_id["GHSA-ai-0002"]["aiMatchConfidence"], "confirmed")
+
     def test_refuses_truncated_catalog_and_writes_atomically(self) -> None:
         now = dt.datetime(2026, 12, 20, 20, 0, 0, tzinfo=dt.timezone.utc)
         with self.assertRaises(ValueError):

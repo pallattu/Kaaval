@@ -146,7 +146,8 @@
     if (adv.kind === "malicious_package") {
       row.append(el("span", { class: "badge badge-malicious", text: "Confirmed malicious" }));
     } else if (adv.kind === "ai_alert") {
-      row.append(el("span", { class: "badge badge-ai", text: "AI tooling alert" }));
+      const conf = adv.aiMatchConfidence === "confirmed" ? "AI alert (confirmed)" : "AI tooling (possible match)";
+      row.append(el("span", { class: "badge badge-ai", text: conf }));
     }
 
     row.append(

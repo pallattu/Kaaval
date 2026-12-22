@@ -6238,4 +6238,24 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn backup_peer_health_distinguishes_unconfigured_stale_and_synced() {
+        assert_eq!(
+            routes_v2::evaluate_backup_peer_health(false, &[], 5),
+            (false, "Not configured")
+        );
+        assert_eq!(
+            routes_v2::evaluate_backup_peer_health(true, &[], 5),
+            (false, "Peer API enabled (no backup enrolled)")
+        );
+        assert_eq!(
+            routes_v2::evaluate_backup_peer_health(true, &[(3, false)], 5),
+            (false, "Backup paired (stale policy)")
+        );
+        assert_eq!(
+            routes_v2::evaluate_backup_peer_health(true, &[(5, false), (1, true)], 5),
+            (true, "Backup synced")
+        );
+    }
 }

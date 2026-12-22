@@ -2834,14 +2834,17 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
         utc_offset_secs,
     );
 
-    let backup_configured = std::env::var(crate::peer_api::PEER_TOKEN_ENV)
+    let peer_token_set = std::env::var(crate::peer_api::PEER_TOKEN_ENV)
         .ok()
         .is_some_and(|v| !v.trim().is_empty());
-    let backup_status_label = if backup_configured {
-        "Peer API enabled (unverified)"
-    } else {
-        "Not configured"
-    };
+    let reg = crate::peer_api::load_enrollment_registry(&state);
+    let backup_peers: Vec<(u64, bool)> = reg
+        .devices()
+        .filter(|d| d.role == kaaval_cluster::enrollment::EnrolledRole::BackupDnsPeer)
+        .map(|d| (d.applied_revision, d.revoked))
+        .collect();
+    let (backup_configured, backup_status_label) =
+        evaluate_backup_peer_health(peer_token_set, &backup_peers, policy_revision);
     let recent_health =
         metrics.recent_upstream_health_at(now_unix, kaaval_dns::HEALTH_MAX_AGE_SECS);
     let (ep_rev, ep_rules, ep_updated_unix, _ep_rb, endpoint_scan_in_progress) =
@@ -2967,6 +2970,30 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
         },
         StatusCode::OK,
     )
+}
+
+/// Distinguish unconfigured backup peers from enrolled stale vs synced backups (NK-721).
+pub(crate) fn evaluate_backup_peer_health(
+    peer_token_set: bool,
+    backup_peers: &[(u64, bool)],
+    active_revision: u64,
+) -> (bool, &'static str) {
+    let active_peers: Vec<u64> = backup_peers
+        .iter()
+        .filter(|(_, revoked)| !revoked)
+        .map(|(rev, _)| *rev)
+        .collect();
+    if active_peers.is_empty() {
+        return if peer_token_set {
+            (false, "Peer API enabled (no backup enrolled)")
+        } else {
+            (false, "Not configured")
+        };
+    }
+    if active_peers.iter().any(|&rev| rev < active_revision) {
+        return (false, "Backup paired (stale policy)");
+    }
+    (true, "Backup synced")
 }
 
 /// Derive Home's tracker-blocking label from the last successful activation, not config alone (NK-947).
