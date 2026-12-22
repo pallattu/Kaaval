@@ -26,6 +26,9 @@ jobs:
           - os: macos-15-intel
             target: x86_64-apple-darwin
             artifact: kaaval-macos-x86_64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact: kaaval-windows-x86_64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
@@ -36,6 +39,7 @@ jobs:
       - run: cargo +stable test --workspace --locked
       - run: cargo +stable build --release --locked --target ${{ matrix.target }} --bin kaaval
       - name: Package archive and SHA-256 checksum
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           mkdir -p dist/${{ matrix.artifact }}
@@ -47,6 +51,11 @@ jobs:
           else
             (cd dist && shasum -a 256 ${{ matrix.artifact }}.tar.gz > ${{ matrix.artifact }}.tar.gz.sha256)
           fi
+      - name: Package Windows zip archive and SHA-256 checksum
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./packaging/windows/build-windows.ps1 -BinaryPath "target/${{ matrix.target }}/release/kaaval.exe" -ArtifactName "${{ matrix.artifact }}"
       - name: Build Raspberry Pi ARM64 bundle
         if: matrix.target == 'aarch64-unknown-linux-gnu'
         shell: bash
@@ -73,6 +82,8 @@ jobs:
           path: |
             dist/${{ matrix.artifact }}.tar.gz
             dist/${{ matrix.artifact }}.tar.gz.sha256
+            dist/${{ matrix.artifact }}.zip
+            dist/${{ matrix.artifact }}.zip.sha256
             dist/kaaval-rpi-*.tar.gz
             dist/kaaval-rpi-*.tar.gz.sha256
             dist/kaaval_*.deb

@@ -34,8 +34,8 @@ use kaaval_storage::Store;
 
 pub use auth::{
     clear_session_cookie_header, constant_time_eq, extract_session_cookie, hash_password,
-    origin_matches_host, session_cookie_header, verify_password, Session, SessionStore,
-    ADMIN_HASH_SETTING, MIN_PASSWORD_LEN, SESSION_COOKIE_NAME,
+    origin_matches_host, random_token_hex, session_cookie_header, verify_password, Session,
+    SessionStore, ADMIN_HASH_SETTING, MIN_PASSWORD_LEN, SESSION_COOKIE_NAME,
 };
 pub use diagnostics::{DiagnosticEvent, DiagnosticsStore, MAX_RETENTION_DAYS};
 pub use routes_v2::{upstream_preset_servers, UPSTREAM_PRESET_SETTING};

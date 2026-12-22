@@ -8,7 +8,7 @@
 | macOS (Intel) | Supported target | Supported peer | Not supported natively (Linux only) |
 | Linux (x86-64) | Primary target | Supported peer | Primary target (`nftables`) |
 | Linux (ARM64 / Raspberry Pi 4 or 5) | Primary target | Supported peer | Supported with dual NICs |
-| Windows | Deferred evaluation (NK-603) | Deferred | Not supported |
+| Windows (x86-64) | Pre-release (`kaaval.exe`, CI tested) | Supported peer | Not supported natively (Linux only) |
 
 End users download a self-contained native binary for their OS and architecture. No Rust, Node.js, or system SQLite install is required.
 

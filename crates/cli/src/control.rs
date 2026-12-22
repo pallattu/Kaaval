@@ -1,5 +1,10 @@
-//! Local Unix domain socket control protocol for status, reload, and stop.
+//! Local control protocol for status, reload, and stop.
+//!
+//! Uses a `0600` Unix domain socket on Unix platforms and a token-authenticated
+//! loopback-only TCP listener on Windows (and other non-Unix targets).
 
+#[cfg(any(not(unix), test))]
+use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -8,6 +13,9 @@ use kaaval_dns::{DnsHandle, DynamicProfileResolver};
 use kaaval_storage::Store;
 use kaaval_web::{apply_runtime_policy_state, load_runtime_policy_state, WebState};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+#[cfg(not(unix))]
+use tokio::net::{TcpListener, TcpStream};
+#[cfg(unix)]
 use tokio::net::{UnixListener, UnixStream};
 
 use crate::config::AppConfig;
@@ -15,7 +23,20 @@ use crate::config::AppConfig;
 /// Maximum bytes read for a single local control request or response.
 const MAX_CONTROL_MSG_LEN: usize = 4096;
 
-/// Shared state served by the local Unix control socket.
+/// Platform-native local control listener.
+#[cfg(unix)]
+pub struct ControlListener {
+    inner: UnixListener,
+}
+
+/// Platform-native local control listener (token-authenticated loopback TCP on non-Unix).
+#[cfg(not(unix))]
+pub struct ControlListener {
+    inner: TcpListener,
+    token: String,
+}
+
+/// Shared state served by the local control endpoint.
 pub struct ControlState {
     pub config_path: std::path::PathBuf,
     pub active_revision: AtomicU64,
@@ -24,8 +45,35 @@ pub struct ControlState {
     pub web_state: Option<Arc<WebState>>,
 }
 
-/// Bind the control socket with owner-only permissions (`0600` on Unix).
-pub fn bind_control_socket(socket_path: &Path) -> std::io::Result<UnixListener> {
+/// Parse a loopback-only control endpoint record (`"<addr> <token>"`).
+#[cfg(any(not(unix), test))]
+fn parse_control_endpoint(raw: &str) -> Result<(SocketAddr, String), String> {
+    let mut parts = raw.split_whitespace();
+    let addr_raw = parts
+        .next()
+        .ok_or_else(|| "control endpoint file is missing address".to_owned())?;
+    let token = parts
+        .next()
+        .ok_or_else(|| "control endpoint file is missing auth token".to_owned())?;
+    if parts.next().is_some() {
+        return Err("control endpoint file has unexpected extra fields".to_owned());
+    }
+    let addr: SocketAddr = addr_raw
+        .parse()
+        .map_err(|_| format!("invalid control endpoint address '{addr_raw}'"))?;
+    if !addr.ip().is_loopback() {
+        return Err(format!(
+            "refusing non-loopback control endpoint address '{addr}'"
+        ));
+    }
+    if token.len() < 32 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("invalid control endpoint auth token".to_owned());
+    }
+    Ok((addr, token.to_owned()))
+}
+
+/// Bind the control endpoint with owner-only permissions (`0600` on Unix).
+pub fn bind_control_socket(socket_path: &Path) -> std::io::Result<ControlListener> {
     if let Some(parent) = socket_path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)?;
@@ -34,26 +82,51 @@ pub fn bind_control_socket(socket_path: &Path) -> std::io::Result<UnixListener> 
     if socket_path.exists() {
         let _ = std::fs::remove_file(socket_path);
     }
-    let listener = UnixListener::bind(socket_path)?;
     #[cfg(unix)]
     {
+        let listener = UnixListener::bind(socket_path)?;
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(socket_path, std::fs::Permissions::from_mode(0o600))?;
+        Ok(ControlListener { inner: listener })
     }
-    Ok(listener)
+    #[cfg(not(unix))]
+    {
+        let std_listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        std_listener.set_nonblocking(true)?;
+        let addr = std_listener.local_addr()?;
+        let token = kaaval_web::random_token_hex();
+        let tmp_path = socket_path.with_extension("tmp");
+        std::fs::write(&tmp_path, format!("{addr} {token}\n"))?;
+        std::fs::rename(&tmp_path, socket_path)?;
+        let inner = TcpListener::from_std(std_listener)?;
+        Ok(ControlListener { inner, token })
+    }
 }
 
 /// Run the local control accept loop until `STOP` or shutdown signal.
-pub async fn serve_control(listener: UnixListener, state: Arc<ControlState>) {
+pub async fn serve_control(listener: ControlListener, state: Arc<ControlState>) {
     loop {
-        let Ok((mut stream, _)) = listener.accept().await else {
+        let Ok((mut stream, _)) = listener.inner.accept().await else {
             break;
         };
         let mut buf = vec![0u8; MAX_CONTROL_MSG_LEN];
         let Ok(n) = stream.read(&mut buf).await else {
             continue;
         };
-        let command = String::from_utf8_lossy(&buf[..n]).trim().to_owned();
+        let raw = String::from_utf8_lossy(&buf[..n]);
+        #[cfg(unix)]
+        let command = raw.trim().to_owned();
+        #[cfg(not(unix))]
+        let command = match raw.trim().split_once(char::is_whitespace) {
+            Some((tok, cmd)) if kaaval_web::constant_time_eq(tok.trim(), &listener.token) => {
+                cmd.trim().to_owned()
+            }
+            _ => {
+                let _ = stream.write_all(b"ERR unauthorized\n").await;
+                let _ = stream.flush().await;
+                continue;
+            }
+        };
         let (response, should_stop) = handle_command(&state, &command);
         let _ = stream.write_all(response.as_bytes()).await;
         let _ = stream.flush().await;
@@ -162,23 +235,74 @@ fn handle_command(state: &ControlState, command: &str) -> (String, bool) {
     }
 }
 
-/// Send one command to the running instance over its Unix control socket.
+/// Send one command to the running instance over its local control endpoint.
 pub async fn send_command(socket_path: &Path, command: &str) -> Result<String, String> {
-    let mut stream = UnixStream::connect(socket_path)
-        .await
-        .map_err(|err| format!("failed to connect to '{}': {err}", socket_path.display()))?;
-    stream
-        .write_all(command.as_bytes())
-        .await
-        .map_err(|err| format!("failed to send command: {err}"))?;
-    stream
-        .flush()
-        .await
-        .map_err(|err| format!("failed to flush command: {err}"))?;
-    let mut resp = Vec::new();
-    stream
-        .read_to_end(&mut resp)
-        .await
-        .map_err(|err| format!("failed to read response: {err}"))?;
-    Ok(String::from_utf8_lossy(&resp).trim().to_owned())
+    #[cfg(unix)]
+    {
+        let mut stream = UnixStream::connect(socket_path)
+            .await
+            .map_err(|err| format!("failed to connect to '{}': {err}", socket_path.display()))?;
+        stream
+            .write_all(command.as_bytes())
+            .await
+            .map_err(|err| format!("failed to send command: {err}"))?;
+        stream
+            .flush()
+            .await
+            .map_err(|err| format!("failed to flush command: {err}"))?;
+        let mut resp = Vec::new();
+        stream
+            .read_to_end(&mut resp)
+            .await
+            .map_err(|err| format!("failed to read response: {err}"))?;
+        Ok(String::from_utf8_lossy(&resp).trim().to_owned())
+    }
+    #[cfg(not(unix))]
+    {
+        let raw = std::fs::read_to_string(socket_path)
+            .map_err(|err| format!("failed to read '{}': {err}", socket_path.display()))?;
+        let (addr, token) = parse_control_endpoint(&raw)?;
+        let mut stream = TcpStream::connect(addr)
+            .await
+            .map_err(|err| format!("failed to connect to '{addr}': {err}"))?;
+        stream
+            .write_all(format!("{token} {command}\n").as_bytes())
+            .await
+            .map_err(|err| format!("failed to send command: {err}"))?;
+        stream
+            .flush()
+            .await
+            .map_err(|err| format!("failed to flush command: {err}"))?;
+        let _ = stream.shutdown().await;
+        let mut resp = Vec::new();
+        stream
+            .read_to_end(&mut resp)
+            .await
+            .map_err(|err| format!("failed to read response: {err}"))?;
+        Ok(String::from_utf8_lossy(&resp).trim().to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_control_endpoint;
+
+    #[test]
+    fn parses_valid_loopback_control_endpoint() {
+        let token = "a".repeat(64);
+        let raw = format!("127.0.0.1:49152 {token}\n");
+        let (addr, parsed) = parse_control_endpoint(&raw).expect("valid endpoint");
+        assert!(addr.ip().is_loopback());
+        assert_eq!(addr.port(), 49152);
+        assert_eq!(parsed, token);
+    }
+
+    #[test]
+    fn rejects_non_loopback_or_weak_control_endpoint() {
+        let token = "b".repeat(64);
+        assert!(parse_control_endpoint(&format!("192.0.2.1:49152 {token}")).is_err());
+        assert!(parse_control_endpoint("127.0.0.1:49152 short").is_err());
+        assert!(parse_control_endpoint("127.0.0.1:49152").is_err());
+        assert!(parse_control_endpoint(&format!("127.0.0.1:49152 {token} extra")).is_err());
+    }
 }

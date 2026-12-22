@@ -318,6 +318,7 @@ fn lifecycle_start_status_reload_rejects_bad_config_and_stops() {
     std::fs::write(&cfg_path, &bad_cfg).unwrap();
     let rejected_cli = run(&["reload", "--config", cfg_path.to_str().unwrap()]);
     assert!(!rejected_cli.status.success());
+    #[cfg(unix)]
     {
         use std::io::{Read, Write};
         use std::os::unix::net::UnixStream;
@@ -326,6 +327,29 @@ fn lifecycle_start_status_reload_rejects_bad_config_and_stops() {
         sock.flush().unwrap();
         let mut reply = String::new();
         sock.read_to_string(&mut reply).unwrap();
+        assert!(
+            reply.starts_with("ERR reload rejected:"),
+            "unexpected daemon reply: {reply}"
+        );
+    }
+    #[cfg(not(unix))]
+    {
+        use std::io::{Read, Write};
+        use std::net::Shutdown;
+        use std::net::TcpStream;
+        let raw = std::fs::read_to_string(&sock_path).unwrap();
+        let mut parts = raw.split_whitespace();
+        let addr: std::net::SocketAddr = parts.next().unwrap().parse().unwrap();
+        let token = parts.next().unwrap();
+        assert!(addr.ip().is_loopback());
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream
+            .write_all(format!("{token} RELOAD\n").as_bytes())
+            .unwrap();
+        stream.flush().unwrap();
+        let _ = stream.shutdown(Shutdown::Write);
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).unwrap();
         assert!(
             reply.starts_with("ERR reload rejected:"),
             "unexpected daemon reply: {reply}"

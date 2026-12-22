@@ -5,11 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light dark">
   <title>Downloads | Kaaval Home</title>
-  <meta name="description" content="Download pre-release Kaaval Home builds for macOS, Raspberry Pi, and Ubuntu/Debian with checksums.">
+  <meta name="description" content="Download pre-release Kaaval Home builds for macOS, Windows, Raspberry Pi, and Ubuntu/Debian with checksums.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://kaaval.pallattu.dev/downloads/">
   <meta property="og:title" content="Downloads | Kaaval Home">
-  <meta property="og:description" content="Download pre-release Kaaval Home builds for macOS, Raspberry Pi, and Ubuntu/Debian with checksums.">
+  <meta property="og:description" content="Download pre-release Kaaval Home builds for macOS, Windows, Raspberry Pi, and Ubuntu/Debian with checksums.">
   <meta property="og:image" content="https://kaaval.pallattu.dev/og-image.svg">
   <link rel="canonical" href="https://kaaval.pallattu.dev/downloads/">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
@@ -66,7 +66,7 @@
       <div class="container">
         <p class="section-eyebrow">Installers &amp; checksums</p>
         <h1>Downloads</h1>
-        <p>Prebuilt installers with SHA-256 checksums are published on GitHub Releases. The current published tag is <code>v0.0.3</code> pre-release, with active development on <code>main</code>.</p>
+        <p>Prebuilt installers with SHA-256 checksums are published on GitHub Releases. The current published tag is <code>v0.0.4</code> pre-release, with active development on <code>main</code>.</p>
       </div>
     </section>
 
@@ -78,10 +78,19 @@
             <p class="download-meta">Apple Silicon &amp; Intel · <code>.dmg</code></p>
             <p>Drag to Applications and open. Use the menu-bar shield to install the background service and protect Wi-Fi DNS through standard macOS password prompts.</p>
             <div class="download-actions">
-              <a class="btn btn-primary btn-block" href="https://github.com/pallattu/Kaaval/releases/download/v0.0.3/Kaaval-0.0.3-macos-arm64.dmg">Apple Silicon (.dmg)</a>
-              <a class="btn btn-secondary btn-block" href="https://github.com/pallattu/Kaaval/releases/download/v0.0.3/Kaaval-0.0.3-macos-x86_64.dmg">Intel Mac (.dmg)</a>
+              <a class="btn btn-primary btn-block" href="https://github.com/pallattu/Kaaval/releases/download/v0.0.4/Kaaval-0.0.4-macos-arm64.dmg">Apple Silicon (.dmg)</a>
+              <a class="btn btn-secondary btn-block" href="https://github.com/pallattu/Kaaval/releases/download/v0.0.4/Kaaval-0.0.4-macos-x86_64.dmg">Intel Mac (.dmg)</a>
             </div>
-            <p class="download-submeta"><a href="https://github.com/pallattu/Kaaval/releases/download/v0.0.3/kaaval-macos-x86_64.tar.gz">Intel CLI (.tar.gz)</a> · <a href="https://github.com/pallattu/Kaaval/releases/tag/v0.0.3">SHA-256 &amp; all assets</a></p>
+            <p class="download-submeta"><a href="https://github.com/pallattu/Kaaval/releases/download/v0.0.4/kaaval-macos-x86_64.tar.gz">Intel CLI (.tar.gz)</a> · <a href="https://github.com/pallattu/Kaaval/releases/tag/v0.0.4">SHA-256 &amp; all assets</a></p>
+          </article>
+          <article class="download-card" id="windows">
+            <h3>Windows</h3>
+            <p class="download-meta">64-bit x86-64 · <code>.zip</code></p>
+            <p>Extract and run <code>install-windows.ps1</code> in an Administrator PowerShell prompt to register the background task and open the dashboard at <code>127.0.0.1:8080</code>.</p>
+            <div class="download-actions">
+              <a class="btn btn-secondary btn-block" href="https://github.com/pallattu/Kaaval/releases/download/v0.0.4/kaaval-windows-x86_64.zip">Windows x86-64 (.zip)</a>
+            </div>
+            <p class="download-submeta"><a href="https://github.com/pallattu/Kaaval/releases/download/v0.0.4/kaaval-windows-x86_64.zip.sha256">SHA-256 checksum</a> · <a href="https://github.com/pallattu/Kaaval/blob/main/docs/packaging.md#windows-powershell--scheduled-task">Setup guide</a></p>
           </article>
           <article class="download-card" id="rpi">
             <h3>Raspberry Pi</h3>
@@ -98,7 +107,7 @@
         </div>
 
         <p class="signing-note">
-          Signing &amp; macOS version note: Public macOS builds are currently ad-hoc signed until Developer ID notarization is enabled (on first open, allow the app in System Settings &gt; Privacy &amp; Security, or right-click &gt; Open). In <code>v0.0.3</code>, the menu-bar app requires macOS 15.0+ (future releases target macOS 13.0+); older Intel Macs on macOS 10.12+ can run the standalone <code>kaaval-macos-x86_64.tar.gz</code> CLI.
+          Signing &amp; OS notes: Public macOS builds are currently ad-hoc signed until Developer ID notarization is enabled (on first open, allow the app in System Settings &gt; Privacy &amp; Security, or right-click &gt; Open). The macOS menu-bar app targets macOS 13.0+ on both Apple Silicon and Intel; older Intel Macs on macOS 10.12+ can run the standalone <code>kaaval-macos-x86_64.tar.gz</code> CLI. Windows builds are unsigned pre-releases and may show a SmartScreen warning until code signing is configured.
         </p>
 
         <figure class="source-box">

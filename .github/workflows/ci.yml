@@ -7,7 +7,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -39,6 +39,7 @@ jobs:
             exit 1
           fi
       - name: Ensure no external antivirus engine commands in runtime code (NK-961)
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           if grep -rnIE '\b(clamscan|clamd|freshclam)\b' crates/ templates/ packaging/ apps/; then
@@ -46,8 +47,10 @@ jobs:
             exit 1
           fi
       - name: Check dependency licenses and generate CycloneDX SBOM (NK-501)
+        if: runner.os != 'Windows'
         shell: bash
         run: python3 scripts/generate_sbom.py --check-licenses --out target/kaaval-sbom.cdx.json
       - name: Run simulated DNS recovery tests (NK-1023)
+        if: runner.os != 'Windows'
         shell: bash
         run: python3 -m unittest tests/test_host_dns.py -v

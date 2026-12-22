@@ -731,7 +731,16 @@ fn infer_user_home(endpoint_dir: Option<&std::path::Path>) -> Option<std::path::
             }
         }
     }
-    std::env::var_os("HOME").map(std::path::PathBuf::from)
+    #[cfg(windows)]
+    {
+        std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(std::path::PathBuf::from)
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("HOME").map(std::path::PathBuf::from)
+    }
 }
 
 fn discover_quick_scan_folders(endpoint_dir: Option<&std::path::Path>) -> Vec<EndpointQuickFolder> {
@@ -753,11 +762,13 @@ fn discover_quick_scan_folders(endpoint_dir: Option<&std::path::Path>) -> Vec<En
     }
     let roots: &[&std::path::Path] = if cfg!(target_os = "macos") {
         &[std::path::Path::new("/Volumes")]
-    } else {
+    } else if cfg!(target_os = "linux") {
         &[
             std::path::Path::new("/media"),
             std::path::Path::new("/run/media"),
         ]
+    } else {
+        &[]
     };
     out.extend(discover_removable_volumes(roots));
     out
@@ -8046,18 +8057,25 @@ fn parse_wifi_handoff(raw: &str) -> Vec<WifiRow> {
 }
 
 fn load_macos_handoff_wifi() -> Vec<WifiRow> {
-    let Ok(home) = std::env::var("HOME") else {
-        return Vec::new();
-    };
-    let path = std::path::PathBuf::from(home)
-        .join("Library")
-        .join("Application Support")
-        .join("Kaaval")
-        .join("wifi-networks.txt");
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    parse_wifi_handoff(&raw)
+    #[cfg(not(target_os = "macos"))]
+    {
+        Vec::new()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let Ok(home) = std::env::var("HOME") else {
+            return Vec::new();
+        };
+        let path = std::path::PathBuf::from(home)
+            .join("Library")
+            .join("Application Support")
+            .join("Kaaval")
+            .join("wifi-networks.txt");
+        let Ok(raw) = std::fs::read_to_string(path) else {
+            return Vec::new();
+        };
+        parse_wifi_handoff(&raw)
+    }
 }
 
 #[cfg(test)]

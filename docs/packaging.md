@@ -7,7 +7,8 @@ Kaaval builds to a single, self-contained native executable per OS and architect
 | Platform | Rust target triple | Notes |
 | --- | --- | --- |
 | macOS (Apple Silicon) | `aarch64-apple-darwin` | Primary macOS target |
-| macOS (Intel) | `x86_64-apple-darwin` | Supported where CI/hardware runners are available |
+| macOS (Intel) | `x86_64-apple-darwin` | Menu-bar app targets macOS 13.0+; CLI targets 10.12+ |
+| Windows (x86-64) | `x86_64-pc-windows-msvc` | CLI + web dashboard + PowerShell task scripts (`v0.0.4`+) |
 | Linux (x86-64) | `x86_64-unknown-linux-gnu` | Mini PCs, desktops, servers |
 | Linux (ARM64) | `aarch64-unknown-linux-gnu` | Raspberry Pi 4/5 and 64-bit ARM SBCs |
 
@@ -93,3 +94,23 @@ sudo rm -f /usr/local/bin/kaaval
 # Optional: remove config and SQLite database if you do not want a backup
 # rm -rf "$HOME/Library/Application Support/Kaaval"
 ```
+
+## Windows (PowerShell / Scheduled Task)
+
+1. Extract `kaaval-windows-x86_64.zip`.
+2. From an elevated (Administrator) PowerShell prompt, run:
+   ```powershell
+   .\install-windows.ps1
+   ```
+   Pass `-LoopbackOnly` to bind to `127.0.0.1:5353` for local testing instead of household LAN mode.
+3. Open `http://127.0.0.1:8080` to complete setup. System DNS settings are **not** modified automatically.
+
+### Clean removal on Windows
+
+Restore router and adapter DNS settings to Automatic first, then run from an Administrator PowerShell prompt:
+
+```powershell
+.\uninstall-windows.ps1
+```
+
+Existing settings and backups in `%ProgramData%\Kaaval` are preserved unless you pass `-PurgeData`.

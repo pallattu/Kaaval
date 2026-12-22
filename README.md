@@ -4,7 +4,7 @@
 
 Kaaval is an open-source, local-first home cybersecurity and network control project written in Rust. Households can block threats, manage family access, inspect devices, and keep settings and recent activity at home with no required cloud account, subscription, or proprietary appliance.
 
-**Status: active pre-release (`v0.0.2`, macOS LAN and loopback tested).** The binary provides a UDP/TCP DNS forwarder (with optional DNS-over-TLS upstreams), pure policy engine, SQLite storage, and an authenticated local dashboard (with optional LAN HTTPS). Core modules for device discovery, family profiles, schedules, service groups, Safe Search, local DNS rewrites, threat feeds, security exceptions, cluster pairing/replication, and `nftables` ruleset generation are implemented and tested. Automated tests leave host network settings unchanged.
+**Status: active pre-release (`v0.0.4`, macOS LAN/loopback tested, Linux and Windows CI tested).** The binary provides a UDP/TCP DNS forwarder (with optional DNS-over-TLS upstreams), pure policy engine, SQLite storage, and an authenticated local dashboard (with optional LAN HTTPS). Core modules for device discovery, family profiles, schedules, service groups, Safe Search, local DNS rewrites, threat feeds, security exceptions, cluster pairing/replication, and `nftables` ruleset generation are implemented and tested. Automated tests leave host network settings unchanged.
 
 ## Download prebuilt installers
 
@@ -13,7 +13,9 @@ Pre-release downloads (with SHA-256 checksums) are published on [GitHub Releases
 - **macOS (Apple Silicon):** `Kaaval-<version>-macos-arm64.dmg` (or CLI `kaaval-macos-arm64.tar.gz`)
 - **macOS (Intel, x86_64):** `Kaaval-<version>-macos-x86_64.dmg` (or CLI `kaaval-macos-x86_64.tar.gz`)
   Open the `.dmg`, drag **Kaaval.app** to **Applications**, and launch it. No Terminal commands are required: use the menu-bar shield icon to open the dashboard and click **Install Background Service…** (or **Update Background Service…**) to enable always-on port 53 protection using the standard macOS password prompt.
-  *(The `v0.0.3` app bundle requires macOS 15.0+; builds from `main` target macOS 13.0+. The standalone `x86_64` CLI binary supports macOS 10.12+.)*
+  *(The menu-bar app targets macOS 13.0+; the standalone `x86_64` CLI binary supports macOS 10.12+.)*
+- **Windows (64-bit, x86_64):** `kaaval-windows-x86_64.zip`
+  Extract and run `install-windows.ps1` from an Administrator PowerShell window to install `kaaval.exe` and register the startup background task (does not alter DNS settings automatically). Remove with `uninstall-windows.ps1`.
 - **Raspberry Pi (64-bit OS):** `kaaval-rpi-<version>-arm64.tar.gz` (see [Raspberry Pi guide](docs/raspberry-pi.md))
 - **Ubuntu / Debian:** `kaaval_<version>_<arch>.deb`
 - **Standalone Linux / macOS archives:** `kaaval-<os>-<arch>.tar.gz`

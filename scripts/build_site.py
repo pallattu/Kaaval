@@ -344,6 +344,12 @@ def page_home() -> str:
             <a class="btn btn-primary btn-block" href="/downloads/#macos">Get macOS build</a>
           </article>
           <article class="download-card">
+            <h3>Windows</h3>
+            <p class="download-meta">64-bit x86-64 · <code>.zip</code></p>
+            <p>Standalone <code>kaaval.exe</code> with web dashboard and PowerShell startup task installer (no DNS changes without consent).</p>
+            <a class="btn btn-secondary btn-block" href="/downloads/#windows">Get Windows build</a>
+          </article>
+          <article class="download-card">
             <h3>Raspberry Pi</h3>
             <p class="download-meta">64-bit OS · <code>.tar.gz</code></p>
             <p>Always-on low-power home DNS node managed by <code>systemd</code> with least-privilege binding.</p>
@@ -969,7 +975,7 @@ def page_downloads() -> str:
       <div class="container">
         <p class="section-eyebrow">Installers &amp; checksums</p>
         <h1>Downloads</h1>
-        <p>Prebuilt installers with SHA-256 checksums are published on GitHub Releases. The current published tag is <code>v0.0.3</code> pre-release, with active development on <code>main</code>.</p>
+        <p>Prebuilt installers with SHA-256 checksums are published on GitHub Releases. The current published tag is <code>v0.0.4</code> pre-release, with active development on <code>main</code>.</p>
       </div>
     </section>
 
@@ -981,10 +987,19 @@ def page_downloads() -> str:
             <p class="download-meta">Apple Silicon &amp; Intel · <code>.dmg</code></p>
             <p>Drag to Applications and open. Use the menu-bar shield to install the background service and protect Wi-Fi DNS through standard macOS password prompts.</p>
             <div class="download-actions">
-              <a class="btn btn-primary btn-block" href="https://github.com/pallattu/Kaaval/releases/download/v0.0.3/Kaaval-0.0.3-macos-arm64.dmg">Apple Silicon (.dmg)</a>
-              <a class="btn btn-secondary btn-block" href="https://github.com/pallattu/Kaaval/releases/download/v0.0.3/Kaaval-0.0.3-macos-x86_64.dmg">Intel Mac (.dmg)</a>
+              <a class="btn btn-primary btn-block" href="https://github.com/pallattu/Kaaval/releases/download/v0.0.4/Kaaval-0.0.4-macos-arm64.dmg">Apple Silicon (.dmg)</a>
+              <a class="btn btn-secondary btn-block" href="https://github.com/pallattu/Kaaval/releases/download/v0.0.4/Kaaval-0.0.4-macos-x86_64.dmg">Intel Mac (.dmg)</a>
             </div>
-            <p class="download-submeta"><a href="https://github.com/pallattu/Kaaval/releases/download/v0.0.3/kaaval-macos-x86_64.tar.gz">Intel CLI (.tar.gz)</a> · <a href="https://github.com/pallattu/Kaaval/releases/tag/v0.0.3">SHA-256 &amp; all assets</a></p>
+            <p class="download-submeta"><a href="https://github.com/pallattu/Kaaval/releases/download/v0.0.4/kaaval-macos-x86_64.tar.gz">Intel CLI (.tar.gz)</a> · <a href="https://github.com/pallattu/Kaaval/releases/tag/v0.0.4">SHA-256 &amp; all assets</a></p>
+          </article>
+          <article class="download-card" id="windows">
+            <h3>Windows</h3>
+            <p class="download-meta">64-bit x86-64 · <code>.zip</code></p>
+            <p>Extract and run <code>install-windows.ps1</code> in an Administrator PowerShell prompt to register the background task and open the dashboard at <code>127.0.0.1:8080</code>.</p>
+            <div class="download-actions">
+              <a class="btn btn-secondary btn-block" href="https://github.com/pallattu/Kaaval/releases/download/v0.0.4/kaaval-windows-x86_64.zip">Windows x86-64 (.zip)</a>
+            </div>
+            <p class="download-submeta"><a href="https://github.com/pallattu/Kaaval/releases/download/v0.0.4/kaaval-windows-x86_64.zip.sha256">SHA-256 checksum</a> · <a href="https://github.com/pallattu/Kaaval/blob/main/docs/packaging.md#windows-powershell--scheduled-task">Setup guide</a></p>
           </article>
           <article class="download-card" id="rpi">
             <h3>Raspberry Pi</h3>
@@ -1001,7 +1016,7 @@ def page_downloads() -> str:
         </div>
 
         <p class="signing-note">
-          Signing &amp; macOS version note: Public macOS builds are currently ad-hoc signed until Developer ID notarization is enabled (on first open, allow the app in System Settings &gt; Privacy &amp; Security, or right-click &gt; Open). In <code>v0.0.3</code>, the menu-bar app requires macOS 15.0+ (future releases target macOS 13.0+); older Intel Macs on macOS 10.12+ can run the standalone <code>kaaval-macos-x86_64.tar.gz</code> CLI.
+          Signing &amp; OS notes: Public macOS builds are currently ad-hoc signed until Developer ID notarization is enabled (on first open, allow the app in System Settings &gt; Privacy &amp; Security, or right-click &gt; Open). The macOS menu-bar app targets macOS 13.0+ on both Apple Silicon and Intel; older Intel Macs on macOS 10.12+ can run the standalone <code>kaaval-macos-x86_64.tar.gz</code> CLI. Windows builds are unsigned pre-releases and may show a SmartScreen warning until code signing is configured.
         </p>
 
         <figure class="source-box">
@@ -1107,7 +1122,7 @@ def main() -> None:
         ("products/index.html", "/products/", "products", "Products | Kaaval", "Explore Kaaval Home, Threat Radar, and planned endpoint and mobile capabilities.", page_products(), False, False),
         ("home/index.html", "/home/", "products", "Kaaval Home: Household Cybersecurity", "Six household capabilities, four installation roles, and honest limits of local-first DNS protection.", page_kaaval_home(), False, False),
         ("docs/index.html", "/docs/", "docs", "Documentation & Methodology | Kaaval", "Setup guides, compatibility matrix, Threat Radar methodology, and architecture notes.", page_docs(), False, False),
-        ("downloads/index.html", "/downloads/", "downloads", "Downloads | Kaaval Home", "Download pre-release Kaaval Home builds for macOS, Raspberry Pi, and Ubuntu/Debian with checksums.", page_downloads(), False, False),
+        ("downloads/index.html", "/downloads/", "downloads", "Downloads | Kaaval Home", "Download pre-release Kaaval Home builds for macOS, Windows, Raspberry Pi, and Ubuntu/Debian with checksums.", page_downloads(), False, False),
         ("404.html", "/404.html", "", "Page not found | Kaaval", "The requested page could not be found on kaaval.pallattu.dev.", page_404(), True, False),
     ]
 

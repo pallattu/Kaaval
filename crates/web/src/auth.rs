@@ -23,6 +23,13 @@ pub const RECOVERY_CODE_HASH_SETTING: &str = "dashboard_recovery_code_hash_v1";
 pub const RECOVERY_MAX_FAILURES: u32 = 5;
 pub const RECOVERY_LOCKOUT_SECS: i64 = 15 * 60;
 
+/// Generate a 256-bit cryptographically random hex token using the OS RNG.
+pub fn random_token_hex() -> String {
+    let mut bytes = [0u8; 32];
+    OsRng.fill_bytes(&mut bytes);
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// Generate a human-readable 128-bit one-time recovery code (unambiguous uppercase alphabet).
 pub fn generate_recovery_code() -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";

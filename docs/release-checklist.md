@@ -11,7 +11,7 @@ cargo build --release --locked --bin kaaval
 
 ## Checksums and SBOM
 
-- SHA-256 checksums are generated automatically by `.github/workflows/release.yml` for each platform tarball (`linux-x86_64`, `linux-arm64`, `macos-arm64`, `macos-x86_64`).
+- SHA-256 checksums are generated automatically by `.github/workflows/release.yml` for each platform archive (`linux-x86_64`, `linux-arm64`, `macos-arm64`, `macos-x86_64`, `windows-x86_64`).
 - To generate a local dependency manifest or SBOM before tagging a release:
   ```sh
   cargo metadata --locked --format-version 1 > kaaval-deps.json

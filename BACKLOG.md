@@ -477,7 +477,7 @@ These tasks support all household protection capabilities. DNS redundancy keeps 
 
 #### Phase 4 — Windows desktop app
 
-- [ ] **NK-925** **P2 · Bring local management to Windows.** Package the shared dashboard with a Windows background service and signed installer. Repeat the desktop release test, including startup after reboot, protected local access, upgrade and restoration of prior network settings on uninstall.
+- [ ] **NK-925** **P2 · Bring local management to Windows.** Package the shared dashboard with a Windows background service and signed installer. Repeat the desktop release test, including startup after reboot, protected local access, upgrade and restoration of prior network settings on uninstall. *(Windows `x86_64-pc-windows-msvc` CLI + loopback token-auth control endpoint + PowerShell Scheduled Task installer/uninstaller + `kaaval-windows-x86_64.zip` CI/release job added for `v0.0.4`; signed installer, desktop window, and live Windows hardware verification remain pending.)*
 
 #### Phase 5 — Optional mobile administration
 
