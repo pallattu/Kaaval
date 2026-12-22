@@ -8,16 +8,18 @@ A thin, zero-third-party-dependency SwiftUI companion app for pairing with your 
 - Stores paired host records and bearer tokens strictly in the iOS Keychain (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`), protected by Face ID / Touch ID / device passcode via `LocalAuthentication`.
 - Provides quick status, family-rule pause controls (`5m`, `15m`, `1h`, `Resume`), multi-home host switching, and an authenticated `WKWebView` opened via `POST /api/mobile/session`.
 
-## Setup in Xcode
-1. Open Xcode and create a new iOS App target (SwiftUI, minimum deployment iOS 16.0, bundle ID `dev.pallattu.kaaval.ios`).
-2. Add all files in `apps/ios/Sources/` to the target and merge `apps/ios/Info.plist` usage descriptions (`NSCameraUsageDescription`, `NSFaceIDUsageDescription`, `NSLocalNetworkUsageDescription`).
-3. Configure your Apple Developer signing team for device installation or TestFlight.
+## Build & run in Xcode
+1. Open `apps/ios/Kaaval.xcodeproj` in Xcode (minimum deployment iOS 16.0, bundle ID `dev.pallattu.kaaval.ios`).
+2. For simulator testing, select any iPhone simulator and click **Run**.
+3. For physical iPhone installation or TestFlight, choose your Apple Developer signing team under **Signing & Capabilities**.
 
-## Type-check without a project file
+Supports both in-app `AVFoundation` QR scanning and `kaaval://pair` deep links opened from the iPhone's built-in Camera app.
+
+## Build from the command line
 ```sh
-xcrun --sdk iphonesimulator swiftc -typecheck -parse-as-library \
-  -target arm64-apple-ios16.0-simulator \
-  apps/ios/Sources/*.swift
+xcodebuild -project apps/ios/Kaaval.xcodeproj -scheme Kaaval \
+  -destination 'generic/platform=iOS Simulator' \
+  CODE_SIGN_ALLOWED=NO build
 ```
 
 See [docs/mobile-companion.md](../../docs/mobile-companion.md) for LAN HTTPS setup, away-from-home guidance, and store-review disclosures.

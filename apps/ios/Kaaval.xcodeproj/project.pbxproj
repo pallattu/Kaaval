@@ -1,0 +1,224 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A10000010000000000000001 /* DashboardWebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000001 /* DashboardWebView.swift */; };
+		A10000020000000000000001 /* KaavalMobileApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000020000000000000001 /* KaavalMobileApp.swift */; };
+		A10000030000000000000001 /* PairingModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000030000000000000001 /* PairingModels.swift */; };
+		A10000040000000000000001 /* PinnedNetworking.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000040000000000000001 /* PinnedNetworking.swift */; };
+		A10000050000000000000001 /* QRScannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000050000000000000001 /* QRScannerView.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		B10000010000000000000001 /* DashboardWebView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardWebView.swift; sourceTree = "<group>"; };
+		B10000020000000000000001 /* KaavalMobileApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KaavalMobileApp.swift; sourceTree = "<group>"; };
+		B10000030000000000000001 /* PairingModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingModels.swift; sourceTree = "<group>"; };
+		B10000040000000000000001 /* PinnedNetworking.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PinnedNetworking.swift; sourceTree = "<group>"; };
+		B10000050000000000000001 /* QRScannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QRScannerView.swift; sourceTree = "<group>"; };
+		B10000060000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		C10000010000000000000001 /* Kaaval.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Kaaval.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		D10000010000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		E10000010000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				E10000020000000000000001 /* Sources */,
+				B10000060000000000000001 /* Info.plist */,
+				E10000030000000000000001 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		E10000020000000000000001 /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				B10000010000000000000001 /* DashboardWebView.swift */,
+				B10000020000000000000001 /* KaavalMobileApp.swift */,
+				B10000030000000000000001 /* PairingModels.swift */,
+				B10000040000000000000001 /* PinnedNetworking.swift */,
+				B10000050000000000000001 /* QRScannerView.swift */,
+			);
+			path = Sources;
+			sourceTree = "<group>";
+		};
+		E10000030000000000000001 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				C10000010000000000000001 /* Kaaval.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		F10000010000000000000001 /* Kaaval */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = G10000020000000000000001 /* Build configuration list for PBXNativeTarget "Kaaval" */;
+			buildPhases = (
+				H10000010000000000000001 /* Sources */,
+				D10000010000000000000001 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Kaaval;
+			productName = Kaaval;
+			productReference = C10000010000000000000001 /* Kaaval.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		I10000010000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+			};
+			buildConfigurationList = G10000010000000000000001 /* Build configuration list for PBXProject "Kaaval" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = E10000010000000000000001;
+			productRefGroup = E10000030000000000000001 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				F10000010000000000000001 /* Kaaval */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXSourcesBuildPhase section */
+		H10000010000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000010000000000000001 /* DashboardWebView.swift in Sources */,
+				A10000020000000000000001 /* KaavalMobileApp.swift in Sources */,
+				A10000030000000000000001 /* PairingModels.swift in Sources */,
+				A10000040000000000000001 /* PinnedNetworking.swift in Sources */,
+				A10000050000000000000001 /* QRScannerView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		J10000010000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		J10000020000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+			};
+			name = Release;
+		};
+		J10000030000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 4;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				MARKETING_VERSION = 0.0.4;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.pallattu.kaaval.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		J10000040000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 4;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				MARKETING_VERSION = 0.0.4;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.pallattu.kaaval.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		G10000010000000000000001 /* Build configuration list for PBXProject "Kaaval" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				J10000010000000000000001 /* Debug */,
+				J10000020000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		G10000020000000000000001 /* Build configuration list for PBXNativeTarget "Kaaval" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				J10000030000000000000001 /* Debug */,
+				J10000040000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = I10000010000000000000001 /* Project object */;
+}

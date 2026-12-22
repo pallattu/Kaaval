@@ -18,3 +18,11 @@ __pycache__/
 /local/
 /data/
 /apps/macos/dist/
+/apps/ios/build/
+/apps/ios/DerivedData/
+/apps/ios/Kaaval.xcodeproj/xcuserdata/
+/apps/ios/Kaaval.xcodeproj/project.xcworkspace/xcuserdata/
+/apps/android/.gradle/
+/apps/android/build/
+/apps/android/local.properties
+/apps/android/.idea/

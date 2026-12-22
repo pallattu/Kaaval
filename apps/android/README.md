@@ -15,10 +15,13 @@ Android does not ship a built-in QR decoder in the core SDK. Instead of pulling 
 - `javax.net.ssl.HttpsURLConnection` with exact constant-time SHA-256 leaf DER certificate pinning
 - Origin-locked `WebView` (`https://` + exact paired host and port; pins leaf certificate via `SslError.certificate.x509Certificate` on API 29+)
 
-## Setup in Android Studio
-1. Create a Kotlin Android App project (`minSdk = 29`, `applicationId = "dev.pallattu.kaaval"`).
-2. Copy `apps/android/AndroidManifest.xml` and `apps/android/src/main/kotlin/` into the module.
-3. No extra Gradle dependencies are required beyond the Android SDK and Kotlin stdlib.
+## Build in Android Studio / Gradle
+1. Open `apps/android/` directly in Android Studio (uses the included `settings.gradle.kts`, `build.gradle.kts`, and `gradle.properties`, `minSdk = 29`, `compileSdk = 36`, zero third-party runtime dependencies).
+2. Let Android Studio sync (no `gradle-wrapper.jar` binary is checked into git) and click **Run** on an emulator or physical device.
+3. From the CLI (when `gradle` is installed):
+   ```sh
+   cd apps/android && gradle assembleDebug
+   ```
 
 ## Test deep-link pairing via `adb`
 ```sh

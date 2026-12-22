@@ -34,6 +34,7 @@ final class MobileAppModel: ObservableObject {
     @Published var showingManualPair = false
     @Published var activeCookies: [HTTPCookie] = []
     @Published var showingDashboard = false
+    @Published var pendingDeepLink: PairingURI?
 
     init() {
         activeHostID = hosts.first?.id
@@ -331,6 +332,31 @@ private struct MainView: View {
                 if model.activeHost != nil {
                     await model.refreshSummary()
                 }
+            }
+            .onOpenURL { url in
+                guard let parsed = PairingURI.parse(url.absoluteString) else {
+                    model.statusError = "Opened link is not a valid Kaaval pairing invite."
+                    return
+                }
+                model.pendingDeepLink = parsed
+            }
+            .alert(
+                "Pair with \(model.pendingDeepLink?.host ?? "Kaaval host")?",
+                isPresented: Binding(
+                    get: { model.pendingDeepLink != nil },
+                    set: { if !$0 { model.pendingDeepLink = nil } }
+                ),
+                presenting: model.pendingDeepLink
+            ) { uri in
+                Button("Pair") {
+                    model.pendingDeepLink = nil
+                    Task { await model.pair(with: uri, label: deviceLabel) }
+                }
+                Button("Cancel", role: .cancel) {
+                    model.pendingDeepLink = nil
+                }
+            } message: { uri in
+                Text("Pin certificate fingerprint:\n\(uri.fingerprint.prefix(24))...")
             }
         }
     }
