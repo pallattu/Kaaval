@@ -118,6 +118,73 @@ class ApiV1AndSbomTests(unittest.TestCase):
         hits = generate_sbom.check_sbom_advisories(sbom, catalog)
         self.assertEqual([h["id"] for h in hits], ["CVE-9999-5010"])
 
+    def test_public_visitor_journey_synthetic_catalog(self) -> None:
+        """NK-999: Alias dedupe, KEV vs EPSS, fixed/unaffected version, stale & withdrawn records."""
+        import datetime as dt
+        import ingest_radar
+
+        now = dt.datetime(2026, 12, 21, 12, 0, 0, tzinfo=dt.timezone.utc)
+        catalog = ingest_radar.normalize_records(
+            raw_advisories=[
+                {
+                    "id": "GHSA-visit-1",
+                    "aliases": ["CVE-9999-9100"],
+                    "source": "ghsa",
+                    "ecosystem": "npm",
+                    "package": "demo-web",
+                    "affectedRange": ">=1.0.0,<1.4.0",
+                    "fixedVersion": "1.4.0",
+                    "severity_label": "high",
+                    "updated": "2026-12-20",
+                },
+                {
+                    "id": "CVE-9999-9100",
+                    "aliases": ["GHSA-visit-1"],
+                    "source": "nvd",
+                    "ecosystem": "npm",
+                    "package": "demo-web",
+                    "severity_label": "critical",
+                    "updated": "2026-12-21",
+                },
+                {
+                    "id": "CVE-9999-9200",
+                    "aliases": [],
+                    "source": "nvd",
+                    "withdrawn": True,
+                    "ecosystem": "npm",
+                    "package": "demo-web",
+                    "updated": "2026-12-19",
+                },
+            ],
+            kev_map={},
+            epss_map={"CVE-9999-9100": {"score": 0.65, "percentile": 0.90, "date": "2026-12-15"}},
+            source_meta=[
+                {"id": "epss", "name": "FIRST EPSS", "lastRefresh": "2026-12-15T00:00:00Z", "url": "https://example.invalid/epss"},
+            ],
+            now=now,
+            catalog_mode="synthetic-demo",
+            min_active_count=1,
+        )
+
+        # Active total excludes withdrawn and never double-counts merged aliases.
+        _, _, active_page = api_v1.query_advisories(catalog, status="active")
+        self.assertEqual(active_page["total"], 1)
+
+        # Searching by alias resolves to the single canonical record.
+        _, _, by_alias = api_v1.query_advisory_by_id(catalog, "GHSA-visit-1")
+        self.assertEqual(by_alias["item"]["id"], "CVE-9999-9100")
+        self.assertFalse(by_alias["item"]["kev"])
+        self.assertAlmostEqual(by_alias["item"]["epss"]["score"], 0.65)
+
+        # Affected vs unaffected version check.
+        _, _, hit = api_v1.query_packages(catalog, ecosystem="npm", name="demo-web", version="1.2.0")
+        self.assertEqual([m["id"] for m in hit["matches"]], ["CVE-9999-9100"])
+        _, _, miss = api_v1.query_packages(catalog, ecosystem="npm", name="demo-web", version="1.4.0")
+        self.assertEqual(miss["matches"], [])
+
+        # Stale source is flagged clearly.
+        self.assertEqual(catalog["sources"][0]["status"], "stale")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2744,6 +2744,15 @@ mod tests {
         assert_eq!(diag.len(), 1);
         diag.clear();
         assert!(diag.is_empty());
+
+        // NK-110: Disabling diagnostics drops any buffered records immediately and ignores new ones.
+        diag.configure(true, 7);
+        diag.record(clock.now(), "resolver", "counters updated");
+        assert_eq!(diag.len(), 1);
+        diag.configure(false, 7);
+        assert!(diag.is_empty());
+        diag.record(clock.now(), "resolver", "secret-domain.example");
+        assert!(diag.is_empty());
     }
 
     #[test]
@@ -6217,6 +6226,16 @@ mod tests {
         .await;
         assert!(s3.contains("Retry threat feeds now"));
         assert!(s3.contains("Last successful update:"));
+        assert!(s3.contains("External protective DNS providers receive allowed domain lookups only when configured by you."));
+
+        let s4 = raw_http(
+            addr,
+            &format!("GET /wizard?step=4 HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(s4.contains("href=\"/devices\""));
+        assert!(s4.contains("href=\"/profiles\""));
+        assert!(s4.contains("href=\"/verify\""));
 
         // Refresh fails (file missing) -> redirects back and previous valid list stays active!
         let fail_resp = refresh_from_wizard().await;
