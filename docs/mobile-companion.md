@@ -30,7 +30,8 @@ The companion app does not run a local DNS server on your phone. To use encrypte
 
 ## Store disclosures & permission justifications (`NK-1035`)
 
-- **Camera (`NSCameraUsageDescription` / `CAMERA`):** Used solely to scan the local pairing QR code from the desktop dashboard. Manual URI entry is available when no camera is present.
+- **iOS Camera (`NSCameraUsageDescription`):** Used solely to scan the local pairing QR code from the desktop dashboard. Manual URI entry is available when no camera is present.
+- **Android QR pairing (no `CAMERA` permission):** Uses `kaaval://pair` deep links scanned by the phone's built-in Camera app, plus manual URI paste. Works on Play Store and de-Googled Android with zero third-party QR libraries.
 - **Biometrics (`NSFaceIDUsageDescription` / `USE_BIOMETRIC`):** Protects access to paired-host credentials stored in the OS Keychain / Keystore.
 - **Local Network (`NSLocalNetworkUsageDescription` / `ACCESS_NETWORK_STATE`):** Required to reach the paired Kaaval host on the user's home Wi-Fi.
 - **App Review note:** Because reviewers cannot reach a private home LAN, include a short screen recording showing QR pairing, quick pause, and revocation (or provide a clearly labeled offline synthetic-data demo toggle in a dedicated review build).
