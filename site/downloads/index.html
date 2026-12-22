@@ -77,7 +77,11 @@
             <h3>macOS</h3>
             <p class="download-meta">Apple Silicon &amp; Intel · <code>.dmg</code></p>
             <p>Drag to Applications and open. Use the menu-bar shield to install the background service and protect Wi-Fi DNS through standard macOS password prompts.</p>
-            <a class="btn btn-primary btn-block" href="https://github.com/pallattu/Kaaval/releases">Download on GitHub</a>
+            <div class="download-actions">
+              <a class="btn btn-primary btn-block" href="https://github.com/pallattu/Kaaval/releases/download/v0.0.3/Kaaval-0.0.3-macos-arm64.dmg">Apple Silicon (.dmg)</a>
+              <a class="btn btn-secondary btn-block" href="https://github.com/pallattu/Kaaval/releases/download/v0.0.3/Kaaval-0.0.3-macos-x86_64.dmg">Intel Mac (.dmg)</a>
+            </div>
+            <p class="download-submeta"><a href="https://github.com/pallattu/Kaaval/releases/download/v0.0.3/kaaval-macos-x86_64.tar.gz">Intel CLI (.tar.gz)</a> · <a href="https://github.com/pallattu/Kaaval/releases/tag/v0.0.3">SHA-256 &amp; all assets</a></p>
           </article>
           <article class="download-card" id="rpi">
             <h3>Raspberry Pi</h3>
@@ -94,7 +98,7 @@
         </div>
 
         <p class="signing-note">
-          Signing status: Public macOS builds are currently ad-hoc signed until Developer ID notarization is enabled. On first open, allow the app in System Settings &gt; Privacy &amp; Security (or right-click &gt; Open).
+          Signing &amp; macOS version note: Public macOS builds are currently ad-hoc signed until Developer ID notarization is enabled (on first open, allow the app in System Settings &gt; Privacy &amp; Security, or right-click &gt; Open). In <code>v0.0.3</code>, the menu-bar app requires macOS 15.0+ (future releases target macOS 13.0+); older Intel Macs on macOS 10.12+ can run the standalone <code>kaaval-macos-x86_64.tar.gz</code> CLI.
         </p>
 
         <figure class="source-box">

@@ -953,6 +953,23 @@ pre code {
   color: var(--text-sec);
 }
 
+.download-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-block-start: auto;
+}
+
+.download-actions .btn-block {
+  margin-block-start: 0;
+}
+
+.download-card .download-submeta {
+  margin: 0.65rem 0 0;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
 .signing-note {
   margin: 1.1rem 0 1.5rem;
   padding: 0.85rem 1rem;

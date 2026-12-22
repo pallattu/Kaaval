@@ -10,8 +10,10 @@ Kaaval is an open-source, local-first home cybersecurity and network control pro
 
 Pre-release downloads (with SHA-256 checksums) are published on [GitHub Releases](https://github.com/pallattu/Kaaval/releases):
 
-- **macOS (Apple Silicon & Intel):** `Kaaval-<version>-macos-<arch>.dmg`
+- **macOS (Apple Silicon):** `Kaaval-<version>-macos-arm64.dmg` (or CLI `kaaval-macos-arm64.tar.gz`)
+- **macOS (Intel, x86_64):** `Kaaval-<version>-macos-x86_64.dmg` (or CLI `kaaval-macos-x86_64.tar.gz`)
   Open the `.dmg`, drag **Kaaval.app** to **Applications**, and launch it. No Terminal commands are required: use the menu-bar shield icon to open the dashboard and click **Install Background Service…** (or **Update Background Service…**) to enable always-on port 53 protection using the standard macOS password prompt.
+  *(The `v0.0.3` app bundle requires macOS 15.0+; builds from `main` target macOS 13.0+. The standalone `x86_64` CLI binary supports macOS 10.12+.)*
 - **Raspberry Pi (64-bit OS):** `kaaval-rpi-<version>-arm64.tar.gz` (see [Raspberry Pi guide](docs/raspberry-pi.md))
 - **Ubuntu / Debian:** `kaaval_<version>_<arch>.deb`
 - **Standalone Linux / macOS archives:** `kaaval-<os>-<arch>.tar.gz`

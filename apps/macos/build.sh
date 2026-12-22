@@ -19,7 +19,14 @@ if command -v iconutil >/dev/null 2>&1 && [[ -f "$SCRIPT_DIR/make-icon.swift" ]]
   rm -rf "$ICONSET_DIR"
 fi
 
+TARGET_ARCH="${MACOS_ARCH:-$(uname -m)}"
+MIN_MACOS="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$SCRIPT_DIR/Info.plist" 2>/dev/null || echo 13.0)"
+if [[ "$MIN_MACOS" =~ ^[0-9]+$ ]]; then
+  MIN_MACOS="${MIN_MACOS}.0"
+fi
+
 swiftc -O -parse-as-library \
+  -target "${TARGET_ARCH}-apple-macos${MIN_MACOS}" \
   -framework AppKit \
   -framework SwiftUI \
   -framework CoreWLAN \
