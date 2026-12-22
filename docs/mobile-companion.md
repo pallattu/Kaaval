@@ -1,0 +1,36 @@
+# Mobile Companion Guide (iOS & Android)
+
+Kaaval's mobile apps are optional administration companions for home Wi-Fi (`NK-926`, `NK-927`, `NK-1027` through `NK-1035`). Desktop administration and household DNS filtering always keep working without either mobile app.
+
+## Home Wi-Fi QR pairing & certificate pinning
+
+1. Enable LAN HTTPS on your Kaaval host (`web_allow_lan = true`, `web_tls_cert`, `web_tls_key`; see [lan-https.md](lan-https.md)). You do not need a public CA or a system-wide root certificate installed on your phone.
+2. Open **Settings > Health & DNS** (`/status#mobile-pairing`) on the desktop dashboard and click **Generate phone pairing QR**.
+3. Scan the QR code (`kaaval://pair?h=<host:port>&f=<sha256-hex>&c=<code>`) in the Kaaval mobile app.
+4. The app pins the exact SHA-256 fingerprint of the host's leaf TLS certificate for all API calls and the embedded dashboard WebView. If the certificate changes unexpectedly, the app refuses the connection.
+5. Only a SHA-256 hash of the phone's bearer token is stored on the host (never the raw token). Revoke a lost phone anytime from `/status#mobile-pairing`.
+
+Paired phones are strictly administration companions (`enrolled_as_resolver = false`).
+
+## Away-from-home access (optional, no cloud relay)
+
+Kaaval does not run a required cloud relay or account service. If you want to manage your home Kaaval instance while away from home Wi-Fi, connect your phone back to your home network over your own encrypted tunnel:
+
+- **WireGuard** (self-hosted on your router, Raspberry Pi, or Linux mini PC)
+- **Tailscale** (private mesh VPN between your phone and home Kaaval host)
+
+Once the tunnel is active, the mobile app reaches your home Kaaval host over its pinned TLS fingerprint just like on home Wi-Fi. Never expose the Kaaval dashboard port directly to the public internet via router port forwarding.
+
+## Optional phone DNS protection away from home
+
+The companion app does not run a local DNS server on your phone. To use encrypted DNS while on cellular or public Wi-Fi:
+
+- **Android (9+):** Open **Settings > Network & internet > Private DNS**, select **Private DNS provider hostname**, and enter a protective DNS-over-TLS hostname (for example `dns.quad9.net` or `security.cloudflare-dns.com`).
+- **iOS (14+):** Install a trusted DNS-over-TLS / DNS-over-HTTPS `.mobileconfig` configuration profile from your chosen protective DNS provider under **Settings > General > VPN & Device Management**.
+
+## Store disclosures & permission justifications (`NK-1035`)
+
+- **Camera (`NSCameraUsageDescription` / `CAMERA`):** Used solely to scan the local pairing QR code from the desktop dashboard. Manual URI entry is available when no camera is present.
+- **Biometrics (`NSFaceIDUsageDescription` / `USE_BIOMETRIC`):** Protects access to paired-host credentials stored in the OS Keychain / Keystore.
+- **Local Network (`NSLocalNetworkUsageDescription` / `ACCESS_NETWORK_STATE`):** Required to reach the paired Kaaval host on the user's home Wi-Fi.
+- **App Review note:** Because reviewers cannot reach a private home LAN, include a short screen recording showing QR pairing, quick pause, and revocation (or provide a clearly labeled offline synthetic-data demo toggle in a dedicated review build).
