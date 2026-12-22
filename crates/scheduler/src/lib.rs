@@ -279,6 +279,89 @@ pub fn local_instant_with_offset(unix_secs: i64, utc_offset_secs: i32) -> LocalI
     }
 }
 
+/// Convert a UTC Unix timestamp into a [`LocalInstant`] for supported IANA time zones,
+/// automatically applying statutory US and EU daylight-saving transitions (NK-206).
+pub fn local_instant_in_timezone(unix_secs: i64, tz_name: &str) -> Option<LocalInstant> {
+    #[derive(Clone, Copy)]
+    enum DstRule {
+        None,
+        Us,
+        Eu,
+    }
+    let (std_offset_hours, rule) = match tz_name.trim() {
+        "UTC" | "Etc/UTC" => (0, DstRule::None),
+        "America/New_York" => (-5, DstRule::Us),
+        "America/Chicago" => (-6, DstRule::Us),
+        "America/Denver" => (-7, DstRule::Us),
+        "America/Los_Angeles" => (-8, DstRule::Us),
+        "Europe/London" => (0, DstRule::Eu),
+        "Europe/Berlin" | "Europe/Paris" => (1, DstRule::Eu),
+        _ => return None,
+    };
+    let std_secs = std_offset_hours * 3_600;
+    let (year, _, _) = civil_from_days(unix_secs.div_euclid(86_400));
+    let is_dst = match rule {
+        DstRule::None => false,
+        DstRule::Us => {
+            // US DST: 2nd Sunday of March 02:00 standard time -> 1st Sunday of November 02:00 DST.
+            let march_start_day = nth_sunday_of_month(year, 3, 2);
+            let nov_end_day = nth_sunday_of_month(year, 11, 1);
+            let start_utc = march_start_day * 86_400 + 2 * 3_600 - i64::from(std_secs);
+            let end_utc = nov_end_day * 86_400 + 2 * 3_600 - i64::from(std_secs + 3_600);
+            unix_secs >= start_utc && unix_secs < end_utc
+        }
+        DstRule::Eu => {
+            // EU DST: last Sunday of March 01:00 UTC -> last Sunday of October 01:00 UTC.
+            let march_last_day = last_sunday_of_month(year, 3);
+            let oct_last_day = last_sunday_of_month(year, 10);
+            let start_utc = march_last_day * 86_400 + 3_600;
+            let end_utc = oct_last_day * 86_400 + 3_600;
+            unix_secs >= start_utc && unix_secs < end_utc
+        }
+    };
+    let offset = if is_dst { std_secs + 3_600 } else { std_secs };
+    Some(local_instant_with_offset(unix_secs, offset))
+}
+
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let m = i64::from(month);
+    let d = i64::from(day);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    (y + i64::from(m <= 2), m as u32, d as u32)
+}
+
+fn nth_sunday_of_month(year: i64, month: u32, nth: i64) -> i64 {
+    let first = days_from_civil(year, month, 1);
+    // 1970-01-01 was Thursday (dow 4 when Sun=0..Sat=6).
+    let dow = (first + 4).rem_euclid(7);
+    let offset = (7 - dow).rem_euclid(7);
+    first + offset + (nth - 1) * 7
+}
+
+fn last_sunday_of_month(year: i64, month: u32) -> i64 {
+    // Both March and October have 31 days.
+    let last = days_from_civil(year, month, 31);
+    let dow = (last + 4).rem_euclid(7);
+    last - dow
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -437,5 +520,53 @@ mod tests {
             }
             other => panic!("expected override, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn resolves_us_and_eu_dst_transitions_without_manual_offsets() {
+        let kids = pid("kids");
+        let bedtime = vec![ScheduleRule {
+            id: "bedtime".to_owned(),
+            profile_id: kids.clone(),
+            action: Action::Block,
+            window: TimeWindow::new(DaySet::Daily, 21, 0, 7, 0).unwrap(),
+        }];
+
+        // America/Chicago spring-forward 2026-03-08 (2nd Sunday of March, 02:00 CST -> 03:00 CDT).
+        // 2026-03-08 07:59:00 UTC = 01:59 CST (offset -21600)
+        // 2026-03-08 08:00:00 UTC = 03:00 CDT (offset -18000)
+        let before_us = local_instant_in_timezone(1_772_956_740, "America/Chicago").unwrap();
+        let after_us = local_instant_in_timezone(1_772_956_800, "America/Chicago").unwrap();
+        assert_eq!(before_us.utc_offset_secs, -6 * 3600);
+        assert_eq!((before_us.hour, before_us.minute), (1, 59));
+        assert_eq!(after_us.utc_offset_secs, -5 * 3600);
+        assert_eq!((after_us.hour, after_us.minute), (3, 0));
+
+        // America/Chicago fall-back 2026-11-01 (1st Sunday of November, 02:00 CDT -> 01:00 CST).
+        // 2026-11-01 06:59:00 UTC = 01:59 CDT (offset -18000)
+        // 2026-11-01 07:00:00 UTC = 01:00 CST (offset -21600)
+        let before_fb = local_instant_in_timezone(1_793_516_340, "America/Chicago").unwrap();
+        let after_fb = local_instant_in_timezone(1_793_516_400, "America/Chicago").unwrap();
+        assert_eq!(before_fb.utc_offset_secs, -5 * 3600);
+        assert_eq!((before_fb.hour, before_fb.minute), (1, 59));
+        assert_eq!(after_fb.utc_offset_secs, -6 * 3600);
+        assert_eq!((after_fb.hour, after_fb.minute), (1, 0));
+
+        // Bedtime stays anchored at 21:00 local time in both winter (CST) and summer (CDT).
+        // Winter: 2026-01-15 03:00:00 UTC = 2026-01-14 21:00 CST
+        let winter_2100 = local_instant_in_timezone(1_768_446_000, "America/Chicago").unwrap();
+        assert_eq!((winter_2100.hour, winter_2100.minute), (21, 0));
+        assert!(evaluate_schedule(&kids, &winter_2100, &[], &bedtime).is_some());
+        // Summer: 2026-07-15 02:00:00 UTC = 2026-07-14 21:00 CDT
+        let summer_2100 = local_instant_in_timezone(1_784_080_800, "America/Chicago").unwrap();
+        assert_eq!((summer_2100.hour, summer_2100.minute), (21, 0));
+        assert!(evaluate_schedule(&kids, &summer_2100, &[], &bedtime).is_some());
+
+        // Europe/London spring-forward 2026-03-29 01:00 UTC (GMT -> BST).
+        let eu_before = local_instant_in_timezone(1_774_745_940, "Europe/London").unwrap();
+        let eu_after = local_instant_in_timezone(1_774_746_000, "Europe/London").unwrap();
+        assert_eq!(eu_before.utc_offset_secs, 0);
+        assert_eq!(eu_after.utc_offset_secs, 3600);
+        assert!(local_instant_in_timezone(0, "Invalid/Zone").is_none());
     }
 }

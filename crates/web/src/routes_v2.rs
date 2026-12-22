@@ -4636,6 +4636,7 @@ struct WizardTemplate {
     protection_incomplete: bool,
     feed_count: usize,
     stale_feed_count: usize,
+    last_feed_update_label: String,
     in_desktop_app: bool,
     has_allowed_lookup: bool,
     has_blocked_lookup: bool,
@@ -4751,7 +4752,7 @@ pub(crate) async fn wizard_page(
         })
         .unwrap_or(0);
     let now_u64 = state.wall_clock.unix_secs().max(0) as u64;
-    let (feed_count, stale_feed_count) = state
+    let (feed_count, stale_feed_count, last_feed_update_unix) = state
         .store
         .lock()
         .ok()
@@ -4766,9 +4767,15 @@ pub(crate) async fn wizard_page(
                 .iter()
                 .filter(|f| f.enabled && f.is_stale(now_u64))
                 .count();
-            (list.len(), stale)
+            let last_ok = latest_security_feed_success_unix(&list);
+            (list.len(), stale, last_ok)
         })
-        .unwrap_or((0, 0));
+        .unwrap_or((0, 0, 0));
+    let last_feed_update_label = if last_feed_update_unix > 0 {
+        format_relative_age(last_feed_update_unix as i64, state.wall_clock.unix_secs())
+    } else {
+        "Never".to_owned()
+    };
     let protection_incomplete = active_security_lists == 0 && protective_upstream.is_none();
     let in_desktop_app = crate::is_desktop_app_request(&headers);
     let (has_allowed_lookup, has_blocked_lookup) = state
@@ -4799,6 +4806,7 @@ pub(crate) async fn wizard_page(
             protection_incomplete,
             feed_count,
             stale_feed_count,
+            last_feed_update_label,
             in_desktop_app,
             has_allowed_lookup,
             has_blocked_lookup,
@@ -6593,6 +6601,48 @@ pub(crate) async fn refresh_due_feeds_once_async(state: &WebState) {
     for id in due_ids {
         let _ = refresh_one_feed(state, &id).await;
     }
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct RefreshAllFeedsForm {
+    csrf_token: String,
+    #[serde(default)]
+    return_to: String,
+}
+
+pub(crate) async fn refresh_all_feeds_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<RefreshAllFeedsForm>,
+) -> Response {
+    if let Err(resp) = validate_mutation(&state, &headers, &form.csrf_token) {
+        return resp;
+    }
+    let feeds = state
+        .store
+        .lock()
+        .ok()
+        .and_then(|s| {
+            s.get_setting(crate::security_store::THREAT_FEEDS_SETTING)
+                .ok()
+                .flatten()
+        })
+        .map(|r| crate::security_store::deserialize_feed_sources(&r))
+        .unwrap_or_default();
+    let enabled_ids: Vec<String> = feeds
+        .into_iter()
+        .filter(|f| f.enabled)
+        .map(|f| f.id)
+        .collect();
+    for id in enabled_ids {
+        let _ = refresh_one_feed(&state, &id).await;
+    }
+    let dest = match form.return_to.trim() {
+        "/" => "/",
+        "/wizard?step=3" => "/wizard?step=3",
+        _ => "/lists",
+    };
+    Redirect::to(dest).into_response()
 }
 
 pub(crate) async fn refresh_feed_submit(

@@ -756,6 +756,10 @@ pub fn build_router(state: Arc<WebState>) -> Router {
             post(routes_v2::toggle_catalog_pack_submit),
         )
         .route("/lists/feeds/refresh", post(routes_v2::refresh_feed_submit))
+        .route(
+            "/lists/feeds/refresh-all",
+            post(routes_v2::refresh_all_feeds_submit),
+        )
         .route("/lists/feeds/delete", post(routes_v2::delete_feed_submit))
         .route(
             "/security/exceptions",
@@ -6112,5 +6116,126 @@ mod tests {
         dns_handle.shutdown();
         dns_task.abort();
         up_task.abort();
+    }
+
+    #[tokio::test]
+    async fn wizard_step3_refresh_keeps_valid_list_on_failure_and_retries() {
+        use kaaval_core::DomainName;
+        use kaaval_policy::lists::{ListCategory, ListMetadata, ManagedList, ThreatFeedSource};
+
+        let dir = std::env::temp_dir().join(format!(
+            "kaaval-nk915-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let feed_file = dir.join("threat.txt");
+        let feed_url = format!("file://{}", feed_file.display());
+
+        let mut store = Store::open_in_memory().unwrap();
+        let mut initial = ManagedList::new();
+        initial
+            .try_import(
+                ListMetadata {
+                    id: "sec-wizard".to_owned(),
+                    category: ListCategory::Malware,
+                    source_name: "test".to_owned(),
+                    version: 1,
+                    license: "MIT".to_owned(),
+                    updated_at_unix: 100,
+                    max_age_secs: 60,
+                },
+                "keep-me.example\n",
+                Vec::new(),
+            )
+            .unwrap();
+        let mut lists = std::collections::BTreeMap::new();
+        lists.insert("sec-wizard".to_owned(), initial);
+        store
+            .set_setting(
+                security_store::IMPORTED_LISTS_SETTING,
+                &security_store::serialize_lists(&lists),
+            )
+            .unwrap();
+        store
+            .set_setting(
+                security_store::THREAT_FEEDS_SETTING,
+                &security_store::serialize_feed_sources(&[ThreatFeedSource {
+                    id: "sec-wizard".to_owned(),
+                    display_name: "Wizard Feed".to_owned(),
+                    category: ListCategory::Malware,
+                    license: "MIT".to_owned(),
+                    url: feed_url,
+                    expected_sha256: None,
+                    refresh_interval_secs: 60,
+                    max_age_secs: 60,
+                    min_domains: 1,
+                    enabled: true,
+                    last_success_unix: 100,
+                    last_error: None,
+                    ca_cert_path: None,
+                    bearer_token_env: None,
+                }]),
+            )
+            .unwrap();
+
+        let state = Arc::new(WebState::new(store, DEFAULT_SESSION_TTL, false));
+        state.reset_admin_password("admin-password-1234").unwrap();
+        let session = state.sessions.lock().unwrap().create(state.clock.now());
+        let cookie = format!("{}={}", auth::SESSION_COOKIE_NAME, session.id);
+        let csrf = session.csrf_token;
+        let app = build_router(Arc::clone(&state));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let refresh_from_wizard = || {
+            let body = format!("csrf_token={csrf}&return_to=%2Fwizard%3Fstep%3D3");
+            let c = cookie.clone();
+            async move {
+                raw_http(
+                    addr,
+                    &format!(
+                        "POST /lists/feeds/refresh-all HTTP/1.1\r\nHost: {addr}\r\nCookie: {c}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    ),
+                )
+                .await
+            }
+        };
+
+        // Step 3 shows retry control and stale badge.
+        let s3 = raw_http(
+            addr,
+            &format!("GET /wizard?step=3 HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(s3.contains("Retry threat feeds now"));
+        assert!(s3.contains("Last successful update:"));
+
+        // Refresh fails (file missing) -> redirects back and previous valid list stays active!
+        let fail_resp = refresh_from_wizard().await;
+        assert!(fail_resp.starts_with("HTTP/1.1 303"));
+        assert!(fail_resp.contains("location: /wizard?step=3"));
+        assert!(state.lists.lock().unwrap()["sec-wizard"]
+            .active()
+            .unwrap()
+            .matches(&DomainName::parse("keep-me.example").unwrap()));
+
+        // Create valid feed file and retry -> new domain activated!
+        std::fs::write(&feed_file, "fresh-block.example\n").unwrap();
+        let ok_resp = refresh_from_wizard().await;
+        assert!(ok_resp.starts_with("HTTP/1.1 303"));
+        assert!(state.lists.lock().unwrap()["sec-wizard"]
+            .active()
+            .unwrap()
+            .matches(&DomainName::parse("fresh-block.example").unwrap()));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

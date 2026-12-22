@@ -110,9 +110,16 @@
     <strong>Household threat protection active:</strong> {{ active_security_lists }} local security list(s) active{% if let Some(lbl) = protective_upstream %} | Upstream: {{ lbl }}{% endif %}.
   </div>
   {% endif %}
-  <p>Registered threat feeds: <strong>{{ feed_count }}</strong>{% if stale_feed_count > 0 %} (<span class="badge badge-warn">{{ stale_feed_count }} stale</span>){% endif %}.</p>
+  <p>Registered threat feeds: <strong>{{ feed_count }}</strong>{% if stale_feed_count > 0 %} (<span class="badge badge-warn">{{ stale_feed_count }} stale</span>){% endif %} | Last successful update: <strong>{{ last_feed_update_label }}</strong>.</p>
   <p class="hint">External protective DNS providers receive allowed domain lookups only when configured by you. Kaaval never enables cloud telemetry or TLS interception.</p>
   <div class="actions-row">
+    {% if feed_count > 0 %}
+    <form class="inline-form" method="post" action="/lists/feeds/refresh-all">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="return_to" value="/wizard?step=3">
+      <button class="btn btn-primary" type="submit">Retry threat feeds now</button>
+    </form>
+    {% endif %}
     <a class="btn btn-secondary" href="/lists">Manage lists and threat feeds</a>
     <a class="btn btn-secondary" href="/status#protective-dns">View upstream presets</a>
   </div>

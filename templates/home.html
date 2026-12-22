@@ -68,6 +68,13 @@
       {% endif %}
     </p>
     <div class="capability-card-foot">
+      {% if stale_feed_count > 0 %}
+      <form class="inline-form" method="post" action="/lists/feeds/refresh-all">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="return_to" value="/">
+        <button class="btn btn-primary btn-sm" type="submit">Retry threat feeds</button>
+      </form>
+      {% endif %}
       <a class="btn btn-secondary btn-sm" href="/lists">Manage security</a>
     </div>
   </section>
