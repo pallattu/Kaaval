@@ -51,6 +51,26 @@ pub fn load_tls_config(cert_path: &Path, key_path: &Path) -> Result<Arc<ServerCo
     Ok(Arc::new(config))
 }
 
+/// Compute the lowercase hex SHA-256 fingerprint of the leaf TLS certificate (DER bytes).
+/// Used for QR-code certificate pinning with mobile companion apps (`NK-1029`).
+pub fn cert_sha256_fingerprint(cert_path: &Path) -> Result<String, String> {
+    let mut iter = CertificateDer::pem_file_iter(cert_path).map_err(|e| {
+        format!(
+            "failed to read TLS certificate '{}': {e}",
+            cert_path.display()
+        )
+    })?;
+    let Some(first) = iter.next() else {
+        return Err(format!(
+            "TLS certificate file '{}' contains no certificates",
+            cert_path.display()
+        ));
+    };
+    let cert =
+        first.map_err(|e| format!("invalid PEM certificate '{}': {e}", cert_path.display()))?;
+    Ok(kaaval_signatures::sha256_hex(cert.as_ref()))
+}
+
 /// Serve the dashboard router over HTTPS (TLS 1.2/1.3) on an already-bound listener.
 pub async fn serve_tls_listener(
     listener: TcpListener,
@@ -87,5 +107,21 @@ mod tests {
         let missing_key = Path::new("/nonexistent/kaaval-test-key.pem");
         let err = load_tls_config(missing_cert, missing_key).unwrap_err();
         assert!(err.contains("failed to read TLS certificate"), "{err}");
+    }
+
+    #[test]
+    fn cert_sha256_fingerprint_hashes_leaf_der_bytes() {
+        let dir = std::env::temp_dir().join(format!("kaaval-tls-fp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cert_path = dir.join("cert.pem");
+        // Synthetic DER payload ("hello") base64-encoded as a PEM CERTIFICATE block.
+        std::fs::write(
+            &cert_path,
+            "-----BEGIN CERTIFICATE-----\naGVsbG8=\n-----END CERTIFICATE-----\n",
+        )
+        .unwrap();
+        let fp = cert_sha256_fingerprint(&cert_path).unwrap();
+        assert_eq!(fp, kaaval_signatures::sha256_hex(b"hello"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

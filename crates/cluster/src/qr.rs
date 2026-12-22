@@ -1,7 +1,8 @@
-//! Pure-Rust zero-dependency SVG QR code encoder (`NK-926`).
+//! Pure-Rust zero-dependency SVG QR code encoder (`NK-926`, `NK-1027`).
 //!
-//! Implements ISO/IEC 18004 Byte mode, Versions 1 through 4, Error Correction
-//! Level L (up to 78 UTF-8 bytes, sufficient for `kaaval://pair?...` invites).
+//! Implements ISO/IEC 18004 Byte mode, Versions 1 through 6, Error Correction
+//! Level L (up to 134 UTF-8 bytes, sufficient for `kaaval://pair?...` invites
+//! carrying a full host:port, SHA-256 TLS fingerprint, and single-use code).
 
 /// Rendered QR matrix with dark modules marked `true`.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -42,51 +43,75 @@ struct VersionSpec {
     version: usize,
     size: usize,
     data_bytes: usize,
-    ecc_bytes: usize,
+    ecc_bytes_per_block: usize,
+    blocks: usize,
     align_center: Option<usize>,
 }
+
+/// Maximum Byte-mode payload length supported across Versions 1 through 6 ECC-L.
+pub const MAX_QR_PAYLOAD_BYTES: usize = 134;
 
 const SPECS: &[VersionSpec] = &[
     VersionSpec {
         version: 1,
         size: 21,
         data_bytes: 19,
-        ecc_bytes: 7,
+        ecc_bytes_per_block: 7,
+        blocks: 1,
         align_center: None,
     },
     VersionSpec {
         version: 2,
         size: 25,
         data_bytes: 34,
-        ecc_bytes: 10,
+        ecc_bytes_per_block: 10,
+        blocks: 1,
         align_center: Some(18),
     },
     VersionSpec {
         version: 3,
         size: 29,
         data_bytes: 55,
-        ecc_bytes: 15,
+        ecc_bytes_per_block: 15,
+        blocks: 1,
         align_center: Some(22),
     },
     VersionSpec {
         version: 4,
         size: 33,
         data_bytes: 80,
-        ecc_bytes: 20,
+        ecc_bytes_per_block: 20,
+        blocks: 1,
         align_center: Some(26),
+    },
+    VersionSpec {
+        version: 5,
+        size: 37,
+        data_bytes: 108,
+        ecc_bytes_per_block: 26,
+        blocks: 1,
+        align_center: Some(30),
+    },
+    VersionSpec {
+        version: 6,
+        size: 41,
+        data_bytes: 136,
+        ecc_bytes_per_block: 18,
+        blocks: 2,
+        align_center: Some(34),
     },
 ];
 
 /// Format bits for ECC Level L (`01`), mask pattern `0` (`000`), BCH(15,5) XOR `0x5412`.
 const FORMAT_BITS_L_MASK0: u16 = 0x77C4;
 
-/// Encode `payload` (1..=78 bytes) into a QR matrix using Byte mode, ECC-L, mask 0.
+/// Encode `payload` (1..=134 bytes) into a QR matrix using Byte mode, ECC-L, mask 0.
 pub fn encode_qr(payload: &[u8]) -> Result<QrMatrix, &'static str> {
     if payload.is_empty() {
         return Err("QR payload must not be empty");
     }
     let Some(spec) = SPECS.iter().find(|s| payload.len() + 2 <= s.data_bytes) else {
-        return Err("QR payload exceeds 78-byte limit (Versions 1-4 ECC-L)");
+        return Err("QR payload exceeds 134-byte limit (Versions 1-6 ECC-L)");
     };
 
     // 1. Build bit stream: Byte mode (0100), 8-bit length, payload, terminator, pad bytes.
@@ -117,10 +142,26 @@ pub fn encode_qr(payload: &[u8]) -> Result<QrMatrix, &'static str> {
         pad_idx += 1;
     }
 
-    // 2. Append Reed-Solomon ECC codewords over GF(256) with primitive polynomial 0x11d.
-    let ecc = rs_remainder(&data, spec.ecc_bytes);
-    let mut all_codewords = data;
-    all_codewords.extend_from_slice(&ecc);
+    // 2. Split into equal ECC blocks, compute Reed-Solomon remainders over GF(256), and interleave.
+    let block_data_len = spec.data_bytes / spec.blocks;
+    let mut data_blocks = Vec::with_capacity(spec.blocks);
+    let mut ecc_blocks = Vec::with_capacity(spec.blocks);
+    for chunk in data.chunks(block_data_len) {
+        ecc_blocks.push(rs_remainder(chunk, spec.ecc_bytes_per_block));
+        data_blocks.push(chunk);
+    }
+    let mut all_codewords =
+        Vec::with_capacity(spec.data_bytes + spec.ecc_bytes_per_block * spec.blocks);
+    for i in 0..block_data_len {
+        for block in &data_blocks {
+            all_codewords.push(block[i]);
+        }
+    }
+    for i in 0..spec.ecc_bytes_per_block {
+        for block in &ecc_blocks {
+            all_codewords.push(block[i]);
+        }
+    }
 
     // 3. Lay out fixed function patterns.
     let n = spec.size;
@@ -302,7 +343,19 @@ mod tests {
     #[test]
     fn encodes_pairing_invite_to_valid_svg_and_checks_boundaries() {
         assert!(encode_qr(b"").is_err());
-        assert!(encode_qr(&[b'x'; 79]).is_err());
+        assert!(encode_qr(&[b'x'; MAX_QR_PAYLOAD_BYTES + 1]).is_err());
+
+        // Version 5-L (80 bytes, single block) and Version 6-L (134 bytes, 2 interleaved blocks).
+        let v5 = encode_qr(&[b'a'; 80]).unwrap();
+        assert_eq!(v5.version, 5);
+        assert_eq!(v5.size, 37);
+        assert!(v5.get(30, 30)); // Alignment center is dark.
+
+        let v6 = encode_qr(&[b'b'; MAX_QR_PAYLOAD_BYTES]).unwrap();
+        assert_eq!(v6.version, 6);
+        assert_eq!(v6.size, 41);
+        assert!(v6.get(34, 34)); // Alignment center is dark.
+        assert!(v6.get(8, v6.size - 8)); // Dark module.
 
         let invite = b"kaaval://pair?c=482-910&h=deadbeef";
         let qr = encode_qr(invite).unwrap();

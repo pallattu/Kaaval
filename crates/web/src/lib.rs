@@ -4,6 +4,7 @@ mod auth;
 mod diagnostics;
 pub mod feed_catalog;
 pub mod https_feed;
+pub mod mobile_api;
 pub mod passkeys;
 mod peer_api;
 mod routes_v2;
@@ -34,8 +35,9 @@ use kaaval_storage::Store;
 
 pub use auth::{
     clear_session_cookie_header, constant_time_eq, extract_session_cookie, hash_password,
-    origin_matches_host, random_token_hex, session_cookie_header, verify_password, Session,
-    SessionStore, ADMIN_HASH_SETTING, MIN_PASSWORD_LEN, SESSION_COOKIE_NAME,
+    hash_session_token, origin_matches_host, random_token_hex, session_cookie_header,
+    verify_password, Session, SessionStore, ADMIN_HASH_SETTING, MIN_PASSWORD_LEN,
+    SESSION_COOKIE_NAME,
 };
 pub use diagnostics::{DiagnosticEvent, DiagnosticsStore, MAX_RETENTION_DAYS};
 pub use routes_v2::{upstream_preset_servers, UPSTREAM_PRESET_SETTING};
@@ -174,6 +176,7 @@ pub struct WebState {
     pub endpoint_scan_in_progress: Arc<std::sync::atomic::AtomicBool>,
     pub endpoint_scan_cancel: Arc<std::sync::atomic::AtomicBool>,
     pub secure_cookies: bool,
+    pub tls_cert_path: Option<std::path::PathBuf>,
 }
 
 /// Complete, validated runtime policy bundle shared by CLI startup, reload,
@@ -359,6 +362,7 @@ impl WebState {
                     endpoint_scan_in_progress: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                     endpoint_scan_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                     secure_cookies,
+                    tls_cert_path: None,
                 };
             }
         };
@@ -385,7 +389,14 @@ impl WebState {
             endpoint_scan_in_progress: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             endpoint_scan_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             secure_cookies,
+            tls_cert_path: None,
         }
+    }
+
+    /// Record the active LAN TLS certificate path so `/status` can display its SHA-256 fingerprint.
+    pub fn with_tls_cert_path(mut self, path: Option<std::path::PathBuf>) -> Self {
+        self.tls_cert_path = path;
+        self
     }
 
     /// Override the network scanner (used in offline tests).
@@ -894,6 +905,21 @@ pub fn build_router(state: Arc<WebState>) -> Router {
         .route("/passkeys/revoke", post(passkey_revoke_submit))
         .route("/enroll/issue", post(enroll_issue_submit))
         .route("/enroll/revoke", post(enroll_revoke_submit))
+        .route("/status/mobile-pair/issue", post(mobile_pair_issue_submit))
+        .route(
+            "/status/mobile-pair/revoke",
+            post(mobile_pair_revoke_submit),
+        )
+        .route("/api/admin/pair", post(mobile_api::pair_redeem_handler))
+        .route(
+            "/api/mobile/summary",
+            get(mobile_api::mobile_summary_handler),
+        )
+        .route("/api/mobile/pause", post(mobile_api::mobile_pause_handler))
+        .route(
+            "/api/mobile/session",
+            post(mobile_api::mobile_session_handler),
+        )
         .route("/backup/download", get(routes_v2::backup_download_handler))
         .route("/backup/restore", post(routes_v2::backup_restore_submit))
         .route("/api/peer/status", get(peer_api::peer_status_handler))
@@ -1111,6 +1137,12 @@ struct EnrolledDeviceRow {
     revoked: bool,
 }
 
+struct PairedPhoneRow {
+    device_id: String,
+    label: String,
+    revoked: bool,
+}
+
 #[derive(Template)]
 #[template(path = "status.html")]
 struct StatusTemplate {
@@ -1144,6 +1176,11 @@ struct StatusTemplate {
     passkey_host_eligible: bool,
     passkeys: Vec<PasskeyRow>,
     enrolled_devices: Vec<EnrolledDeviceRow>,
+    paired_phones: Vec<PairedPhoneRow>,
+    mobile_tls_fingerprint: Option<String>,
+    pairing_code: Option<String>,
+    pairing_uri: Option<String>,
+    pairing_qr_svg: Option<String>,
     has_recovery_code: bool,
     in_desktop_app: bool,
     flash: Option<String>,
@@ -1158,6 +1195,17 @@ struct EnrollIssueForm {
 
 #[derive(serde::Deserialize)]
 struct EnrollRevokeForm {
+    csrf_token: String,
+    device_id: String,
+}
+
+#[derive(serde::Deserialize)]
+struct MobilePairIssueForm {
+    csrf_token: String,
+}
+
+#[derive(serde::Deserialize)]
+struct MobilePairRevokeForm {
     csrf_token: String,
     device_id: String,
 }
@@ -2199,6 +2247,26 @@ fn render_status_page(
     flash: Option<String>,
     error: Option<String>,
 ) -> Response {
+    render_status_page_with_qr(
+        state,
+        session,
+        request_host,
+        in_desktop_app,
+        flash,
+        error,
+        None,
+    )
+}
+
+fn render_status_page_with_qr(
+    state: &WebState,
+    session: &Session,
+    request_host: &str,
+    in_desktop_app: bool,
+    flash: Option<String>,
+    error: Option<String>,
+    issued_qr: Option<mobile_api::IssuedPairingQr>,
+) -> Response {
     let metrics = state.metrics();
     let revision = state
         .store
@@ -2350,6 +2418,20 @@ fn render_status_page(
             revoked: d.revoked,
         })
         .collect();
+    let paired_phones: Vec<PairedPhoneRow> = mobile_api::load_pairing_registry(state)
+        .list_devices()
+        .into_iter()
+        .map(|d| PairedPhoneRow {
+            device_id: d.device_id.clone(),
+            label: d.label.clone(),
+            revoked: d.revoked,
+        })
+        .collect();
+    let mobile_tls_fingerprint = mobile_api::active_tls_fingerprint(state);
+    let (pairing_code, pairing_uri, pairing_qr_svg) = match issued_qr {
+        Some(q) => (Some(q.code), q.pairing_uri, q.qr_svg),
+        None => (None, None, None),
+    };
 
     let recent_health = metrics.recent_upstream_health_at(
         state.wall_clock.unix_secs(),
@@ -2407,6 +2489,11 @@ fn render_status_page(
             passkey_host_eligible,
             passkeys: passkeys_list,
             enrolled_devices,
+            paired_phones,
+            mobile_tls_fingerprint,
+            pairing_code,
+            pairing_uri,
+            pairing_qr_svg,
             has_recovery_code,
             in_desktop_app,
             flash,
@@ -2500,6 +2587,80 @@ async fn enroll_revoke_submit(
             in_desktop,
             None,
             Some("Device not found.".to_owned()),
+        )
+    }
+}
+
+async fn mobile_pair_issue_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<MobilePairIssueForm>,
+) -> Response {
+    let session = match validate_mutation(&state, &headers, &form.csrf_token) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("localhost");
+    let in_desktop = is_desktop_app_request(&headers);
+    let issued = mobile_api::issue_mobile_pairing_qr(&state, host);
+    let flash = if issued.qr_svg.is_some() {
+        format!(
+            "Single-use phone pairing code generated (expires in 10 minutes): {}",
+            issued.code
+        )
+    } else {
+        format!(
+            "Single-use phone pairing code generated (expires in 10 minutes): {}. Configure LAN HTTPS (web_tls_cert/web_tls_key) to render a pinned QR code.",
+            issued.code
+        )
+    };
+    render_status_page_with_qr(
+        &state,
+        &session,
+        host,
+        in_desktop,
+        Some(flash),
+        None,
+        Some(issued),
+    )
+}
+
+async fn mobile_pair_revoke_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<MobilePairRevokeForm>,
+) -> Response {
+    let session = match validate_mutation(&state, &headers, &form.csrf_token) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("localhost");
+    let in_desktop = is_desktop_app_request(&headers);
+    let mut reg = mobile_api::load_pairing_registry(&state);
+    if reg.revoke(form.device_id.trim()) {
+        mobile_api::save_pairing_registry(&state, &reg);
+        render_status_page(
+            &state,
+            &session,
+            host,
+            in_desktop,
+            Some("Paired phone revoked immediately.".to_owned()),
+            None,
+        )
+    } else {
+        render_status_page(
+            &state,
+            &session,
+            host,
+            in_desktop,
+            None,
+            Some("Paired phone not found.".to_owned()),
         )
     }
 }

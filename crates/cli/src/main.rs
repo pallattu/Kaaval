@@ -644,7 +644,8 @@ fn run_start(config_path: &Path) -> ExitCode {
                     Arc::new(SystemClock),
                     None,
                 )
-                .with_endpoint_dir(
+                .with_tls_cert_path(web_tls_cert.clone())
+            .with_endpoint_dir(
                     db_path
                         .parent()
                         .unwrap_or_else(|| Path::new("."))
@@ -720,6 +721,7 @@ fn run_start(config_path: &Path) -> ExitCode {
                 Some(handle.clone()),
             )
             .with_profile_resolver(profile_resolver.clone())
+            .with_tls_cert_path(web_tls_cert.clone())
             .with_endpoint_dir(
                 db_path
                     .parent()

@@ -294,4 +294,60 @@
   </div>
   {% endif %}
 </section>
+
+<section class="panel" id="mobile-pairing">
+  <h2 id="mobile-pairing-heading">Pair a phone (iOS &amp; Android companion)</h2>
+  <p class="hint">
+    Pairing a phone gives it revocable administration access on your home Wi-Fi without enrolling it as a DNS resolver.
+    {% if let Some(fp) = mobile_tls_fingerprint %}
+    Active TLS certificate fingerprint: <code>{{ fp }}</code>
+    {% else %}
+    LAN HTTPS is not configured yet (<code>web_tls_cert</code> / <code>web_tls_key</code>); enable it before pairing over Wi-Fi so the phone can pin this host's certificate.
+    {% endif %}
+  </p>
+  <form method="post" action="/status/mobile-pair/issue" class="inline-form spacer-top">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button class="btn btn-secondary btn-sm" type="submit">Generate phone pairing QR</button>
+  </form>
+  {% if let Some(code) = pairing_code %}
+  <div class="spacer-top">
+    <p>Single-use pairing code (10-minute expiry): <code>{{ code }}</code></p>
+    {% if let Some(svg) = pairing_qr_svg %}
+    <div class="qr-box">{{ svg|safe }}</div>
+    {% endif %}
+    {% if let Some(uri) = pairing_uri %}
+    <p class="hint">URI: <code>{{ uri }}</code></p>
+    {% endif %}
+  </div>
+  {% endif %}
+  {% if paired_phones.is_empty() %}
+  <p class="hint spacer-top">No phones are paired yet.</p>
+  {% else %}
+  <div class="table-wrap spacer-top">
+    <table aria-labelledby="mobile-pairing-heading">
+      <thead>
+        <tr><th scope="col">Label</th><th scope="col">Device ID</th><th scope="col">Status</th><th scope="col">Action</th></tr>
+      </thead>
+      <tbody>
+        {% for phone in paired_phones %}
+        <tr>
+          <td>{{ phone.label }}</td>
+          <td><code>{{ phone.device_id }}</code></td>
+          <td>{% if phone.revoked %}<span class="badge badge-block">Revoked</span>{% else %}<span class="badge badge-allow">Active</span>{% endif %}</td>
+          <td>
+            {% if !phone.revoked %}
+            <form method="post" action="/status/mobile-pair/revoke">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="device_id" value="{{ phone.device_id }}">
+              <button class="btn btn-danger btn-sm" type="submit">Revoke</button>
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
 {% endblock %}

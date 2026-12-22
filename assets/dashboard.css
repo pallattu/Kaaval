@@ -1362,3 +1362,18 @@ details.confirm-inline[open] .confirm-box {
     animation: none;
   }
 }
+
+.qr-box {
+  display: inline-block;
+  padding: 0.75rem;
+  border-radius: 0.5rem;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  margin-block: 0.5rem;
+}
+
+.qr-box svg {
+  display: block;
+  max-inline-size: 100%;
+  block-size: auto;
+}
