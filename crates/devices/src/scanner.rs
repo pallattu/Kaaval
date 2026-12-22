@@ -9,6 +9,12 @@
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
+#[cfg(any(
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "linux"
+))]
 use std::process::Command;
 use std::sync::mpsc;
 use std::thread;
@@ -550,6 +556,7 @@ fn enrich_mdns_names(devices: &mut [DiscoveredDevice]) {
 }
 
 /// Parse reverse-hostname output from `dscacheutil` (macOS) or `avahi-resolve`/`getent` (Linux).
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 pub fn parse_os_hostname_output(raw: &str) -> Option<String> {
     for line in raw.lines() {
         let trimmed = line.trim();
@@ -580,6 +587,7 @@ pub fn parse_os_hostname_output(raw: &str) -> Option<String> {
     None
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 fn is_valid_lan_hostname(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 253

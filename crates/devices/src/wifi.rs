@@ -1,6 +1,12 @@
 //! Active network subnet detection and cross-platform Wi-Fi network listing.
 
 use std::net::Ipv4Addr;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "linux"
+))]
 use std::process::Command;
 
 /// A Wi-Fi network entry discovered via OS tooling (primarily Linux `nmcli`).
@@ -213,6 +219,7 @@ fn detect_interface_and_prefix(local_ip: Ipv4Addr) -> (Option<String>, Option<u8
         target_os = "linux"
     )))]
     {
+        let _ = local_ip;
         (None, None)
     }
 }

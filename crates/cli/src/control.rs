@@ -118,7 +118,12 @@ pub async fn serve_control(listener: ControlListener, state: Arc<ControlState>) 
         let command = raw.trim().to_owned();
         #[cfg(not(unix))]
         let command = match raw.trim().split_once(char::is_whitespace) {
-            Some((tok, cmd)) if kaaval_web::constant_time_eq(tok.trim(), &listener.token) => {
+            Some((tok, cmd))
+                if kaaval_web::constant_time_eq(
+                    tok.trim().as_bytes(),
+                    listener.token.as_bytes(),
+                ) =>
+            {
                 cmd.trim().to_owned()
             }
             _ => {

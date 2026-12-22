@@ -8034,6 +8034,7 @@ fn summarize_activity(
     (top(blocked_counts), top(allowed_counts), device_summaries)
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn parse_wifi_handoff(raw: &str) -> Vec<WifiRow> {
     raw.lines()
         .filter_map(|line| {
