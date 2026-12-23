@@ -4253,6 +4253,8 @@ struct DeviceDetailTemplate {
     total_count: usize,
     blocked_pct: usize,
     top_domains: Vec<DomainCount>,
+    telemetry_hits: usize,
+    telemetry_domains: Vec<DomainCount>,
     recent: Vec<ActivityRow>,
     flash: Option<String>,
     error: Option<String>,
@@ -4349,6 +4351,16 @@ fn render_device_detail(
     top_domains.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.domain.cmp(&b.domain)));
     top_domains.truncate(8);
 
+    let observed_list: Vec<String> = raw_entries.iter().map(|e| e.domain.clone()).collect();
+    let telemetry = kaaval_devices::summarize_iot_telemetry(&observed_list);
+    let telemetry_hits = telemetry.telemetry_hits;
+    let telemetry_domains: Vec<DomainCount> = telemetry
+        .matched_domains
+        .into_iter()
+        .take(6)
+        .map(|(domain, count)| DomainCount { domain, count })
+        .collect();
+
     let profile_id = dev
         .profile_id
         .as_ref()
@@ -4438,6 +4450,8 @@ fn render_device_detail(
             total_count,
             blocked_pct,
             top_domains,
+            telemetry_hits,
+            telemetry_domains,
             recent,
             flash,
             error,

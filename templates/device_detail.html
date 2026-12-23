@@ -89,6 +89,18 @@
   </div>
 </section>
 
+{% if telemetry_hits > 0 %}
+<section class="panel">
+  <h2>Smart-TV &amp; IoT telemetry summary</h2>
+  <p class="hint">Observed <strong>{{ telemetry_hits }}</strong> lookup(s) to known Smart-TV or IoT telemetry/ACR endpoints. Enable the optional <strong>Smart-TV &amp; IoT Telemetry</strong> pack on <a href="/lists">Blocklists</a> to reduce phone-home traffic.</p>
+  <ul>
+    {% for d in telemetry_domains %}
+    <li><code>{{ d.domain }}</code> ({{ d.count }} hits)</li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
 {% if !top_domains.is_empty() %}
 <section class="panel">
   <h2>Top domains and smart-device allowlist review</h2>

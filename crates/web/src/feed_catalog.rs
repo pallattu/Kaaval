@@ -82,6 +82,16 @@ pub const CURATED_PROTECTION_PACKS: &[CuratedPack] = &[
         min_domains: 100,
         recommended: false,
     },
+    CuratedPack {
+        id: "smart-tv-telemetry",
+        display_name: "Smart-TV & IoT Telemetry",
+        description: "Optional blocklist reducing Smart-TV ACR tracking and IoT phone-home metrics.",
+        category: ListCategory::MaliciousDomains,
+        license: "GPL-3.0-or-later",
+        url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/domains/native.samsung.txt",
+        min_domains: 20,
+        recommended: false,
+    },
 ];
 
 /// Look up a curated pack by its stable ID.

@@ -15,7 +15,58 @@ const MAX_BANNER_BYTES: usize = 256;
 const MAX_HTTP_HEAD_BYTES: usize = 1024;
 const MAX_UPNP_DESC_BYTES: usize = 2048;
 
-pub const DEFAULT_HYGIENE_PORTS: &[u16] = &[23, 80, 445, 5000, 49152];
+pub const DEFAULT_HYGIENE_PORTS: &[u16] = &[23, 80, 445, 554, 1883, 5000, 8000, 49152];
+
+/// Well-known Smart-TV and IoT telemetry / Automatic Content Recognition (ACR)
+/// domain suffixes used for per-device outbound "phone-home" visibility (`NK-1064`).
+pub const SMART_TV_IOT_TELEMETRY_DOMAINS: &[&str] = &[
+    "samsungcloudsolution.com",
+    "samsungacr.com",
+    "logs.netflix.com",
+    "lgsmartad.com",
+    "smartclip.net",
+    "lgtvcommon.com",
+    "scribe.logs.roku.com",
+    "cooper.logs.roku.com",
+    "ads.roku.com",
+    "metrics.icloud.com",
+    "telemetry.sonos.com",
+    "device-metrics-us.amazon.com",
+    "fls-na.amazon.com",
+    "mads.amazon-adsystem.com",
+    "api.amplitude.com",
+    "events.data.microsoft.com",
+];
+
+/// Aggregate per-device Smart-TV / IoT telemetry summary (`NK-1064`).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct DeviceTelemetrySummary {
+    pub telemetry_hits: usize,
+    pub matched_domains: Vec<(String, usize)>,
+}
+
+/// Summarize observed DNS domains matching known Smart-TV / IoT telemetry suffixes.
+pub fn summarize_iot_telemetry(observed_domains: &[String]) -> DeviceTelemetrySummary {
+    use std::collections::BTreeMap;
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut total = 0usize;
+    for raw in observed_domains {
+        let dom = raw.trim().trim_end_matches('.').to_ascii_lowercase();
+        let is_telemetry = SMART_TV_IOT_TELEMETRY_DOMAINS
+            .iter()
+            .any(|suffix| dom == *suffix || dom.ends_with(&format!(".{suffix}")));
+        if is_telemetry {
+            total += 1;
+            *counts.entry(dom).or_insert(0) += 1;
+        }
+    }
+    let mut matched: Vec<(String, usize)> = counts.into_iter().collect();
+    matched.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    DeviceTelemetrySummary {
+        telemetry_hits: total,
+        matched_domains: matched,
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LanHygieneConfig {
@@ -59,6 +110,9 @@ pub enum ProbeRole {
     HttpAdmin,
     Smb,
     UpnpIgd,
+    Rtsp,
+    Onvif,
+    Mqtt,
 }
 
 impl ProbeRole {
@@ -67,6 +121,9 @@ impl ProbeRole {
             23 => Some(Self::Telnet),
             80 => Some(Self::HttpAdmin),
             445 => Some(Self::Smb),
+            554 => Some(Self::Rtsp),
+            1883 => Some(Self::Mqtt),
+            8000 => Some(Self::Onvif),
             5000 | 49152 => Some(Self::UpnpIgd),
             _ => None,
         }
@@ -104,6 +161,9 @@ pub enum HygieneFindingKind {
     ExposedTelnet,
     ExposedSmb,
     ExposedUpnpIgd,
+    ExposedRtsp,
+    ExposedOnvif,
+    ExposedMqtt,
     RogueDhcpServer,
     RogueDnsServer,
 }
@@ -311,6 +371,57 @@ pub fn probe_target_with_roles(
                     });
                 }
             }
+            ProbeRole::Rtsp => {
+                if probe_rtsp(addr, connect_timeout, read_timeout) {
+                    findings.push(HygieneFinding {
+                        target_ip: ip,
+                        kind: HygieneFindingKind::ExposedRtsp,
+                        severity: HygieneSeverity::High,
+                        port: Some(probe.port),
+                        detail: format!(
+                            "{label} accepts unauthenticated RTSP OPTIONS requests on port {}.",
+                            probe.port
+                        ),
+                        remediation:
+                            "Enable RTSP authentication on the camera or place it on a LAN-Only VLAN."
+                                .to_owned(),
+                    });
+                }
+            }
+            ProbeRole::Onvif => {
+                if probe_onvif(addr, ip, connect_timeout, read_timeout) {
+                    findings.push(HygieneFinding {
+                        target_ip: ip,
+                        kind: HygieneFindingKind::ExposedOnvif,
+                        severity: HygieneSeverity::Medium,
+                        port: Some(probe.port),
+                        detail: format!(
+                            "{label} exposes an ONVIF device service endpoint on port {}.",
+                            probe.port
+                        ),
+                        remediation:
+                            "Disable ONVIF if unused or enforce strong credentials and isolate cameras."
+                                .to_owned(),
+                    });
+                }
+            }
+            ProbeRole::Mqtt => {
+                if probe_mqtt_unauth(addr, connect_timeout, read_timeout) {
+                    findings.push(HygieneFinding {
+                        target_ip: ip,
+                        kind: HygieneFindingKind::ExposedMqtt,
+                        severity: HygieneSeverity::High,
+                        port: Some(probe.port),
+                        detail: format!(
+                            "{label} exposes an unauthenticated plaintext MQTT broker on port {}.",
+                            probe.port
+                        ),
+                        remediation:
+                            "Require username/password authentication and TLS (port 8883) or bind MQTT to loopback."
+                                .to_owned(),
+                    });
+                }
+            }
         }
     }
 
@@ -435,6 +546,72 @@ fn probe_upnp_igd(
     let body = String::from_utf8_lossy(&buf[..n]);
     body.contains("urn:schemas-upnp-org:device:InternetGatewayDevice")
         || body.contains("WANIPConnection")
+}
+
+fn probe_rtsp(addr: SocketAddr, connect_timeout: Duration, read_timeout: Duration) -> bool {
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, connect_timeout) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(read_timeout));
+    let _ = stream.set_write_timeout(Some(read_timeout));
+    let req = b"OPTIONS * RTSP/1.0\r\nCSeq: 1\r\n\r\n";
+    if stream.write_all(req).is_err() {
+        return false;
+    }
+    let mut buf = [0u8; MAX_BANNER_BYTES];
+    let n = read_bounded(&mut stream, &mut buf);
+    if n == 0 {
+        return false;
+    }
+    let text = String::from_utf8_lossy(&buf[..n]);
+    text.starts_with("RTSP/1.0 200")
+}
+
+fn probe_onvif(
+    addr: SocketAddr,
+    ip: IpAddr,
+    connect_timeout: Duration,
+    read_timeout: Duration,
+) -> bool {
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, connect_timeout) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(read_timeout));
+    let _ = stream.set_write_timeout(Some(read_timeout));
+    let req =
+        format!("GET /onvif/device_service HTTP/1.0\r\nHost: {ip}\r\nConnection: close\r\n\r\n");
+    if stream.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+    let mut buf = vec![0u8; MAX_HTTP_HEAD_BYTES];
+    let n = read_bounded(&mut stream, &mut buf);
+    if n == 0 {
+        return false;
+    }
+    let text = String::from_utf8_lossy(&buf[..n]);
+    let lower = text.to_ascii_lowercase();
+    matches!(parse_http_status(&text), Some(200))
+        && (lower.contains("onvif") || lower.contains("soap") || lower.contains("xml"))
+}
+
+fn probe_mqtt_unauth(addr: SocketAddr, connect_timeout: Duration, read_timeout: Duration) -> bool {
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, connect_timeout) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(read_timeout));
+    let _ = stream.set_write_timeout(Some(read_timeout));
+    // Minimal MQTT 3.1.1 CONNECT packet (CleanSession=1, KeepAlive=60s, ClientId="kavl", no creds).
+    let connect_pkt: [u8; 18] = [
+        0x10, 0x10, 0x00, 0x04, b'M', b'Q', b'T', b'T', 0x04, 0x02, 0x00, 0x3c, 0x00, 0x04, b'k',
+        b'a', b'v', b'l',
+    ];
+    if stream.write_all(&connect_pkt).is_err() {
+        return false;
+    }
+    let mut resp = [0u8; 4];
+    let n = stream.read(&mut resp).unwrap_or(0);
+    // CONNACK packet with Return Code 0x00 means anonymous connection accepted.
+    n >= 4 && resp[0] == 0x20 && resp[1] == 0x02 && resp[3] == 0x00
 }
 
 fn read_bounded(stream: &mut TcpStream, buf: &mut [u8]) -> usize {
@@ -617,5 +794,89 @@ mod tests {
                 && f.target_ip == rogue_dns
                 && f.severity == HygieneSeverity::Medium
         }));
+    }
+
+    #[test]
+    fn detects_rtsp_onvif_and_unauth_mqtt_and_ignores_auth_required_mqtt() {
+        let rtsp_open = spawn_one_shot_responder(b"RTSP/1.0 200 OK\r\nCSeq: 1\r\n\r\n", true);
+        let rtsp_auth =
+            spawn_one_shot_responder(b"RTSP/1.0 401 Unauthorized\r\nCSeq: 1\r\n\r\n", true);
+        let onvif_open = spawn_one_shot_responder(
+            b"HTTP/1.0 200 OK\r\nContent-Type: application/soap+xml\r\n\r\n<Envelope>onvif</Envelope>",
+            true,
+        );
+        let mqtt_open = spawn_one_shot_responder(&[0x20, 0x02, 0x00, 0x00], true);
+        let mqtt_auth = spawn_one_shot_responder(&[0x20, 0x02, 0x00, 0x05], true);
+
+        let cfg = LanHygieneConfig {
+            opt_in: true,
+            allow_loopback: true,
+            connect_timeout: Duration::from_millis(500),
+            read_timeout: Duration::from_millis(500),
+            ..LanHygieneConfig::default()
+        };
+        let probes = [
+            PortProbe {
+                port: rtsp_open,
+                role: ProbeRole::Rtsp,
+            },
+            PortProbe {
+                port: rtsp_auth,
+                role: ProbeRole::Rtsp,
+            },
+            PortProbe {
+                port: onvif_open,
+                role: ProbeRole::Onvif,
+            },
+            PortProbe {
+                port: mqtt_open,
+                role: ProbeRole::Mqtt,
+            },
+            PortProbe {
+                port: mqtt_auth,
+                role: ProbeRole::Mqtt,
+            },
+        ];
+
+        let findings = probe_target_with_roles(
+            &cfg,
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            "mock-cam",
+            false,
+            &probes,
+        )
+        .expect("probe camera/iot");
+
+        assert!(findings
+            .iter()
+            .any(|f| f.kind == HygieneFindingKind::ExposedRtsp && f.port == Some(rtsp_open)));
+        assert!(!findings.iter().any(|f| f.port == Some(rtsp_auth)));
+        assert!(findings
+            .iter()
+            .any(|f| f.kind == HygieneFindingKind::ExposedOnvif && f.port == Some(onvif_open)));
+        assert!(findings
+            .iter()
+            .any(|f| f.kind == HygieneFindingKind::ExposedMqtt && f.port == Some(mqtt_open)));
+        assert!(!findings.iter().any(|f| f.port == Some(mqtt_auth)));
+    }
+
+    #[test]
+    fn summarizes_smart_tv_and_iot_telemetry_domains() {
+        let domains = vec![
+            "scribe.logs.roku.com".to_owned(),
+            "sub.samsungacr.com".to_owned(),
+            "scribe.logs.roku.com.".to_owned(),
+            "example.com".to_owned(),
+        ];
+        let summary = summarize_iot_telemetry(&domains);
+        assert_eq!(summary.telemetry_hits, 3);
+        assert_eq!(
+            summary.matched_domains[0],
+            ("scribe.logs.roku.com".to_owned(), 2)
+        );
+        assert_eq!(
+            summary.matched_domains[1],
+            ("sub.samsungacr.com".to_owned(), 1)
+        );
     }
 }

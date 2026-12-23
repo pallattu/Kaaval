@@ -24,8 +24,9 @@ pub use firmware_audit::{
 
 pub use hygiene::{
     detect_rogue_network_services, is_allowed_scan_ip, probe_target_with_roles, scan_lan_hygiene,
-    HygieneError, HygieneFinding, HygieneFindingKind, HygieneSeverity, HygieneTarget,
-    LanHygieneConfig, PortProbe, ProbeRole,
+    summarize_iot_telemetry, DeviceTelemetrySummary, HygieneError, HygieneFinding,
+    HygieneFindingKind, HygieneSeverity, HygieneTarget, LanHygieneConfig, PortProbe, ProbeRole,
+    SMART_TV_IOT_TELEMETRY_DOMAINS,
 };
 
 pub use scanner::{
