@@ -70,9 +70,19 @@ impl Default for FakeUpstreamBehavior {
 
 impl FakeUpstream {
     async fn start(behavior: FakeUpstreamBehavior) -> Self {
-        let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let addr = udp.local_addr().unwrap();
-        let tcp = TcpListener::bind(addr).await.unwrap();
+        // Retry ephemeral port selection if another parallel test already holds TCP on the port.
+        let (udp, tcp, addr) = {
+            let mut bound = None;
+            for _ in 0..16 {
+                let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+                let addr = udp.local_addr().unwrap();
+                if let Ok(tcp) = TcpListener::bind(addr).await {
+                    bound = Some((udp, tcp, addr));
+                    break;
+                }
+            }
+            bound.expect("bind matching UDP+TCP loopback ephemeral port")
+        };
 
         let hits = Arc::new(AtomicUsize::new(0));
         let tcp_hits = Arc::new(AtomicUsize::new(0));
