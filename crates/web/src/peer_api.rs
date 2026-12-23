@@ -12,7 +12,9 @@ use std::sync::Arc;
 use axum::extract::{Form, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use kaaval_cluster::enrollment::{EnrolledRole, EnrollmentError, EnrollmentRegistry};
+use kaaval_cluster::enrollment::{
+    EnrolledDevice, EnrolledRole, EnrollmentError, EnrollmentRegistry,
+};
 
 use crate::{constant_time_eq, WebState};
 
@@ -45,6 +47,11 @@ fn default_sync_limit() -> usize {
     200
 }
 
+enum PeerAuth {
+    LegacyClusterToken,
+    Device(EnrolledDevice),
+}
+
 fn verify_peer_auth(headers: &HeaderMap, expected_opt: Option<&str>) -> Option<Response> {
     let Some(expected) = expected_opt.map(str::trim).filter(|s| !s.is_empty()) else {
         return Some(StatusCode::NOT_FOUND.into_response());
@@ -59,6 +66,39 @@ fn verify_peer_auth(headers: &HeaderMap, expected_opt: Option<&str>) -> Option<R
         return Some((StatusCode::UNAUTHORIZED, "Unauthorized peer token").into_response());
     }
     None
+}
+
+/// Authenticate using either a per-device revocable bearer token or the optional
+/// legacy shared `KAAVAL_PEER_TOKEN` (NK-1042).
+fn authenticate_peer(
+    state: &WebState,
+    headers: &HeaderMap,
+    expected_opt: Option<&str>,
+) -> Result<PeerAuth, Response> {
+    let expected = expected_opt.map(str::trim).filter(|s| !s.is_empty());
+    let reg = load_enrollment_registry(state);
+    let has_devices = reg.has_credentialed_devices();
+    if expected.is_none() && !has_devices {
+        return Err(StatusCode::NOT_FOUND.into_response());
+    }
+    let provided = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .map(str::trim)
+        .unwrap_or("");
+    if !provided.is_empty() {
+        let token_hash = crate::hash_session_token(provided);
+        if let Some(dev) = reg.find_authorized_by_credential(&token_hash) {
+            return Ok(PeerAuth::Device(dev.clone()));
+        }
+        if let Some(exp) = expected {
+            if constant_time_eq(exp.as_bytes(), provided.as_bytes()) {
+                return Ok(PeerAuth::LegacyClusterToken);
+            }
+        }
+    }
+    Err((StatusCode::UNAUTHORIZED, "Unauthorized peer token").into_response())
 }
 
 fn resolve_peer_token(state: &WebState) -> Option<String> {
@@ -89,8 +129,17 @@ fn peer_snapshot_with_expected(
     headers: HeaderMap,
     expected_opt: Option<&str>,
 ) -> Response {
-    if let Some(resp) = verify_peer_auth(&headers, expected_opt) {
-        return resp;
+    match authenticate_peer(&state, &headers, expected_opt) {
+        Ok(PeerAuth::LegacyClusterToken) => {}
+        Ok(PeerAuth::Device(dev)) if dev.role.can_read_snapshot() => {}
+        Ok(PeerAuth::Device(_)) => {
+            return (
+                StatusCode::FORBIDDEN,
+                "Device role is not permitted to read policy snapshots",
+            )
+                .into_response();
+        }
+        Err(resp) => return resp,
     }
     let Ok(store) = state.store.lock() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
@@ -181,7 +230,15 @@ fn peer_enroll_with_expected(
     }
     let mut reg = load_enrollment_registry(&state);
     let now_unix = state.wall_clock.unix_secs().max(0) as u64;
-    match reg.enroll(&req.code, &req.device_id, &req.software_version, now_unix) {
+    let raw_device_token = crate::random_token_hex();
+    let credential_hash = crate::hash_session_token(&raw_device_token);
+    match reg.enroll_with_credential(
+        &req.code,
+        &req.device_id,
+        &req.software_version,
+        Some(credential_hash),
+        now_unix,
+    ) {
         Ok(dev) => {
             let role = match dev.role {
                 EnrolledRole::EndpointOnly => "endpoint",
@@ -190,9 +247,10 @@ fn peer_enroll_with_expected(
                 EnrolledRole::BackupDnsPeer => "backup_dns",
             };
             let body = format!(
-                "{{\"device_id\":\"{}\",\"role\":\"{role}\",\"applied_revision\":{}}}",
+                "{{\"device_id\":\"{}\",\"role\":\"{role}\",\"applied_revision\":{},\"device_token\":\"{}\"}}",
                 json_escape(&dev.device_id),
-                dev.applied_revision
+                dev.applied_revision,
+                json_escape(&raw_device_token)
             );
             save_enrollment_registry(&state, &reg);
             (
@@ -229,8 +287,17 @@ fn peer_checkin_with_expected(
     req: CheckInRequest,
     expected_opt: Option<&str>,
 ) -> Response {
-    if let Some(resp) = verify_peer_auth(&headers, expected_opt) {
-        return resp;
+    match authenticate_peer(&state, &headers, expected_opt) {
+        Ok(PeerAuth::LegacyClusterToken) => {}
+        Ok(PeerAuth::Device(dev)) if dev.device_id == req.device_id => {}
+        Ok(PeerAuth::Device(_)) => {
+            return (
+                StatusCode::FORBIDDEN,
+                "Device token cannot check in as another device",
+            )
+                .into_response();
+        }
+        Err(resp) => return resp,
     }
     let mut reg = load_enrollment_registry(&state);
     let now_unix = state.wall_clock.unix_secs().max(0) as u64;
@@ -277,8 +344,17 @@ fn peer_activity_with_expected(
     query: ActivitySyncQuery,
     expected_opt: Option<&str>,
 ) -> Response {
-    if let Some(resp) = verify_peer_auth(&headers, expected_opt) {
-        return resp;
+    match authenticate_peer(&state, &headers, expected_opt) {
+        Ok(PeerAuth::LegacyClusterToken) => {}
+        Ok(PeerAuth::Device(dev)) if dev.role.can_read_activity() => {}
+        Ok(PeerAuth::Device(_)) => {
+            return (
+                StatusCode::FORBIDDEN,
+                "Device role is not permitted to read activity history",
+            )
+                .into_response();
+        }
+        Err(resp) => return resp,
     }
     let sync_enabled = state
         .store
@@ -361,8 +437,11 @@ fn peer_status_with_expected(
     headers: HeaderMap,
     expected_opt: Option<&str>,
 ) -> Response {
-    if let Some(resp) = verify_peer_auth(&headers, expected_opt) {
-        return resp;
+    match authenticate_peer(&state, &headers, expected_opt) {
+        Ok(PeerAuth::LegacyClusterToken) => {}
+        Ok(PeerAuth::Device(dev)) if dev.role.can_read_status() => {}
+        Ok(PeerAuth::Device(_)) => return StatusCode::FORBIDDEN.into_response(),
+        Err(resp) => return resp,
     }
 
     let revision = state
@@ -899,5 +978,164 @@ mod tests {
         dns_handle.shutdown();
         dns_task.abort();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn per_device_tokens_enforce_role_scope_identity_and_revocation() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.set_setting(ACTIVITY_SYNC_SETTING, "true").unwrap();
+        let mut reg = EnrollmentRegistry::new(0);
+        reg.issue_token("JOIN-EP", EnrolledRole::EndpointOnly, u64::MAX);
+        reg.issue_token("JOIN-BP", EnrolledRole::BackupDnsPeer, u64::MAX);
+        store
+            .set_setting(ENROLLMENT_SETTING, &reg.serialize())
+            .unwrap();
+        let state = Arc::new(WebState::new(store, Duration::from_secs(60), false));
+
+        let mut cluster_hdrs = HeaderMap::new();
+        cluster_hdrs.insert(
+            header::AUTHORIZATION,
+            "Bearer cluster-enroll-secret".parse().unwrap(),
+        );
+
+        let extract_tok = |json: &str| -> String {
+            let needle = "\"device_token\":\"";
+            let start = json.find(needle).unwrap() + needle.len();
+            let end = json[start..].find('"').unwrap() + start;
+            json[start..end].to_owned()
+        };
+
+        // Enroll EndpointOnly device and extract its per-device bearer token.
+        let ep_resp = peer_enroll_with_expected(
+            state.clone(),
+            cluster_hdrs.clone(),
+            EnrollRequest {
+                code: "JOIN-EP".to_owned(),
+                device_id: "laptop-ep".to_owned(),
+                software_version: "0.0.5".to_owned(),
+            },
+            Some("cluster-enroll-secret"),
+        );
+        assert_eq!(ep_resp.status(), StatusCode::OK);
+        let ep_body =
+            String::from_utf8(to_bytes(ep_resp.into_body(), 4096).await.unwrap().to_vec()).unwrap();
+        let ep_tok = extract_tok(&ep_body);
+        assert_eq!(ep_tok.len(), 64);
+
+        // Raw token must never be persisted in SQLite settings.
+        let raw_saved = state
+            .store
+            .lock()
+            .unwrap()
+            .get_setting(ENROLLMENT_SETTING)
+            .unwrap()
+            .unwrap();
+        assert!(!raw_saved.contains(&ep_tok));
+        assert!(raw_saved.contains(&crate::hash_session_token(&ep_tok)));
+
+        // Enroll BackupDnsPeer device.
+        let bp_resp = peer_enroll_with_expected(
+            state.clone(),
+            cluster_hdrs,
+            EnrollRequest {
+                code: "JOIN-BP".to_owned(),
+                device_id: "pi-backup".to_owned(),
+                software_version: "0.0.5".to_owned(),
+            },
+            Some("cluster-enroll-secret"),
+        );
+        assert_eq!(bp_resp.status(), StatusCode::OK);
+        let bp_body =
+            String::from_utf8(to_bytes(bp_resp.into_body(), 4096).await.unwrap().to_vec()).unwrap();
+        let bp_tok = extract_tok(&bp_body);
+
+        let mut ep_hdrs = HeaderMap::new();
+        ep_hdrs.insert(
+            header::AUTHORIZATION,
+            format!("Bearer {ep_tok}").parse().unwrap(),
+        );
+        let mut bp_hdrs = HeaderMap::new();
+        bp_hdrs.insert(
+            header::AUTHORIZATION,
+            format!("Bearer {bp_tok}").parse().unwrap(),
+        );
+
+        // EndpointOnly works even without shared KAAVAL_PEER_TOKEN (expected_opt = None).
+        assert_eq!(
+            peer_status_with_expected(state.clone(), ep_hdrs.clone(), None).status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            peer_checkin_with_expected(
+                state.clone(),
+                ep_hdrs.clone(),
+                CheckInRequest {
+                    device_id: "laptop-ep".to_owned(),
+                    applied_revision: 0,
+                },
+                None,
+            )
+            .status(),
+            StatusCode::OK
+        );
+        // Cannot impersonate another device ID, read snapshots, or read activity history.
+        assert_eq!(
+            peer_checkin_with_expected(
+                state.clone(),
+                ep_hdrs.clone(),
+                CheckInRequest {
+                    device_id: "pi-backup".to_owned(),
+                    applied_revision: 0,
+                },
+                None,
+            )
+            .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            peer_snapshot_with_expected(state.clone(), ep_hdrs.clone(), None).status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            peer_activity_with_expected(
+                state.clone(),
+                ep_hdrs.clone(),
+                ActivitySyncQuery {
+                    since_unix: 0,
+                    limit: 10,
+                },
+                None,
+            )
+            .status(),
+            StatusCode::FORBIDDEN
+        );
+
+        // BackupDnsPeer can read snapshots and activity sync when enabled.
+        assert_eq!(
+            peer_snapshot_with_expected(state.clone(), bp_hdrs.clone(), None).status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            peer_activity_with_expected(
+                state.clone(),
+                bp_hdrs,
+                ActivitySyncQuery {
+                    since_unix: 0,
+                    limit: 10,
+                },
+                None,
+            )
+            .status(),
+            StatusCode::OK
+        );
+
+        // Revoking laptop-ep immediately denies its token everywhere.
+        let mut r2 = load_enrollment_registry(&state);
+        assert!(r2.revoke("laptop-ep"));
+        save_enrollment_registry(&state, &r2);
+        assert_eq!(
+            peer_status_with_expected(state, ep_hdrs, None).status(),
+            StatusCode::UNAUTHORIZED
+        );
     }
 }

@@ -22,6 +22,21 @@ impl EnrolledRole {
     pub fn can_serve_backup_dns(self) -> bool {
         matches!(self, Self::BackupDnsPeer)
     }
+
+    pub fn can_read_status(self) -> bool {
+        true
+    }
+
+    pub fn can_read_snapshot(self) -> bool {
+        matches!(
+            self,
+            Self::BackupDnsPeer | Self::HouseholdAdmin | Self::ConsoleOnly
+        )
+    }
+
+    pub fn can_read_activity(self) -> bool {
+        matches!(self, Self::BackupDnsPeer | Self::HouseholdAdmin)
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -32,6 +47,7 @@ pub struct EnrolledDevice {
     pub applied_revision: u64,
     pub last_check_in_unix: u64,
     pub revoked: bool,
+    pub credential_hash: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -87,6 +103,17 @@ impl EnrollmentRegistry {
         software_version: &str,
         now_unix: u64,
     ) -> Result<&EnrolledDevice, EnrollmentError> {
+        self.enroll_with_credential(code, device_id, software_version, None, now_unix)
+    }
+
+    pub fn enroll_with_credential(
+        &mut self,
+        code: &str,
+        device_id: &str,
+        software_version: &str,
+        credential_hash: Option<String>,
+        now_unix: u64,
+    ) -> Result<&EnrolledDevice, EnrollmentError> {
         let tok = self
             .tokens
             .get_mut(code)
@@ -106,9 +133,34 @@ impl EnrollmentRegistry {
             applied_revision: self.latest_revision,
             last_check_in_unix: now_unix,
             revoked: false,
+            credential_hash,
         };
         self.devices.insert(device_id.to_owned(), entry);
         Ok(self.devices.get(device_id).unwrap())
+    }
+
+    /// Look up an active (non-revoked) device matching a SHA-256 credential hash.
+    pub fn find_authorized_by_credential(&self, credential_hash: &str) -> Option<&EnrolledDevice> {
+        if credential_hash.is_empty() {
+            return None;
+        }
+        self.devices.values().find(|dev| {
+            !dev.revoked
+                && dev.credential_hash.as_deref().is_some_and(|stored| {
+                    crate::constant_time_eq(stored.as_bytes(), credential_hash.as_bytes())
+                })
+        })
+    }
+
+    /// True when at least one non-revoked enrolled device holds a per-device credential.
+    pub fn has_credentialed_devices(&self) -> bool {
+        self.devices.values().any(|dev| {
+            !dev.revoked
+                && dev
+                    .credential_hash
+                    .as_deref()
+                    .is_some_and(|h| !h.is_empty())
+        })
     }
 
     pub fn publish_revision(&mut self, rev: u64) {
@@ -177,12 +229,13 @@ impl EnrollmentRegistry {
             };
             let _ = writeln!(
                 out,
-                "DEV\t{}\t{role}\t{}\t{}\t{}\t{}",
+                "DEV\t{}\t{role}\t{}\t{}\t{}\t{}\t{}",
                 d.device_id,
                 d.software_version,
                 d.applied_revision,
                 d.last_check_in_unix,
-                d.revoked
+                d.revoked,
+                d.credential_hash.as_deref().unwrap_or("")
             );
         }
         for t in self.tokens.values() {
@@ -215,7 +268,7 @@ impl EnrollmentRegistry {
                         .parse::<u64>()
                         .map_err(|_| "invalid enrollment revision".to_owned())?;
                 }
-                "DEV" if parts.len() == 7 => {
+                "DEV" if parts.len() == 7 || parts.len() == 8 => {
                     let role = parse_role(parts[2])?;
                     let applied_revision = parts[4]
                         .parse::<u64>()
@@ -226,6 +279,11 @@ impl EnrollmentRegistry {
                     let revoked = parts[6]
                         .parse::<bool>()
                         .map_err(|_| "invalid revoked flag".to_owned())?;
+                    let credential_hash = parts
+                        .get(7)
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
                     reg.devices.insert(
                         parts[1].to_owned(),
                         EnrolledDevice {
@@ -235,6 +293,7 @@ impl EnrollmentRegistry {
                             applied_revision,
                             last_check_in_unix,
                             revoked,
+                            credential_hash,
                         },
                     );
                 }
@@ -311,5 +370,51 @@ mod tests {
         let dev = restored.devices().next().unwrap();
         assert_eq!(dev.device_id, "laptop-1");
         assert!(dev.revoked);
+    }
+
+    #[test]
+    fn credential_lookup_role_permissions_and_legacy_deserialization() {
+        let mut reg = EnrollmentRegistry::new(5);
+        reg.issue_token("EP-1", EnrolledRole::EndpointOnly, 2_000);
+        reg.issue_token("BP-1", EnrolledRole::BackupDnsPeer, 2_000);
+
+        reg.enroll_with_credential(
+            "EP-1",
+            "laptop-ep",
+            "0.0.5",
+            Some("hash-ep".to_owned()),
+            1_000,
+        )
+        .unwrap();
+        reg.enroll_with_credential(
+            "BP-1",
+            "pi-peer",
+            "0.0.5",
+            Some("hash-bp".to_owned()),
+            1_000,
+        )
+        .unwrap();
+
+        assert!(reg.has_credentialed_devices());
+        let ep = reg.find_authorized_by_credential("hash-ep").unwrap();
+        assert!(ep.role.can_read_status());
+        assert!(!ep.role.can_read_snapshot());
+        assert!(!ep.role.can_read_activity());
+
+        let bp = reg.find_authorized_by_credential("hash-bp").unwrap();
+        assert!(bp.role.can_read_status());
+        assert!(bp.role.can_read_snapshot());
+        assert!(bp.role.can_read_activity());
+
+        // Revoked device credential stops matching immediately.
+        assert!(reg.revoke("laptop-ep"));
+        assert!(reg.find_authorized_by_credential("hash-ep").is_none());
+
+        // Round-trip preserves credential_hash and reads legacy 7-column DEV rows.
+        let reloaded = EnrollmentRegistry::deserialize(&reg.serialize()).unwrap();
+        assert!(reloaded.find_authorized_by_credential("hash-bp").is_some());
+        let legacy = "REV\t3\nDEV\told-mac\tendpoint\t0.0.4\t3\t1000\tfalse\n";
+        let leg_reg = EnrollmentRegistry::deserialize(legacy).unwrap();
+        assert_eq!(leg_reg.devices().next().unwrap().credential_hash, None);
     }
 }
