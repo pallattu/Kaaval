@@ -172,6 +172,11 @@ pub async fn fetch_https_feed_with_ca(
     Ok(body)
 }
 
+/// Public entry point for deterministic fuzz/corpus testing of HTTP response and chunked decoding.
+pub fn decode_http_response_for_fuzz(raw: &[u8]) -> Result<Vec<u8>, String> {
+    extract_http_ok_body(raw)
+}
+
 fn extract_http_ok_body(raw: &[u8]) -> Result<Vec<u8>, String> {
     let split = raw
         .windows(4)
@@ -221,8 +226,14 @@ fn decode_chunked_body(mut input: &[u8]) -> Result<Vec<u8>, String> {
         if size == 0 {
             return Ok(out);
         }
-        if input.len() < size + 2 || out.len().saturating_add(size) > MAX_FEED_BYTES {
+        if size > MAX_FEED_BYTES
+            || out.len().saturating_add(size) > MAX_FEED_BYTES
+            || input.len() < size.saturating_add(2)
+        {
             return Err("Truncated or oversized chunked HTTP body.".to_owned());
+        }
+        if &input[size..size + 2] != b"\r\n" {
+            return Err("Malformed chunk terminator.".to_owned());
         }
         out.extend_from_slice(&input[..size]);
         input = &input[size + 2..];

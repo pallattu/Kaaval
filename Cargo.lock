@@ -643,6 +643,7 @@ name = "kaaval"
 version = "0.0.5"
 dependencies = [
  "hickory-proto",
+ "kaaval-cluster",
  "kaaval-core",
  "kaaval-dns",
  "kaaval-firewall",

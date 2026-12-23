@@ -1090,6 +1090,52 @@ fn current_session(state: &WebState, headers: &HeaderMap) -> Option<Session> {
     None
 }
 
+/// Structural Axum extractor requiring an authenticated administrator session (`NK-1044`).
+///
+/// For `GET`/`HEAD` requests, unconfigured instances redirect to `/setup` and
+/// unauthenticated requests redirect to `/login`. Non-GET requests return `401`.
+pub(crate) struct AuthenticatedAdmin(pub Session);
+
+impl axum::extract::FromRequestParts<Arc<WebState>> for AuthenticatedAdmin {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &Arc<WebState>,
+    ) -> Result<Self, Self::Rejection> {
+        let is_read = matches!(
+            parts.method,
+            axum::http::Method::GET | axum::http::Method::HEAD
+        );
+        if is_read && !state.is_configured() {
+            return Err(Redirect::to("/setup").into_response());
+        }
+        let Some(session) = current_session(state, &parts.headers) else {
+            if is_read {
+                return Err(Redirect::to("/login").into_response());
+            }
+            return Err((StatusCode::UNAUTHORIZED, "Authentication required.").into_response());
+        };
+        Ok(Self(session))
+    }
+}
+
+fn validate_session_mutation(
+    session: &Session,
+    headers: &HeaderMap,
+    submitted_csrf: &str,
+) -> Result<(), Response> {
+    let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
+    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
+    if !origin_matches_host(origin, host) {
+        return Err((StatusCode::FORBIDDEN, "Cross-origin request rejected.").into_response());
+    }
+    if !constant_time_eq(session.csrf_token.as_bytes(), submitted_csrf.as_bytes()) {
+        return Err((StatusCode::FORBIDDEN, "Invalid CSRF token.").into_response());
+    }
+    Ok(())
+}
+
 fn validate_mutation(
     state: &WebState,
     headers: &HeaderMap,
@@ -1949,16 +1995,10 @@ async fn recovery_code_reset_submit(
 }
 
 async fn rules_page(
+    AuthenticatedAdmin(session): AuthenticatedAdmin,
     State(state): State<Arc<WebState>>,
-    headers: HeaderMap,
     Query(query): Query<RulesQuery>,
 ) -> Response {
-    if !state.is_configured() {
-        return Redirect::to("/setup").into_response();
-    }
-    let Some(session) = current_session(&state, &headers) else {
-        return Redirect::to("/login").into_response();
-    };
     render_rules_page_with_preview(&state, &session, &query, None, None, StatusCode::OK)
 }
 
@@ -2272,13 +2312,10 @@ async fn create_rule_submit(
 }
 
 async fn edit_rule_page(
+    AuthenticatedAdmin(session): AuthenticatedAdmin,
     State(state): State<Arc<WebState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Response {
-    let Some(session) = current_session(&state, &headers) else {
-        return Redirect::to("/login").into_response();
-    };
     let snapshot = state
         .store
         .lock()
@@ -2409,16 +2446,11 @@ struct StatusQuery {
 }
 
 async fn status_page(
+    AuthenticatedAdmin(session): AuthenticatedAdmin,
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
     Query(query): Query<StatusQuery>,
 ) -> Response {
-    if !state.is_configured() {
-        return Redirect::to("/setup").into_response();
-    }
-    let Some(session) = current_session(&state, &headers) else {
-        return Redirect::to("/login").into_response();
-    };
     let host = headers
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
@@ -2854,14 +2886,14 @@ async fn mobile_pair_revoke_submit(
 }
 
 async fn diagnostics_update_submit(
+    AuthenticatedAdmin(session): AuthenticatedAdmin,
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
     Form(form): Form<DiagnosticsForm>,
 ) -> Response {
-    let session = match validate_mutation(&state, &headers, &form.csrf_token) {
-        Ok(s) => s,
-        Err(resp) => return resp,
-    };
+    if let Err(resp) = validate_session_mutation(&session, &headers, &form.csrf_token) {
+        return resp;
+    }
     let enabled = form.diagnostics_enabled.as_deref() == Some("true");
     if let Ok(mut diag) = state.diagnostics.lock() {
         diag.configure(enabled, form.retention_days);
@@ -2881,14 +2913,14 @@ async fn diagnostics_update_submit(
 }
 
 async fn diagnostics_delete_submit(
+    AuthenticatedAdmin(session): AuthenticatedAdmin,
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
     Form(form): Form<CsrfForm>,
 ) -> Response {
-    let session = match validate_mutation(&state, &headers, &form.csrf_token) {
-        Ok(s) => s,
-        Err(resp) => return resp,
-    };
+    if let Err(resp) = validate_session_mutation(&session, &headers, &form.csrf_token) {
+        return resp;
+    }
     if let Ok(mut diag) = state.diagnostics.lock() {
         diag.clear();
     }
