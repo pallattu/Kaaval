@@ -3,6 +3,7 @@
 mod auth;
 mod diagnostics;
 pub mod doh;
+mod endpoint_routes;
 pub mod feed_catalog;
 pub mod https_feed;
 pub mod hygiene_checklist;
@@ -15,6 +16,7 @@ pub mod peer_sync;
 mod routes_v2;
 mod security_store;
 mod tls;
+mod verify_routes;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -541,10 +543,12 @@ impl WebState {
             loop {
                 tokio::time::sleep(interval).await;
                 let now_unix = state.wall_clock.unix_secs();
-                let on_battery = routes_v2::detect_on_battery();
+                let on_battery = endpoint_routes::detect_on_battery();
                 let st = Arc::clone(&state);
                 let _ = tokio::task::spawn_blocking(move || {
-                    routes_v2::run_scheduled_endpoint_scan_tick(&st, now_unix, on_battery, None);
+                    endpoint_routes::run_scheduled_endpoint_scan_tick(
+                        &st, now_unix, on_battery, None,
+                    );
                 })
                 .await;
             }
@@ -557,7 +561,7 @@ impl WebState {
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(10)).await;
             loop {
-                let _ = routes_v2::sync_definitions_from_manifest(
+                let _ = endpoint_routes::sync_definitions_from_manifest(
                     &state,
                     routes_v2::DEFAULT_DEFS_MANIFEST_URL,
                 )
@@ -914,43 +918,46 @@ pub fn build_router(state: Arc<WebState>) -> Router {
             "/dns-query",
             get(doh::doh_get_handler).post(doh::doh_post_handler),
         )
-        .route("/endpoint", get(routes_v2::endpoint_page))
-        .route("/endpoint/scan", post(routes_v2::endpoint_scan_submit))
+        .route("/endpoint", get(endpoint_routes::endpoint_page))
+        .route(
+            "/endpoint/scan",
+            post(endpoint_routes::endpoint_scan_submit),
+        )
         .route(
             "/endpoint/scan/cancel",
-            post(routes_v2::endpoint_scan_cancel_submit),
+            post(endpoint_routes::endpoint_scan_cancel_submit),
         )
         .route(
             "/endpoint/schedule",
-            post(routes_v2::endpoint_schedule_submit),
+            post(endpoint_routes::endpoint_schedule_submit),
         )
         .route(
             "/endpoint/defs/check",
-            post(routes_v2::endpoint_defs_check_submit),
+            post(endpoint_routes::endpoint_defs_check_submit),
         )
         .route(
             "/endpoint/defs/update",
-            post(routes_v2::endpoint_defs_update_submit),
+            post(endpoint_routes::endpoint_defs_update_submit),
         )
         .route(
             "/endpoint/defs/remote",
-            post(routes_v2::endpoint_defs_remote_submit),
+            post(endpoint_routes::endpoint_defs_remote_submit),
         )
         .route(
             "/endpoint/defs/rollback",
-            post(routes_v2::endpoint_defs_rollback_submit),
+            post(endpoint_routes::endpoint_defs_rollback_submit),
         )
         .route(
             "/endpoint/quarantine/isolate",
-            post(routes_v2::endpoint_quarantine_isolate_submit),
+            post(endpoint_routes::endpoint_quarantine_isolate_submit),
         )
         .route(
             "/endpoint/quarantine/restore",
-            post(routes_v2::endpoint_quarantine_restore_submit),
+            post(endpoint_routes::endpoint_quarantine_restore_submit),
         )
         .route(
             "/endpoint/quarantine/delete",
-            post(routes_v2::endpoint_quarantine_delete_submit),
+            post(endpoint_routes::endpoint_quarantine_delete_submit),
         )
         .route("/privacy", get(routes_v2::privacy_page))
         .route(
@@ -959,7 +966,7 @@ pub fn build_router(state: Arc<WebState>) -> Router {
         )
         .route("/wizard", get(routes_v2::wizard_page))
         .route("/wizard/role", post(routes_v2::wizard_role_submit))
-        .route("/verify", get(routes_v2::verify_page))
+        .route("/verify", get(verify_routes::verify_page))
         .route("/status", get(status_page))
         .route("/status/upstream", post(routes_v2::upstream_preset_submit))
         .route("/status/recovery-code", post(recovery_code_generate_submit))
@@ -4597,13 +4604,13 @@ mod tests {
 
         // Battery deferral leaves last_run_unix empty.
         assert_eq!(
-            routes_v2::run_scheduled_endpoint_scan_tick(
+            endpoint_routes::run_scheduled_endpoint_scan_tick(
                 &state,
                 10_000,
                 true,
                 Some(scan_dir.clone())
             ),
-            routes_v2::ScheduledScanTick::DeferredBattery
+            endpoint_routes::ScheduledScanTick::DeferredBattery
         );
 
         // Active manual scan prevents duplicate scheduled run.
@@ -4611,13 +4618,13 @@ mod tests {
             .endpoint_scan_in_progress
             .store(true, std::sync::atomic::Ordering::SeqCst);
         assert_eq!(
-            routes_v2::run_scheduled_endpoint_scan_tick(
+            endpoint_routes::run_scheduled_endpoint_scan_tick(
                 &state,
                 10_000,
                 false,
                 Some(scan_dir.clone())
             ),
-            routes_v2::ScheduledScanTick::AlreadyRunning
+            endpoint_routes::ScheduledScanTick::AlreadyRunning
         );
         state
             .endpoint_scan_in_progress
@@ -4625,25 +4632,25 @@ mod tests {
 
         // First due run completes once and persists last_run_unix.
         assert_eq!(
-            routes_v2::run_scheduled_endpoint_scan_tick(
+            endpoint_routes::run_scheduled_endpoint_scan_tick(
                 &state,
                 10_000,
                 false,
                 Some(scan_dir.clone())
             ),
-            routes_v2::ScheduledScanTick::Completed {
+            endpoint_routes::ScheduledScanTick::Completed {
                 missed_after_sleep: false
             }
         );
         // Immediate re-tick is not due.
         assert_eq!(
-            routes_v2::run_scheduled_endpoint_scan_tick(
+            endpoint_routes::run_scheduled_endpoint_scan_tick(
                 &state,
                 10_060,
                 false,
                 Some(scan_dir.clone())
             ),
-            routes_v2::ScheduledScanTick::NotDue
+            endpoint_routes::ScheduledScanTick::NotDue
         );
 
         // Reopening state (simulating restart) preserves last_run_unix and avoids duplicate run.
@@ -4653,19 +4660,24 @@ mod tests {
                 .with_endpoint_dir(endpoint_dir),
         );
         assert_eq!(
-            routes_v2::run_scheduled_endpoint_scan_tick(
+            endpoint_routes::run_scheduled_endpoint_scan_tick(
                 &reopened,
                 11_000,
                 false,
                 Some(scan_dir.clone())
             ),
-            routes_v2::ScheduledScanTick::NotDue
+            endpoint_routes::ScheduledScanTick::NotDue
         );
 
         // Clock jump past 2 intervals reports missed_after_sleep once.
         assert_eq!(
-            routes_v2::run_scheduled_endpoint_scan_tick(&reopened, 20_000, false, Some(scan_dir)),
-            routes_v2::ScheduledScanTick::Completed {
+            endpoint_routes::run_scheduled_endpoint_scan_tick(
+                &reopened,
+                20_000,
+                false,
+                Some(scan_dir)
+            ),
+            endpoint_routes::ScheduledScanTick::Completed {
                 missed_after_sleep: true
             }
         );
