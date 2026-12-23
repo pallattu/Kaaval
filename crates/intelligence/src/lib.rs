@@ -3,6 +3,8 @@
 //! Compiles active reviewed entries into the `KVSIG1` format used by
 //! `kaaval-signatures`. Uses only std and `kaaval-signatures` (`NK-962`).
 
+pub mod audit;
+
 use std::fmt::Write as _;
 
 use kaaval_signatures::{RuleSeverity, SignatureDb, SignatureError};
