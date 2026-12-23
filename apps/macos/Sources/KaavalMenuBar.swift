@@ -800,7 +800,6 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
 
     private var window: NSWindow?
     private var webView: DashboardWebView?
-    private var loginAuthBar: NSView?
     private var allowedHost: String?
     private var allowedPort: Int?
 
@@ -825,7 +824,6 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
         </html>
         """
         ensureWindow()
-        loginAuthBar?.isHidden = true
         webView?.loadHTMLString(html, baseURL: nil)
         window?.makeKeyAndOrderFront(nil)
         NSApplication.shared.activate(ignoringOtherApps: true)
@@ -844,47 +842,13 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
         wv.onNavigateForward = { [weak self] in self?.goForward() }
         wv.onReload = { [weak self] in self?.reloadPage() }
 
-        // Only shown on /login so the dashboard itself stays clean with no browser chrome.
-        let authBar = NSStackView()
-        authBar.orientation = .horizontal
-        authBar.alignment = .centerY
-        authBar.spacing = 10
-        authBar.edgeInsets = NSEdgeInsets(top: 10, left: 16, bottom: 10, right: 16)
-        authBar.translatesAutoresizingMaskIntoConstraints = false
-        authBar.wantsLayer = true
-        authBar.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
-
-        let hint = NSTextField(labelWithString: "Sign in faster using your Mac:")
-        hint.textColor = .secondaryLabelColor
-        hint.font = .systemFont(ofSize: 13)
-        let touchIdBtn = NSButton(title: "Unlock with Touch ID", target: self, action: #selector(unlockWithTouchID))
-        touchIdBtn.bezelStyle = .rounded
-        let spacerLeft = NSView()
-        spacerLeft.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let spacerRight = NSView()
-        spacerRight.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        authBar.addArrangedSubview(spacerLeft)
-        authBar.addArrangedSubview(hint)
-        authBar.addArrangedSubview(touchIdBtn)
-        authBar.addArrangedSubview(spacerRight)
-        authBar.isHidden = true
-
-        let stack = NSStackView(views: [authBar, wv])
-        stack.orientation = .vertical
-        stack.spacing = 0
-        stack.alignment = .leading
-        stack.translatesAutoresizingMaskIntoConstraints = false
-
         let container = NSView(frame: NSRect(x: 0, y: 0, width: 1120, height: 740))
-        container.addSubview(stack)
+        container.addSubview(wv)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: container.topAnchor),
-            stack.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            stack.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            authBar.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            wv.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            wv.topAnchor.constraint(equalTo: container.topAnchor),
+            wv.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            wv.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            wv.bottomAnchor.constraint(equalTo: container.bottomAnchor),
         ])
 
         let win = NSWindow(
@@ -899,12 +863,31 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
         win.isReleasedWhenClosed = false
 
         self.webView = wv
-        self.loginAuthBar = authBar
         self.window = win
     }
 
-    private func updateAuthBarVisibility(for url: URL?) {
-        loginAuthBar?.isHidden = (url?.path != "/login")
+    private func ensureInlineTouchIDButton(in webView: WKWebView) {
+        guard webView.url?.path == "/login" else { return }
+        let js = """
+        (() => {
+          if (document.querySelector('a[href="kaaval-app://unlock-touch-id"]')) { return; }
+          const header = document.querySelector('.site-header .header-inner');
+          if (!header) { return; }
+          const bar = document.createElement('div');
+          bar.className = 'header-auth-bar';
+          const hint = document.createElement('span');
+          hint.className = 'header-auth-hint';
+          hint.textContent = 'Sign in faster using your Mac:';
+          const btn = document.createElement('a');
+          btn.className = 'btn btn-secondary btn-sm';
+          btn.href = 'kaaval-app://unlock-touch-id';
+          btn.textContent = 'Unlock with Touch ID';
+          bar.appendChild(hint);
+          bar.appendChild(btn);
+          header.appendChild(bar);
+        })();
+        """
+        webView.evaluateJavaScript(js, completionHandler: nil)
     }
 
     @objc private func goBack() {
@@ -978,7 +961,6 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
         allowedHost = url.host?.lowercased()
         allowedPort = Self.effectivePort(for: url)
         ensureWindow()
-        updateAuthBarVisibility(for: nil)
         webView?.load(URLRequest(url: url))
         window?.makeKeyAndOrderFront(nil)
         NSApplication.shared.activate(ignoringOtherApps: true)
@@ -1013,6 +995,10 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
     }
 
     private func handleDesktopAction(_ action: String, webView: WKWebView) {
+        if action == "unlock-touch-id" {
+            unlockWithTouchID()
+            return
+        }
         if action == "open-full-disk-access" {
             if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
                 NSWorkspace.shared.open(url)
@@ -1077,12 +1063,8 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
         }
     }
 
-    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        updateAuthBarVisibility(for: webView.url)
-    }
-
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        updateAuthBarVisibility(for: webView.url)
+        ensureInlineTouchIDButton(in: webView)
     }
 
     func webView(
@@ -1090,12 +1072,10 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
         didFailProvisionalNavigation navigation: WKNavigation!,
         withError error: Error
     ) {
-        loginAuthBar?.isHidden = true
         showLoadError(in: webView, error: error)
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        loginAuthBar?.isHidden = true
         showLoadError(in: webView, error: error)
     }
 

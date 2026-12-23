@@ -319,6 +319,18 @@ code {
   flex-shrink: 0;
 }
 
+.header-auth-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+
+.header-auth-hint {
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+}
+
 nav[aria-label="Primary"] a,
 .nav-button {
   display: inline-flex;

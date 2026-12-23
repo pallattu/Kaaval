@@ -1059,6 +1059,7 @@ struct LoginTemplate {
     active_nav: &'static str,
     csrf_token: String,
     passkey_host_eligible: bool,
+    desktop_app: bool,
     error: Option<String>,
 }
 
@@ -1536,6 +1537,7 @@ async fn login_page(State(state): State<Arc<WebState>>, headers: HeaderMap) -> R
             active_nav: "",
             csrf_token: String::new(),
             passkey_host_eligible: passkeys::is_passkey_rp_host_eligible(host),
+            desktop_app: is_desktop_app_request(&headers),
             error: None,
         },
         StatusCode::OK,
@@ -1572,6 +1574,7 @@ async fn login_submit(
                 active_nav: "",
                 csrf_token: String::new(),
                 passkey_host_eligible: passkeys::is_passkey_rp_host_eligible(host_val),
+                desktop_app: is_desktop_app_request(&headers),
                 error: Some("Incorrect password.".to_owned()),
             },
             StatusCode::UNAUTHORIZED,
@@ -1690,6 +1693,7 @@ async fn recovery_code_reset_submit(
                     active_nav: "",
                     csrf_token: String::new(),
                     passkey_host_eligible: passkeys::is_passkey_rp_host_eligible(&host),
+                    desktop_app: is_desktop_app_request(&headers),
                     error: Some(
                         "Too many failed recovery attempts. Wait 15 minutes or use kaaval reset-password locally."
                             .to_owned(),
@@ -1731,6 +1735,7 @@ async fn recovery_code_reset_submit(
                 active_nav: "",
                 csrf_token: String::new(),
                 passkey_host_eligible: passkeys::is_passkey_rp_host_eligible(&host),
+                desktop_app: is_desktop_app_request(&headers),
                 error: Some("Invalid or already-used recovery code.".to_owned()),
             },
             StatusCode::UNAUTHORIZED,
@@ -1744,6 +1749,7 @@ async fn recovery_code_reset_submit(
                 active_nav: "",
                 csrf_token: String::new(),
                 passkey_host_eligible: passkeys::is_passkey_rp_host_eligible(&host),
+                desktop_app: is_desktop_app_request(&headers),
                 error: Some(format!("Password reset failed: {err}")),
             },
             StatusCode::BAD_REQUEST,
@@ -3942,6 +3948,36 @@ mod tests {
         assert!(status_desktop.starts_with("HTTP/1.1 200"));
         assert!(status_desktop.contains("kaaval-app://restore-dns"));
         assert!(status_desktop.contains("kaaval-app://uninstall-service"));
+
+        // Desktop login renders Touch ID button inside the same <header class="site-header"> row.
+        let login_desktop = raw_http(
+            addr,
+            &format!(
+                "GET /login HTTP/1.1\r\nHost: {addr}\r\nUser-Agent: Mozilla/5.0 (Macintosh) KaavalDesktop/1.0\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(login_desktop.starts_with("HTTP/1.1 200"));
+        let header_start = login_desktop
+            .find("<header class=\"site-header\">")
+            .expect("login header present");
+        let header_end = login_desktop[header_start..]
+            .find("</header>")
+            .map(|i| header_start + i)
+            .expect("login header closed");
+        let header_html = &login_desktop[header_start..header_end];
+        assert!(header_html.contains("class=\"header-auth-bar\""));
+        assert!(header_html.contains("href=\"kaaval-app://unlock-touch-id\""));
+
+        let login_browser = raw_http(
+            addr,
+            &format!(
+                "GET /login HTTP/1.1\r\nHost: {addr}\r\nUser-Agent: Mozilla/5.0 Safari/605.1.15\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(login_browser.starts_with("HTTP/1.1 200"));
+        assert!(!login_browser.contains("kaaval-app://unlock-touch-id"));
 
         let verify_resp = raw_http(
             addr,

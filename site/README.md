@@ -16,6 +16,7 @@ Zero-build static site served by Cloudflare Workers Static Assets (`kaaval` Work
 - `/docs/`: Setup guides, compatibility matrix, Radar methodology, and architecture notes
 - `/downloads/`: Installers, SHA-256 checksum links, ad-hoc signing status, and loopback source commands
 - `/radar/watchlist/`: Browser-local `localStorage` watchlist (`noindex`, disallowed in `robots.txt`)
+- `/api/v1/advisories.json`, `/api/v1/changes.json`, `/api/v1/packages.json`: Static read-only JSON snapshots generated from `site/data/advisories.json`
 - `/404.html`: Helpful fallback page with search
 
 ## Regenerating pages (stdlib Python only)
@@ -37,4 +38,4 @@ python3 -m http.server 8081 --bind 127.0.0.1 --directory site
 
 See [docs/radar-architecture.md](../docs/radar-architecture.md) for how this static site shares `https://kaaval.pallattu.dev` with the planned `pallattu/kaaval-radar` `/api/v1` service, how website publishing stays separate from household software updates, and external source attribution/licensing notes (`NK-983`).
 
-All records currently in `site/data/advisories.json` are **synthetic sample records** (`CVE-9999-*`, `MAL-9999-*`, `AI-9999-*`) clearly labeled in the UI until live feed ingestion (`NK-984`) launches.
+`site/data/advisories.json` currently runs in `live` mode with automated snapshots from CISA KEV, FIRST EPSS, and OSV.dev, while retaining `synthetic-demo` support for offline testing.

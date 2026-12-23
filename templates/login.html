@@ -1,4 +1,12 @@
 {% extends "base.html" %}
+{% block header_actions %}
+{% if desktop_app %}
+<div class="header-auth-bar">
+  <span class="header-auth-hint">Sign in faster using your Mac:</span>
+  <a class="btn btn-secondary btn-sm" href="kaaval-app://unlock-touch-id">Unlock with Touch ID</a>
+</div>
+{% endif %}
+{% endblock %}
 {% block content %}
 <section class="panel auth-panel">
   <h1 id="main-content" tabindex="-1">Sign in</h1>
@@ -35,7 +43,7 @@
   </details>
 
   <p class="hint spacer-top">
-    <strong>Device sign-in:</strong> In the macOS menu-bar app, use <strong>Unlock with Touch ID</strong> in the toolbar.
+    <strong>Device sign-in:</strong> In the macOS menu-bar app, use <strong>Unlock with Touch ID</strong> in the top bar.
     {% if passkey_host_eligible %}
     This hostname is eligible for browser passkeys once the WebAuthn verifier is enabled; password sign-in always remains available as a recovery fallback.
     {% else %}

@@ -295,7 +295,7 @@ def page_home() -> str:
         <div class="cap-grid">
           <article class="cap-card">
             <div class="cap-head"><h3><a href="/home/">Kaaval Home</a></h3></div>
-            <p>Local-first DNS filtering, parental controls, device discovery, alerts, and privacy controls for macOS, Ubuntu, and Raspberry Pi.</p>
+            <p>Local-first DNS filtering, parental controls, device discovery, alerts, and privacy controls for macOS, Windows, Ubuntu, and Raspberry Pi.</p>
             <p class="cap-status"><span class="badge badge-live">Pre-release</span></p>
           </article>
           <article class="cap-card">
@@ -321,7 +321,7 @@ def page_home() -> str:
           <article class="cap-card">
             <div class="cap-head"><h3><a href="/products/">Antivirus &amp; Endpoint</a></h3></div>
             <p>Private, offline file scanning and local definitions, kept separate from home network filtering.</p>
-            <p class="cap-status"><span class="badge badge-planned">In design</span></p>
+            <p class="cap-status"><span class="badge badge-staged">Pre-release (experimental)</span></p>
           </article>
         </div>
       </div>
@@ -822,8 +822,8 @@ def page_products() -> str:
       <div class="container cap-grid">
         <article class="cap-card">
           <div class="cap-head"><h3><a href="/home/">Kaaval Home</a></h3></div>
-          <p>Open-source household DNS filtering, parental controls, device discovery, alerts, and local privacy controls for macOS, Ubuntu, and Raspberry Pi.</p>
-          <p class="cap-status"><span class="badge badge-live">Pre-release (v0.0.3)</span></p>
+          <p>Open-source household DNS filtering, parental controls, device discovery, alerts, and local privacy controls for macOS, Windows, Ubuntu, and Raspberry Pi.</p>
+          <p class="cap-status"><span class="badge badge-live">Pre-release (v0.0.4)</span></p>
         </article>
         <article class="cap-card">
           <div class="cap-head"><h3><a href="/radar/">Threat Radar</a></h3></div>
@@ -832,8 +832,8 @@ def page_products() -> str:
         </article>
         <article class="cap-card">
           <div class="cap-head"><h3>Antivirus &amp; Endpoint</h3></div>
-          <p>Private, offline file scanning and local definitions, kept separate from home network filtering.</p>
-          <p class="cap-status"><span class="badge badge-planned">In design</span></p>
+          <p>Private, offline file scanning, quarantine, and daily signed definitions (<code>kaaval.kvsig</code>), kept separate from home network filtering.</p>
+          <p class="cap-status"><span class="badge badge-staged">Pre-release (experimental)</span></p>
         </article>
         <article class="cap-card">
           <div class="cap-head"><h3>Linux Gateway Mode</h3></div>
@@ -841,14 +841,14 @@ def page_products() -> str:
           <p class="cap-status"><span class="badge badge-planned">Planned</span></p>
         </article>
         <article class="cap-card">
-          <div class="cap-head"><h3>Windows Desktop</h3></div>
-          <p>Unified Kaaval app for Windows.</p>
-          <p class="cap-status"><span class="badge badge-planned">Planned</span></p>
+          <div class="cap-head"><h3><a href="/downloads/#windows">Windows</a></h3></div>
+          <p>Standalone <code>kaaval.exe</code> CLI, web dashboard, and PowerShell startup task in <code>v0.0.4</code>. Native desktop GUI and code-signed installer are planned.</p>
+          <p class="cap-status"><span class="badge badge-live">Pre-release (v0.0.4)</span></p>
         </article>
         <article class="cap-card">
-          <div class="cap-head"><h3>iOS &amp; Android Companions</h3></div>
-          <p>Optional DNS client companion apps for mobile devices. Never runs a server on a phone.</p>
-          <p class="cap-status"><span class="badge badge-planned">Planned</span></p>
+          <div class="cap-head"><h3><a href="https://github.com/pallattu/Kaaval/blob/main/docs/mobile-companion.md">iOS &amp; Android Companions</a></h3></div>
+          <p>Zero-dependency LAN admin apps with QR pairing, pinned TLS, biometric unlock, local discovery, and quick-pause widgets. Never runs a server on a phone; store builds are planned.</p>
+          <p class="cap-status"><span class="badge badge-staged">Source / CI preview</span></p>
         </article>
       </div>
     </section>"""
@@ -895,7 +895,7 @@ def page_kaaval_home() -> str:
           <article class="cap-card">
             <div class="cap-head"><h3>Antivirus &amp; Endpoint</h3></div>
             <p>Private, offline file scanning on your computer. The dashboard honestly shows <em>Not scanned yet</em> until a full scan completes.</p>
-            <p class="cap-status"><span class="badge badge-planned">In design</span></p>
+            <p class="cap-status"><span class="badge badge-staged">Pre-release (experimental)</span></p>
           </article>
         </div>
 
@@ -907,7 +907,7 @@ def page_kaaval_home() -> str:
               <tr><th scope="col">Choice in setup</th><th scope="col">What runs on this computer</th><th scope="col">Household access</th></tr>
             </thead>
             <tbody>
-              <tr><th scope="row">Protect this computer</th><td><span>Local antivirus &amp; endpoint monitoring (in design)</span></td><td><span>Local settings only</span></td></tr>
+              <tr><th scope="row">Protect this computer</th><td><span>Local antivirus &amp; endpoint scanning (experimental)</span></td><td><span>Local settings only</span></td></tr>
               <tr><th scope="row">Protect my entire home network</th><td><span>Network filtering &amp; household policy service</span></td><td><span>Household administration</span></td></tr>
               <tr><th scope="row">Protect this computer and home network</th><td><span>Both local endpoint and network services</span></td><td><span>Household administration</span></td></tr>
               <tr><th scope="row">Connect to an existing household</th><td><span>Managed endpoint or management console only</span></td><td><span>Explicitly granted permissions</span></td></tr>
@@ -940,6 +940,8 @@ def page_docs() -> str:
             <li><a href="/downloads/">Downloads &amp; SHA-256 verification</a></li>
             <li><a href="https://github.com/pallattu/Kaaval/blob/main/docs/platform-support.md">Platform support matrix</a></li>
             <li><a href="https://github.com/pallattu/Kaaval/blob/main/docs/raspberry-pi.md">Raspberry Pi installation guide</a></li>
+            <li><a href="https://github.com/pallattu/Kaaval/blob/main/docs/packaging.md#windows-powershell--scheduled-task">Windows PowerShell &amp; scheduled task setup</a></li>
+            <li><a href="https://github.com/pallattu/Kaaval/blob/main/docs/mobile-companion.md">iOS &amp; Android companion pairing guide</a></li>
             <li><a href="https://github.com/pallattu/Kaaval/blob/main/docs/lan-https.md">Optional LAN HTTPS setup</a></li>
           </ul>
         </article>
@@ -963,8 +965,8 @@ def page_docs() -> str:
         </article>
         <article class="info-card">
           <h2>Public API (<code>/api/v1</code>)</h2>
-          <p>A versioned, read-only public advisory API is planned alongside our upcoming live Threat Radar service.</p>
-          <p><span class="badge badge-planned">Planned · P2</span></p>
+          <p>Read-only static JSON snapshots are published at <a href="/api/v1/advisories.json"><code>/api/v1/advisories.json</code></a>, <a href="/api/v1/changes.json"><code>/api/v1/changes.json</code></a>, and <a href="/api/v1/packages.json"><code>/api/v1/packages.json</code></a>. Dynamic query endpoints remain planned.</p>
+          <p><span class="badge badge-live">Static snapshots live</span></p>
         </article>
       </div>
     </section>"""
@@ -1005,18 +1007,25 @@ def page_downloads() -> str:
             <h3>Raspberry Pi</h3>
             <p class="download-meta">64-bit OS · <code>.tar.gz</code></p>
             <p>Always-on low-power home DNS node managed by <code>systemd</code> with <code>CAP_NET_BIND_SERVICE</code>.</p>
-            <a class="btn btn-secondary btn-block" href="https://github.com/pallattu/Kaaval/blob/main/docs/raspberry-pi.md">Raspberry Pi guide</a>
+            <div class="download-actions">
+              <a class="btn btn-secondary btn-block" href="https://github.com/pallattu/Kaaval/releases/download/v0.0.4/kaaval-rpi-0.0.4-arm64.tar.gz">Raspberry Pi ARM64 (.tar.gz)</a>
+            </div>
+            <p class="download-submeta"><a href="https://github.com/pallattu/Kaaval/releases/download/v0.0.4/kaaval-rpi-0.0.4-arm64.tar.gz.sha256">SHA-256 checksum</a> · <a href="https://github.com/pallattu/Kaaval/blob/main/docs/raspberry-pi.md">Setup guide</a></p>
           </article>
           <article class="download-card" id="linux">
             <h3>Ubuntu / Debian</h3>
             <p class="download-meta">x86-64 &amp; ARM64 · <code>.deb</code></p>
             <p>Upgrade-safe Debian package preserving configs and rules across updates, paired with a <code>WebKitGTK</code> window.</p>
-            <a class="btn btn-secondary btn-block" href="https://github.com/pallattu/Kaaval/releases">View .deb releases</a>
+            <div class="download-actions">
+              <a class="btn btn-secondary btn-block" href="https://github.com/pallattu/Kaaval/releases/download/v0.0.4/kaaval_0.0.4_amd64.deb">x86-64 (.deb)</a>
+              <a class="btn btn-secondary btn-block" href="https://github.com/pallattu/Kaaval/releases/download/v0.0.4/kaaval_0.0.4_arm64.deb">ARM64 (.deb)</a>
+            </div>
+            <p class="download-submeta"><a href="https://github.com/pallattu/Kaaval/releases/tag/v0.0.4">SHA-256 &amp; all assets</a></p>
           </article>
         </div>
 
         <p class="signing-note">
-          Signing &amp; OS notes: Public macOS builds are currently ad-hoc signed until Developer ID notarization is enabled (on first open, allow the app in System Settings &gt; Privacy &amp; Security, or right-click &gt; Open). The macOS menu-bar app targets macOS 13.0+ on both Apple Silicon and Intel; older Intel Macs on macOS 10.12+ can run the standalone <code>kaaval-macos-x86_64.tar.gz</code> CLI. Windows builds are unsigned pre-releases and may show a SmartScreen warning until code signing is configured.
+          Signing &amp; OS notes: Public macOS builds are currently ad-hoc signed until Developer ID notarization is enabled (on first open, allow the app in System Settings &gt; Privacy &amp; Security, or right-click &gt; Open). The macOS menu-bar app targets macOS 13.0+ on both Apple Silicon and Intel; older Intel Macs on macOS 10.12+ can run the standalone <code>kaaval-macos-x86_64.tar.gz</code> CLI. Windows builds are unsigned pre-releases and may show a SmartScreen warning until code signing is configured. For building and pairing the iOS and Android companion apps from source, see the <a href="https://github.com/pallattu/Kaaval/blob/main/docs/mobile-companion.md">mobile companion guide</a>.
         </p>
 
         <figure class="source-box">
