@@ -23,6 +23,7 @@ ALLOWED_ACTIONS = {
     "restore-dns",
     "uninstall-service",
     "pick-scan-folder",
+    "reset-password",
 }
 
 
@@ -125,6 +126,92 @@ def parse_desktop_action(uri: str) -> str | None:
         return None
     action = (parsed.hostname or "").lower()
     return action if action in ALLOWED_ACTIONS else None
+
+
+def find_kaaval_config() -> Path | None:
+    env_cfg = os.environ.get("KAAVAL_CONFIG", "").strip()
+    candidates = ([Path(env_cfg)] if env_cfg else []) + [
+        Path.home() / ".config" / "kaaval" / "kaaval.conf",
+        Path("/etc/kaaval/kaaval.conf"),
+    ]
+    for path in candidates:
+        if path.is_file():
+            return path
+    return None
+
+
+def find_kaaval_binary() -> str | None:
+    env_bin = os.environ.get("KAAVAL_BIN", "").strip()
+    if env_bin and os.access(env_bin, os.X_OK):
+        return env_bin
+    on_path = shutil.which("kaaval")
+    if on_path:
+        return on_path
+    repo_root = Path(__file__).resolve().parents[2]
+    candidates = [
+        Path("/usr/local/bin/kaaval"),
+        Path("/usr/bin/kaaval"),
+        repo_root / "target" / "release" / "kaaval",
+        repo_root / "target" / "debug" / "kaaval",
+    ]
+    for path in candidates:
+        if path.is_file() and os.access(path, os.X_OK):
+            return str(path)
+    return None
+
+
+def validate_new_password(new_password: str, confirm_password: str) -> str | None:
+    if not new_password or len(new_password) < 12:
+        return "Use at least 12 characters. Dashboard access was not changed."
+    if new_password != confirm_password:
+        return "New password and confirmation do not match. Dashboard access was not changed."
+    return None
+
+
+def needs_privilege_for_config(cfg: Path) -> bool:
+    return not os.access(cfg, os.W_OK) and not os.access(cfg.parent, os.W_OK)
+
+
+def default_verify_os_admin() -> bool:
+    if not shutil.which("pkexec"):
+        return False
+    res = subprocess.run(["pkexec", "true"], capture_output=True, text=True, check=False)
+    return res.returncode == 0
+
+
+def run_local_password_reset(
+    new_password: str,
+    confirm_password: str,
+    *,
+    config_path: Path | None = None,
+    binary: str | None = None,
+    verify_os_admin=None,
+    run_cmd=None,
+) -> tuple[bool, str]:
+    """Verify OS admin first, then reset via `kaaval reset-password --password-stdin`."""
+    verifier = verify_os_admin or default_verify_os_admin
+    if not verifier():
+        return (False, "Administrator verification canceled or failed. Dashboard access is unchanged.")
+    err = validate_new_password(new_password, confirm_password)
+    if err is not None:
+        return (False, err)
+    cfg = config_path or find_kaaval_config()
+    if cfg is None:
+        return (False, "Could not locate kaaval.conf. Dashboard access is unchanged.")
+    bin_path = binary or find_kaaval_binary()
+    if not bin_path:
+        return (False, "Could not locate the kaaval binary. Dashboard access is unchanged.")
+    argv = [bin_path, "reset-password", "--config", str(cfg), "--password-stdin"]
+    if needs_privilege_for_config(cfg) and shutil.which("pkexec"):
+        argv = ["pkexec", *argv]
+    runner = run_cmd or (
+        lambda cmd, **kw: subprocess.run(cmd, capture_output=True, text=True, check=False, **kw)
+    )
+    res = runner(argv, input=f"{new_password}\n")
+    if res.returncode == 0:
+        return (True, "Password updated.")
+    detail = (res.stderr or res.stdout or "").strip() or "Reset command failed."
+    return (False, f"{detail} Dashboard access is unchanged.")
 
 
 def build_pkexec_command(action: str) -> tuple[str, str, list[str]] | None:
@@ -255,6 +342,74 @@ def main() -> int:
                 webview.evaluate_javascript(js, -1, None, None, None, None, None)
         dlg.destroy()
 
+    def show_info(title: str, body: str) -> None:
+        msg = Gtk.MessageDialog(
+            transient_for=window,
+            flags=0,
+            message_type=Gtk.MessageType.INFO,
+            buttons=Gtk.ButtonsType.OK,
+            text=title,
+        )
+        msg.format_secondary_text(body)
+        msg.run()
+        msg.destroy()
+
+    def reset_password_with_os_prompt() -> None:
+        if not default_verify_os_admin():
+            show_info(
+                "Administrator verification canceled",
+                "Dashboard password was not changed.",
+            )
+            return
+        dlg = Gtk.Dialog(
+            title="Reset Kaaval dashboard password",
+            transient_for=window,
+            flags=0,
+        )
+        dlg.add_buttons(
+            Gtk.STOCK_CANCEL,
+            Gtk.ResponseType.CANCEL,
+            "Reset password",
+            Gtk.ResponseType.OK,
+        )
+        dlg.set_default_response(Gtk.ResponseType.OK)
+        box = dlg.get_content_area()
+        box.set_spacing(8)
+        intro = Gtk.Label(
+            label="Enter and confirm a new dashboard password (12+ characters). Computer credentials are never sent to the dashboard."
+        )
+        intro.set_line_wrap(True)
+        intro.set_xalign(0.0)
+        new_label = Gtk.Label(label="New dashboard password (12+ characters)")
+        new_label.set_xalign(0.0)
+        new_entry = Gtk.Entry()
+        new_entry.set_visibility(False)
+        new_entry.set_activates_default(True)
+        confirm_label = Gtk.Label(label="Confirm new password")
+        confirm_label.set_xalign(0.0)
+        confirm_entry = Gtk.Entry()
+        confirm_entry.set_visibility(False)
+        confirm_entry.set_activates_default(True)
+        for widget in (intro, new_label, new_entry, confirm_label, confirm_entry):
+            box.pack_start(widget, False, False, 0)
+        dlg.show_all()
+        new_entry.grab_focus()
+        resp = dlg.run()
+        new_pw = new_entry.get_text()
+        confirm_pw = confirm_entry.get_text()
+        dlg.destroy()
+        if resp != Gtk.ResponseType.OK:
+            return
+        ok, message = run_local_password_reset(
+            new_pw,
+            confirm_pw,
+            verify_os_admin=lambda: True,
+        )
+        if not ok:
+            show_info("Password reset failed", message)
+            return
+        webview.load_uri(f"{url.rstrip('/')}/login?reset=ok")
+
     def on_decide_policy(_view, decision, decision_type):
         if decision_type == WebKit2.PolicyDecisionType.NAVIGATION_ACTION:
             req = decision.get_navigation_action().get_request()
@@ -264,6 +419,8 @@ def main() -> int:
                 decision.ignore()
                 if action == "pick-scan-folder":
                     pick_scan_folder()
+                elif action == "reset-password":
+                    reset_password_with_os_prompt()
                 else:
                     confirm_and_run(action)
                 return True

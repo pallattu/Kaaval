@@ -1051,6 +1051,12 @@ struct SetupTemplate {
     error: Option<String>,
 }
 
+#[derive(Default, serde::Deserialize)]
+struct LoginQuery {
+    #[serde(default)]
+    reset: Option<String>,
+}
+
 #[derive(Template)]
 #[template(path = "login.html")]
 struct LoginTemplate {
@@ -1060,6 +1066,7 @@ struct LoginTemplate {
     csrf_token: String,
     passkey_host_eligible: bool,
     desktop_app: bool,
+    reset_notice: Option<String>,
     error: Option<String>,
 }
 
@@ -1522,7 +1529,11 @@ async fn setup_submit(
     ([(header::SET_COOKIE, cookie)], Redirect::to("/")).into_response()
 }
 
-async fn login_page(State(state): State<Arc<WebState>>, headers: HeaderMap) -> Response {
+async fn login_page(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Query(query): Query<LoginQuery>,
+) -> Response {
     if !state.is_configured() {
         return Redirect::to("/setup").into_response();
     }
@@ -1530,6 +1541,10 @@ async fn login_page(State(state): State<Arc<WebState>>, headers: HeaderMap) -> R
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
+    let reset_notice = (query.reset.as_deref() == Some("ok")).then(|| {
+        "Password updated. All previous sessions have been signed out. Sign in with your new password below. On macOS, update any saved Touch ID password when prompted."
+            .to_owned()
+    });
     render_html(
         LoginTemplate {
             title: "Sign in",
@@ -1538,6 +1553,7 @@ async fn login_page(State(state): State<Arc<WebState>>, headers: HeaderMap) -> R
             csrf_token: String::new(),
             passkey_host_eligible: passkeys::is_passkey_rp_host_eligible(host),
             desktop_app: is_desktop_app_request(&headers),
+            reset_notice,
             error: None,
         },
         StatusCode::OK,
@@ -1575,6 +1591,7 @@ async fn login_submit(
                 csrf_token: String::new(),
                 passkey_host_eligible: passkeys::is_passkey_rp_host_eligible(host_val),
                 desktop_app: is_desktop_app_request(&headers),
+                reset_notice: None,
                 error: Some("Incorrect password.".to_owned()),
             },
             StatusCode::UNAUTHORIZED,
@@ -1608,6 +1625,8 @@ async fn logout_submit(
 struct RecoveryResetForm {
     recovery_code: String,
     new_password: String,
+    #[serde(default)]
+    confirm_password: Option<String>,
 }
 
 async fn recovery_code_generate_submit(
@@ -1694,6 +1713,7 @@ async fn recovery_code_reset_submit(
                     csrf_token: String::new(),
                     passkey_host_eligible: passkeys::is_passkey_rp_host_eligible(&host),
                     desktop_app: is_desktop_app_request(&headers),
+                    reset_notice: None,
                     error: Some(
                         "Too many failed recovery attempts. Wait 15 minutes or use kaaval reset-password locally."
                             .to_owned(),
@@ -1736,10 +1756,28 @@ async fn recovery_code_reset_submit(
                 csrf_token: String::new(),
                 passkey_host_eligible: passkeys::is_passkey_rp_host_eligible(&host),
                 desktop_app: is_desktop_app_request(&headers),
+                reset_notice: None,
                 error: Some("Invalid or already-used recovery code.".to_owned()),
             },
             StatusCode::UNAUTHORIZED,
         );
+    }
+    if let Some(confirm) = form.confirm_password.as_deref() {
+        if confirm != form.new_password {
+            return render_html(
+                LoginTemplate {
+                    title: "Sign in",
+                    authenticated: false,
+                    active_nav: "",
+                    csrf_token: String::new(),
+                    passkey_host_eligible: passkeys::is_passkey_rp_host_eligible(&host),
+                    desktop_app: is_desktop_app_request(&headers),
+                    reset_notice: None,
+                    error: Some("New password and confirmation do not match.".to_owned()),
+                },
+                StatusCode::BAD_REQUEST,
+            );
+        }
     }
     if let Err(err) = state.reset_admin_password(&form.new_password) {
         return render_html(
@@ -1750,6 +1788,7 @@ async fn recovery_code_reset_submit(
                 csrf_token: String::new(),
                 passkey_host_eligible: passkeys::is_passkey_rp_host_eligible(&host),
                 desktop_app: is_desktop_app_request(&headers),
+                reset_notice: None,
                 error: Some(format!("Password reset failed: {err}")),
             },
             StatusCode::BAD_REQUEST,
@@ -1762,7 +1801,7 @@ async fn recovery_code_reset_submit(
     if let Ok(mut guard) = state.recovery_failures.lock() {
         *guard = (0, 0);
     }
-    Redirect::to("/login").into_response()
+    Redirect::to("/login?reset=ok").into_response()
 }
 
 async fn rules_page(
@@ -6697,5 +6736,318 @@ mod tests {
 
         handle.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn login_forgot_password_shows_computer_verify_for_desktop_and_host_guide_for_browser() {
+        let store = Store::open_in_memory().unwrap();
+        let state = Arc::new(WebState::new(store, DEFAULT_SESSION_TTL, false));
+        state.reset_admin_password("initial-password-1234").unwrap();
+        let code = auth::generate_recovery_code();
+        let code_hash = hash_password(&auth::normalize_recovery_code(&code)).unwrap();
+        state
+            .store
+            .lock()
+            .unwrap()
+            .set_setting(auth::RECOVERY_CODE_HASH_SETTING, &code_hash)
+            .unwrap();
+
+        let app = build_router(Arc::clone(&state));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let desktop_login = raw_http(
+            addr,
+            &format!(
+                "GET /login HTTP/1.1\r\nHost: {addr}\r\nUser-Agent: Mozilla/5.0 (Macintosh) KaavalDesktop/1.0\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(desktop_login.starts_with("HTTP/1.1 200"));
+        assert!(desktop_login.contains("Forgot password?"));
+        let verify_idx = desktop_login
+            .find("href=\"kaaval-app://reset-password\"")
+            .expect("desktop login shows Verify with this computer");
+        let code_idx = desktop_login
+            .find("Or use a one-time recovery code")
+            .expect("desktop login also keeps recovery-code fallback");
+        assert!(verify_idx < code_idx);
+
+        let browser_login = raw_http(
+            addr,
+            &format!(
+                "GET /login HTTP/1.1\r\nHost: {addr}\r\nUser-Agent: Mozilla/5.0 Safari/605.1.15\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(browser_login.starts_with("HTTP/1.1 200"));
+        assert!(!browser_login.contains("kaaval-app://reset-password"));
+        assert!(browser_login.contains("docs/recovery.md"));
+        assert!(browser_login.contains("kaaval reset-password"));
+
+        let reset_ok = raw_http(
+            addr,
+            &format!("GET /login?reset=ok HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(reset_ok.starts_with("HTTP/1.1 200"));
+        assert!(reset_ok.contains("Password updated."));
+        assert!(reset_ok.contains("Touch ID"));
+
+        // Mismatched confirm_password returns 400 and does NOT consume the recovery code.
+        let body = format!(
+            "recovery_code={code}&new_password=brand-new-pass-1111&confirm_password=different-pass-2222"
+        );
+        let mismatch = raw_http(
+            addr,
+            &format!(
+                "POST /login/recover HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        )
+        .await;
+        assert!(mismatch.starts_with("HTTP/1.1 400"));
+        assert!(mismatch.contains("do not match"));
+        let stored = state
+            .store
+            .lock()
+            .unwrap()
+            .get_setting(auth::RECOVERY_CODE_HASH_SETTING)
+            .unwrap()
+            .unwrap_or_default();
+        assert!(!stored.is_empty());
+    }
+
+    #[tokio::test]
+    async fn nk1026_all_recovery_paths_invalidate_sessions_preserve_state_and_survive_restart() {
+        let tmp = std::env::temp_dir().join(format!(
+            "kaaval-nk1026-{}.db",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+
+        let spawn_server = |db_path: &std::path::Path| {
+            let store = Store::open(db_path).unwrap();
+            let state = Arc::new(WebState::new(store, DEFAULT_SESSION_TTL, false));
+            let router = build_router(Arc::clone(&state));
+            (state, router)
+        };
+
+        async fn login_cookie(addr: SocketAddr, password: &str) -> Option<String> {
+            let body = format!("password={password}");
+            let resp = raw_http(
+                addr,
+                &format!(
+                    "POST /login HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                ),
+            )
+            .await;
+            if !resp.starts_with("HTTP/1.1 303") {
+                return None;
+            }
+            resp.lines()
+                .find(|l| l.to_ascii_lowercase().starts_with("set-cookie:"))
+                .and_then(|l| l.split(':').nth(1))
+                .and_then(|v| v.split(';').next())
+                .map(|s| s.trim().to_owned())
+        }
+
+        // Seed household state: profile, device, rule, schedule, password, and recovery code.
+        {
+            let mut store = Store::open(&tmp).unwrap();
+            let kid = ProfileId::new("kid").unwrap();
+            store
+                .upsert_profile(kaaval_policy::ProfilePolicy {
+                    id: kid.clone(),
+                    default_action: Action::Allow,
+                })
+                .unwrap();
+            store
+                .upsert_device(&kaaval_storage::StoredDevice {
+                    id: kaaval_devices::DeviceId::new("tablet-keep").unwrap(),
+                    display_name: "Kids Tablet".to_owned(),
+                    profile_id: Some(kid.clone()),
+                    mac: None,
+                    ip: "192.0.2.55".parse().unwrap(),
+                })
+                .unwrap();
+            store
+                .upsert_rule(Rule {
+                    id: RuleId::new("blocked-keep").unwrap(),
+                    scope: RuleScope::Household,
+                    pattern: DomainPattern::parse("blocked-keep.example").unwrap(),
+                    action: Action::Block,
+                    note: None,
+                })
+                .unwrap();
+            store
+                .upsert_schedule(&kaaval_scheduler::ScheduleRule {
+                    id: "bedtime-keep".to_owned(),
+                    profile_id: kid,
+                    action: Action::Block,
+                    window: kaaval_scheduler::TimeWindow::new(
+                        kaaval_scheduler::DaySet::Daily,
+                        21,
+                        0,
+                        23,
+                        0,
+                    )
+                    .unwrap(),
+                })
+                .unwrap();
+        }
+
+        let assert_state_preserved = |store: &Store| {
+            assert_eq!(store.load_profiles().unwrap().len(), 1);
+            assert_eq!(store.load_devices().unwrap().len(), 1);
+            assert_eq!(store.load_schedules().unwrap().len(), 1);
+            let snap = store.load_active_snapshot().unwrap();
+            assert_eq!(snap.rules().len(), 1);
+            let blocked = kaaval_core::DomainName::parse("blocked-keep.example").unwrap();
+            let allowed = kaaval_core::DomainName::parse("unrelated.example").unwrap();
+            assert_eq!(snap.evaluate(None, &blocked).action, Action::Block);
+            assert_eq!(snap.evaluate(None, &allowed).action, Action::Allow);
+        };
+
+        // Start server instance #1 and set initial password + recovery code.
+        let (state1, router1) = spawn_server(&tmp);
+        state1.reset_admin_password("initial-pass-0001").unwrap();
+        let code = auth::generate_recovery_code();
+        let code_hash = hash_password(&auth::normalize_recovery_code(&code)).unwrap();
+        state1
+            .store
+            .lock()
+            .unwrap()
+            .set_setting(auth::RECOVERY_CODE_HASH_SETTING, &code_hash)
+            .unwrap();
+        let listener1 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr1 = listener1.local_addr().unwrap();
+        let srv1 = tokio::spawn(async move {
+            let _ = axum::serve(listener1, router1).await;
+        });
+
+        let c1a = login_cookie(addr1, "initial-pass-0001").await.unwrap();
+        let c1b = login_cookie(addr1, "initial-pass-0001").await.unwrap();
+
+        // Path 1: One-time recovery code via POST /login/recover.
+        let body = format!(
+            "recovery_code={code}&new_password=code-reset-pass-0002&confirm_password=code-reset-pass-0002"
+        );
+        let recover_resp = raw_http(
+            addr1,
+            &format!(
+                "POST /login/recover HTTP/1.1\r\nHost: {addr1}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        )
+        .await;
+        assert!(recover_resp.starts_with("HTTP/1.1 303"));
+        assert!(recover_resp.contains("/login?reset=ok"));
+
+        for c in [&c1a, &c1b] {
+            let resp = raw_http(
+                addr1,
+                &format!(
+                    "GET / HTTP/1.1\r\nHost: {addr1}\r\nCookie: {c}\r\nConnection: close\r\n\r\n"
+                ),
+            )
+            .await;
+            assert!(resp.starts_with("HTTP/1.1 303") && resp.contains("/login"));
+        }
+        assert!(login_cookie(addr1, "initial-pass-0001").await.is_none());
+        let c2a = login_cookie(addr1, "code-reset-pass-0002").await.unwrap();
+        let c2b = login_cookie(addr1, "code-reset-pass-0002").await.unwrap();
+        assert_state_preserved(&state1.store.lock().unwrap());
+
+        // Simulate restart #1: reopen SQLite in a fresh server instance.
+        srv1.abort();
+        let (state2, router2) = spawn_server(&tmp);
+        let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr2 = listener2.local_addr().unwrap();
+        let srv2 = tokio::spawn(async move {
+            let _ = axum::serve(listener2, router2).await;
+        });
+
+        // Old password and pre-reset sessions stay invalid after restart; new session still works.
+        assert!(login_cookie(addr2, "initial-pass-0001").await.is_none());
+        for c in [&c1a, &c1b] {
+            let resp = raw_http(
+                addr2,
+                &format!(
+                    "GET / HTTP/1.1\r\nHost: {addr2}\r\nCookie: {c}\r\nConnection: close\r\n\r\n"
+                ),
+            )
+            .await;
+            assert!(resp.starts_with("HTTP/1.1 303") && resp.contains("/login"));
+        }
+        let ok_after_restart = raw_http(
+            addr2,
+            &format!(
+                "GET / HTTP/1.1\r\nHost: {addr2}\r\nCookie: {c2a}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(ok_after_restart.starts_with("HTTP/1.1 200"));
+        assert_state_preserved(&state2.store.lock().unwrap());
+
+        // Path 2: Separate-process local reset (used by CLI and desktop OS-verified recovery).
+        let cli_store = Store::open(&tmp).unwrap();
+        let cli_state = WebState::new(cli_store, DEFAULT_SESSION_TTL, false);
+        cli_state
+            .reset_admin_password("local-reset-pass-0003")
+            .unwrap();
+
+        for c in [&c2a, &c2b] {
+            let resp = raw_http(
+                addr2,
+                &format!(
+                    "GET / HTTP/1.1\r\nHost: {addr2}\r\nCookie: {c}\r\nConnection: close\r\n\r\n"
+                ),
+            )
+            .await;
+            assert!(resp.starts_with("HTTP/1.1 303") && resp.contains("/login"));
+        }
+        assert!(login_cookie(addr2, "code-reset-pass-0002").await.is_none());
+        assert_state_preserved(&state2.store.lock().unwrap());
+
+        // Simulate restart #2 and confirm persistence.
+        srv2.abort();
+        let (state3, router3) = spawn_server(&tmp);
+        let listener3 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr3 = listener3.local_addr().unwrap();
+        let srv3 = tokio::spawn(async move {
+            let _ = axum::serve(listener3, router3).await;
+        });
+
+        assert!(login_cookie(addr3, "code-reset-pass-0002").await.is_none());
+        for c in [&c2a, &c2b] {
+            let resp = raw_http(
+                addr3,
+                &format!(
+                    "GET / HTTP/1.1\r\nHost: {addr3}\r\nCookie: {c}\r\nConnection: close\r\n\r\n"
+                ),
+            )
+            .await;
+            assert!(resp.starts_with("HTTP/1.1 303") && resp.contains("/login"));
+        }
+        let c3 = login_cookie(addr3, "local-reset-pass-0003").await.unwrap();
+        let ok_final = raw_http(
+            addr3,
+            &format!(
+                "GET / HTTP/1.1\r\nHost: {addr3}\r\nCookie: {c3}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(ok_final.starts_with("HTTP/1.1 200"));
+        assert_state_preserved(&state3.store.lock().unwrap());
+
+        srv3.abort();
+        let _ = std::fs::remove_file(&tmp);
     }
 }

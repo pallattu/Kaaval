@@ -236,7 +236,7 @@ final class DaemonController: ObservableObject {
     @Published var lastMessage = "Checking status..."
 
     private let appDir: URL
-    private let configURL: URL
+    let configURL: URL
     private var process: Process?
     private var pollTimer: Timer?
     private var isCheckingStatus = false
@@ -310,7 +310,7 @@ final class DaemonController: ObservableObject {
         }
     }
 
-    private func binaryURL() -> URL? {
+    func binaryURL() -> URL? {
         if let bundled = Bundle.main.resourceURL?.appendingPathComponent("kaaval"),
            FileManager.default.isExecutableFile(atPath: bundled.path) {
             return bundled
@@ -341,7 +341,7 @@ final class DaemonController: ObservableObject {
         }
     }
 
-    private func dashboardBaseURL() -> URL {
+    func dashboardBaseURL() -> URL {
         Self.readDashboardBaseURL(from: configURL)
     }
 
@@ -957,6 +957,231 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
         webView?.evaluateJavaScript(js, completionHandler: nil)
     }
 
+    private func showRecoveryAlert(title: String, message: String, style: NSAlert.Style = .warning) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        alert.alertStyle = style
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
+    }
+
+    private func resetPasswordWithComputerVerification() {
+        DeviceAuthHelper.authenticate(
+            reason: "Verify your Mac account to reset your Kaaval dashboard password"
+        ) { [weak self] ok in
+            guard ok, let self else { return }
+            let alert = NSAlert()
+            alert.messageText = "Reset Kaaval dashboard password"
+            alert.informativeText = "Enter and confirm a new dashboard password (at least 12 characters). Your Mac password is never sent to the dashboard."
+
+            let hasSavedTouchID = DeviceAuthHelper.hasSavedPassword()
+            let stack = NSStackView()
+            stack.orientation = .vertical
+            stack.alignment = .leading
+            stack.spacing = 8
+            stack.translatesAutoresizingMaskIntoConstraints = false
+
+            let newLabel = NSTextField(labelWithString: "New dashboard password (12+ characters)")
+            newLabel.font = .systemFont(ofSize: 12)
+            let newField = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
+            newField.placeholderString = "New password"
+            newField.translatesAutoresizingMaskIntoConstraints = false
+
+            let confirmLabel = NSTextField(labelWithString: "Confirm new password")
+            confirmLabel.font = .systemFont(ofSize: 12)
+            let confirmField = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
+            confirmField.placeholderString = "Confirm new password"
+            confirmField.translatesAutoresizingMaskIntoConstraints = false
+
+            stack.addArrangedSubview(newLabel)
+            stack.addArrangedSubview(newField)
+            stack.addArrangedSubview(confirmLabel)
+            stack.addArrangedSubview(confirmField)
+
+            var updateTouchIDCheck: NSButton?
+            if hasSavedTouchID {
+                let check = NSButton(
+                    checkboxWithTitle: "Update saved Touch ID password in Keychain",
+                    target: nil,
+                    action: nil
+                )
+                check.state = .on
+                stack.addArrangedSubview(check)
+                updateTouchIDCheck = check
+            }
+
+            let accessoryHeight: CGFloat = hasSavedTouchID ? 132 : 104
+            let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: accessoryHeight))
+            accessory.addSubview(stack)
+            NSLayoutConstraint.activate([
+                stack.topAnchor.constraint(equalTo: accessory.topAnchor),
+                stack.leadingAnchor.constraint(equalTo: accessory.leadingAnchor),
+                stack.trailingAnchor.constraint(equalTo: accessory.trailingAnchor),
+                stack.bottomAnchor.constraint(lessThanOrEqualTo: accessory.bottomAnchor),
+                newField.widthAnchor.constraint(equalToConstant: 300),
+                confirmField.widthAnchor.constraint(equalToConstant: 300),
+            ])
+            newField.nextKeyView = confirmField
+            if let check = updateTouchIDCheck {
+                confirmField.nextKeyView = check
+            }
+
+            alert.accessoryView = accessory
+            alert.addButton(withTitle: "Reset password")
+            alert.addButton(withTitle: "Cancel")
+            alert.window.initialFirstResponder = newField
+
+            let resp = alert.runModal()
+            guard resp == .alertFirstButtonReturn else { return }
+
+            let newPassword = newField.stringValue
+            let confirmPassword = confirmField.stringValue
+            guard newPassword.count >= 12 else {
+                self.showRecoveryAlert(
+                    title: "Password too short",
+                    message: "Use at least 12 characters. Dashboard access was not changed."
+                )
+                return
+            }
+            guard newPassword == confirmPassword else {
+                self.showRecoveryAlert(
+                    title: "Passwords do not match",
+                    message: "Enter the same password in both fields. Dashboard access was not changed."
+                )
+                return
+            }
+
+            let daemon = DaemonController.shared
+            let binURL = daemon?.binaryURL() ?? URL(fileURLWithPath: "/usr/local/bin/kaaval")
+            guard FileManager.default.isExecutableFile(atPath: binURL.path) else {
+                self.showRecoveryAlert(
+                    title: "Kaaval binary not found",
+                    message: "Rebuild or reinstall Kaaval before resetting the password."
+                )
+                return
+            }
+            let cfgPath = daemon?.configURL.path ?? FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Application Support/Kaaval/kaaval.conf").path
+            let shouldUpdateKeychain = updateTouchIDCheck?.state == .on
+
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let result = Self.runPasswordReset(
+                    binaryPath: binURL.path,
+                    configPath: cfgPath,
+                    newPassword: newPassword
+                )
+                Task { @MainActor in
+                    guard let self else { return }
+                    switch result {
+                    case .success:
+                        if hasSavedTouchID {
+                            if shouldUpdateKeychain {
+                                _ = DeviceAuthHelper.savePassword(newPassword)
+                            } else {
+                                DeviceAuthHelper.deletePassword()
+                            }
+                        }
+                        let base = daemon?.dashboardBaseURL() ?? DaemonController.readDashboardBaseURL()
+                        var comps = URLComponents(url: base.appendingPathComponent("login"), resolvingAgainstBaseURL: false)
+                        comps?.queryItems = [URLQueryItem(name: "reset", value: "ok")]
+                        if let loginURL = comps?.url {
+                            self.webView?.load(URLRequest(url: loginURL))
+                        }
+                    case .failure(let err):
+                        self.showRecoveryAlert(
+                            title: "Password reset failed",
+                            message: "\(err.localizedDescription) Dashboard access was not changed."
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    nonisolated private static func runPasswordReset(
+        binaryPath: String,
+        configPath: String,
+        newPassword: String
+    ) -> Result<Void, NSError> {
+        let payload = Data((newPassword + "\n").utf8)
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: binaryPath)
+        proc.arguments = ["reset-password", "--config", configPath, "--password-stdin"]
+        let stdinPipe = Pipe()
+        let stderrPipe = Pipe()
+        proc.standardInput = stdinPipe
+        proc.standardOutput = Pipe()
+        proc.standardError = stderrPipe
+        do {
+            try proc.run()
+            stdinPipe.fileHandleForWriting.write(payload)
+            try? stdinPipe.fileHandleForWriting.close()
+            proc.waitUntilExit()
+        } catch {
+            return .failure(error as NSError)
+        }
+        if proc.terminationStatus == 0 {
+            return .success(())
+        }
+        let errText = String(data: stderrPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let lowerErr = errText.lowercased()
+        let needsElevation = lowerErr.contains("readonly")
+            || lowerErr.contains("permission denied")
+            || lowerErr.contains("operation not permitted")
+        if !needsElevation {
+            return .failure(NSError(
+                domain: "dev.pallattu.kaaval",
+                code: Int(proc.terminationStatus),
+                userInfo: [NSLocalizedDescriptionKey: errText.isEmpty ? "Reset command failed." : errText]
+            ))
+        }
+
+        // Fall back to a short-lived 0600 temp file piped via administrator privileges so the
+        // password never appears in command-line arguments.
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kaaval-reset-\(UUID().uuidString).tmp")
+        let created = FileManager.default.createFile(
+            atPath: tempURL.path,
+            contents: payload,
+            attributes: [.posixPermissions: 0o600]
+        )
+        guard created else {
+            return .failure(NSError(
+                domain: "dev.pallattu.kaaval",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "Could not create temporary file for elevated reset."]
+            ))
+        }
+        defer {
+            let zeros = Data(repeating: 0, count: payload.count)
+            if let handle = try? FileHandle(forWritingTo: tempURL) {
+                try? handle.write(contentsOf: zeros)
+                try? handle.close()
+            }
+            try? FileManager.default.removeItem(at: tempURL)
+        }
+        let escapeArg: (String) -> String = { arg in
+            "'" + arg.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        }
+        let shellCmd = "\(escapeArg(binaryPath)) reset-password --config \(escapeArg(configPath)) --password-stdin < \(escapeArg(tempURL.path))"
+        let appleCmd = shellCmd.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        let source = "do shell script \"\(appleCmd)\" with administrator privileges"
+        var errorInfo: NSDictionary?
+        let script = NSAppleScript(source: source)
+        _ = script?.executeAndReturnError(&errorInfo)
+        if let err = errorInfo {
+            let msg = err[NSAppleScript.errorMessage] as? String ?? "Administrator verification canceled."
+            return .failure(NSError(
+                domain: "dev.pallattu.kaaval",
+                code: 2,
+                userInfo: [NSLocalizedDescriptionKey: msg]
+            ))
+        }
+        return .success(())
+    }
+
     func show(url: URL) {
         allowedHost = url.host?.lowercased()
         allowedPort = Self.effectivePort(for: url)
@@ -997,6 +1222,10 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
     private func handleDesktopAction(_ action: String, webView: WKWebView) {
         if action == "unlock-touch-id" {
             unlockWithTouchID()
+            return
+        }
+        if action == "reset-password" {
+            resetPasswordWithComputerVerification()
             return
         }
         if action == "open-full-disk-access" {

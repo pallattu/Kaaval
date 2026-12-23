@@ -28,7 +28,25 @@ When running two synchronized DNS nodes (for example, a Mac and a Linux machine)
 
 ## 3. Lost administrator password
 
-With local filesystem access on the host running Kaaval, reset the administrator password offline without exposing any unauthenticated reset route over the network:
+Three local-first recovery options are available. None expose an unauthenticated reset route over the network, and none send computer credentials to the dashboard.
+
+### Option A: Verify with this computer (macOS & Ubuntu desktop apps)
+
+1. Open the Kaaval desktop app on the computer running Kaaval.
+2. On the sign-in screen, select **Forgot password?**, then **Verify with this computer**.
+3. Complete the native operating system prompt (Touch ID or Mac login password on macOS, or polkit administrator prompt on Ubuntu). Canceling or failing this check leaves access unchanged.
+4. Enter and confirm a new dashboard password (12+ characters). On macOS, if you previously saved a Touch ID password in Keychain, keep the update checkbox checked (or clear it to remove the old saved password).
+5. You are returned to `/login?reset=ok` to sign in fresh with the new password.
+
+If you are signing in from a remote browser on another device, open the Kaaval desktop app on the host computer and use this option there (or use Option B or Option C below).
+
+### Option B: One-time recovery code
+
+If you generated and saved a one-time recovery code during setup or in **Settings**, select **Forgot password?**, enter the code, enter and confirm a new dashboard password (12+ characters), and submit. Each recovery code can be used once and is cleared immediately after a successful reset.
+
+### Option C: Command-line fallback
+
+With local filesystem access on the host running Kaaval, reset the administrator password offline with hidden password entry:
 
 ```sh
 read -rs -p "New Kaaval password: " KAAVAL_PW && echo
@@ -36,7 +54,7 @@ printf '%s\n' "$KAAVAL_PW" | kaaval reset-password --config <path-to-config> --p
 unset KAAVAL_PW
 ```
 
-What happens automatically:
+What happens automatically across all three options:
 
 - The local Argon2id password hash in SQLite is replaced.
 - Every active dashboard session is ended immediately across both persisted storage and any running dashboard process (via the session epoch and local control socket).
@@ -45,7 +63,7 @@ What happens automatically:
 After resetting:
 
 1. Sign in again with the new password.
-2. On macOS, if you saved your previous dashboard password for Touch ID sign-in, click the Kaaval menu bar icon, open **Dashboard**, and update the stored password when macOS prompts you (or remove the old `dev.pallattu.kaaval.dashboard` entry in Keychain Access before saving the new one).
+2. On macOS, if you saved your previous dashboard password for Touch ID sign-in and did not update it during Option A, click the Kaaval menu bar icon, open **Dashboard**, and update the stored password when macOS prompts you (or remove the old `dev.pallattu.kaaval.dashboard` entry in Keychain Access before saving the new one).
 
 ## 4. Returning to filtered DNS after recovery
 

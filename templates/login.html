@@ -15,6 +15,9 @@
   {% if let Some(msg) = error %}
   <div class="notice notice-error" role="alert">{{ msg }}</div>
   {% endif %}
+  {% if let Some(msg) = reset_notice %}
+  <div class="notice notice-ok" role="status">{{ msg }}</div>
+  {% endif %}
 
   <form method="post" action="/login" aria-labelledby="main-content">
     <div class="field">
@@ -25,8 +28,21 @@
   </form>
 
   <details class="confirm-inline spacer-top">
-    <summary class="btn btn-secondary btn-sm">Forgot password? Use a one-time recovery code</summary>
+    <summary class="btn btn-secondary btn-sm">Forgot password?</summary>
     <div class="confirm-box">
+      {% if desktop_app %}
+      <div class="recovery-primary">
+        <p><strong>Verify with this computer</strong></p>
+        <p class="hint">Confirm with your Mac or Ubuntu administrator prompt, then enter and confirm a new dashboard password. Computer credentials are never sent to the dashboard.</p>
+        <a class="btn btn-primary btn-sm" href="kaaval-app://reset-password">Verify with this computer</a>
+      </div>
+      {% else %}
+      <div class="recovery-host-note">
+        <p><strong>Recover on the computer running Kaaval</strong></p>
+        <p class="hint">If you are signing in from another device, open the Kaaval desktop app on the host computer and select <strong>Forgot password? &gt; Verify with this computer</strong>, or run <code>kaaval reset-password --config &lt;path&gt; --password-stdin</code> locally on the host (see <code>docs/recovery.md</code>).</p>
+      </div>
+      {% endif %}
+      <p class="spacer-top"><strong>Or use a one-time recovery code</strong></p>
       <form method="post" action="/login/recover">
         <div class="field">
           <label for="recovery_code">One-time recovery code</label>
@@ -35,6 +51,10 @@
         <div class="field">
           <label for="new_password">New administrator password (12+ characters)</label>
           <input id="new_password" name="new_password" type="password" autocomplete="new-password" minlength="12" required>
+        </div>
+        <div class="field">
+          <label for="confirm_password">Confirm new password</label>
+          <input id="confirm_password" name="confirm_password" type="password" autocomplete="new-password" minlength="12" required>
         </div>
         <button class="btn btn-primary btn-sm" type="submit">Reset password</button>
       </form>
