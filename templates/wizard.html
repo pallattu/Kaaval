@@ -73,7 +73,38 @@
   {% if let Some(warn) = lan_reachability_warning %}
   <div class="notice notice-warn" role="status">{{ warn }}</div>
   {% endif %}
-  <div class="notice notice-warn">
+  <div class="table-wrap spacer-top">
+    <table aria-label="Home network preflight checks">
+      <thead>
+        <tr>
+          <th scope="col">Check</th>
+          <th scope="col">Status</th>
+          <th scope="col">Details &amp; fix</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for chk in preflight_checks %}
+        <tr>
+          <td><strong>{{ chk.name }}</strong></td>
+          <td>
+            {% if chk.ok %}
+            <span class="badge badge-allow">OK</span>
+            {% else %}
+            <span class="badge badge-warn">Fix needed</span>
+            {% endif %}
+          </td>
+          <td>
+            <div>{{ chk.detail }}</div>
+            {% if let Some(fix) = chk.fix %}
+            <div class="hint">{{ fix }}</div>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="notice notice-warn spacer-top">
     <strong>Power and sleep check:</strong> If this host is a laptop, closing the lid or sleeping interrupts DNS for any device pointed at it. Keep it plugged in and awake, or use an always-on Linux mini PC or Raspberry Pi for whole-home DNS.
   </div>
   <p class="hint">For whole-home setups, reserve a static DHCP address for this host on your router so its IP never changes.</p>
@@ -90,6 +121,7 @@
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <button class="btn btn-secondary" type="submit">Retry network scan</button>
     </form>
+    <a class="btn btn-secondary" href="/wizard?step=2&amp;mode={{ mode }}">Retry checks</a>
     <a class="btn btn-secondary" href="/guide">Full router guide</a>
   </div>
   <div class="btn-row spacer-top">

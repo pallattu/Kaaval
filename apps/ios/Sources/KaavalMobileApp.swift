@@ -178,6 +178,7 @@ private struct LockScreenView: View {
 
 private struct MainView: View {
     @ObservedObject var model: MobileAppModel
+    @StateObject private var discovery = LocalDiscovery()
     @State private var manualURI = ""
     @State private var deviceLabel = UIDevice.current.name
 
@@ -193,6 +194,16 @@ private struct MainView: View {
                         }
                         Button("Enter Pairing URI Manually") {
                             model.showingManualPair = true
+                        }
+                    }
+                    if !discovery.discoveredHosts.isEmpty {
+                        Section("Discovered on home Wi-Fi (hint only)") {
+                            ForEach(discovery.discoveredHosts) { found in
+                                Text(found.name)
+                            }
+                            Text("Discovery never pairs automatically. Scan the desktop QR code to pin its TLS certificate.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
                         }
                     }
                 } else {
@@ -213,7 +224,15 @@ private struct MainView: View {
                         Section("Status") {
                             LabeledContent("Host", value: host.host)
                             if let s = model.summary {
-                                LabeledContent("State", value: s.paused ? "Paused" : "Protecting")
+                                if s.paused {
+                                    LabeledContent("State", value: "Family restrictions paused (security active)")
+                                    if s.paused_until_unix > 0 {
+                                        let expiry = Date(timeIntervalSince1970: TimeInterval(s.paused_until_unix))
+                                        LabeledContent("Resumes", value: expiry.formatted(date: .omitted, time: .shortened))
+                                    }
+                                } else {
+                                    LabeledContent("State", value: "Protecting")
+                                }
                                 LabeledContent("Policy revision", value: "\(s.revision)")
                                 LabeledContent("Security blocks", value: "\(s.security_blocks)")
                                 LabeledContent("Blocked / Allowed", value: "\(s.blocked_queries) / \(s.allowed_queries)")
@@ -229,7 +248,7 @@ private struct MainView: View {
                             .disabled(model.isBusy)
                         }
 
-                        Section("Quick Pause (Family Rules)") {
+                        Section("Pause Family Restrictions (security active)") {
                             HStack {
                                 Button("5m") { Task { await model.setPause(minutes: 5) } }
                                 Button("15m") { Task { await model.setPause(minutes: 15) } }
@@ -329,9 +348,13 @@ private struct MainView: View {
                 }
             }
             .task {
+                discovery.start()
                 if model.activeHost != nil {
                     await model.refreshSummary()
                 }
+            }
+            .onDisappear {
+                discovery.stop()
             }
             .onOpenURL { url in
                 guard let parsed = PairingURI.parse(url.absoluteString) else {

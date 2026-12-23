@@ -22,6 +22,41 @@ use crate::{
 pub const UTC_OFFSET_SETTING: &str = "utc_offset_secs";
 pub const ACTIVITY_LOG_SETTING: &str = "activity_log_enabled";
 pub const GLOBAL_PAUSE_SETTING: &str = "filtering_paused_until_unix";
+pub const FAMILY_PAUSE_SETTING: &str = "family_restrictions_paused_until_unix";
+
+/// Load the family-restrictions pause deadline, preferring the explicit key and
+/// falling back to the legacy `filtering_paused_until_unix` key (NK-821).
+pub fn load_family_pause_until(store: &kaaval_storage::Store) -> i64 {
+    let parse = |raw: String| raw.trim().parse::<i64>().ok().map(|v| v.max(0));
+    store
+        .get_setting(FAMILY_PAUSE_SETTING)
+        .ok()
+        .flatten()
+        .and_then(parse)
+        .or_else(|| {
+            store
+                .get_setting(GLOBAL_PAUSE_SETTING)
+                .ok()
+                .flatten()
+                .and_then(parse)
+        })
+        .unwrap_or(0)
+}
+
+/// Persist the family-restrictions pause deadline to both the new explicit key
+/// and the legacy key so rollbacks remain compatible (NK-821).
+pub fn save_family_pause_until(
+    store: &mut kaaval_storage::Store,
+    until_unix: i64,
+) -> Result<(), String> {
+    let val = until_unix.max(0).to_string();
+    store
+        .set_setting(FAMILY_PAUSE_SETTING, &val)
+        .map_err(|e| e.to_string())?;
+    store
+        .set_setting(GLOBAL_PAUSE_SETTING, &val)
+        .map_err(|e| e.to_string())
+}
 pub const SAFE_SEARCH_SETTING: &str = "safe_search_profiles";
 pub const LOCAL_REWRITES_SETTING: &str = "local_dns_rewrites";
 pub const UNKNOWN_DEVICE_POLICY_SETTING: &str = "unknown_device_policy";
@@ -4645,6 +4680,209 @@ pub(crate) async fn delete_schedule_submit(
     }
 }
 
+pub(crate) struct NetworkPreflightCheck {
+    pub name: &'static str,
+    pub ok: bool,
+    pub detail: String,
+    pub fix: Option<String>,
+}
+
+pub(crate) struct NetworkPreflightInput {
+    pub mode: String,
+    pub listen_addr: Option<std::net::SocketAddr>,
+    pub scan_subnet: Option<String>,
+    pub gateway_ip: Option<String>,
+    pub dns_servers: Vec<String>,
+    pub ipv6_available: bool,
+    pub address_may_change: Option<bool>,
+    pub on_battery: bool,
+}
+
+/// Evaluate read-only home network readiness checks for setup wizard step 2 (NK-903).
+pub(crate) fn evaluate_network_preflight(
+    input: &NetworkPreflightInput,
+) -> Vec<NetworkPreflightCheck> {
+    let mut checks = Vec::with_capacity(6);
+
+    // 1. Active network.
+    match (&input.scan_subnet, &input.gateway_ip) {
+        (Some(subnet), Some(gw)) => checks.push(NetworkPreflightCheck {
+            name: "Active network",
+            ok: true,
+            detail: format!("{subnet} (router {gw})"),
+            fix: None,
+        }),
+        (Some(subnet), None) => checks.push(NetworkPreflightCheck {
+            name: "Active network",
+            ok: true,
+            detail: format!("{subnet} (no default gateway detected)"),
+            fix: None,
+        }),
+        (None, _) => checks.push(NetworkPreflightCheck {
+            name: "Active network",
+            ok: false,
+            detail: "No local subnet detected yet.".to_owned(),
+            fix: Some(
+                "Connect to your home Wi-Fi or Ethernet and click Retry network scan.".to_owned(),
+            ),
+        }),
+    }
+
+    // 2. Existing DNS settings.
+    if input.dns_servers.is_empty() {
+        checks.push(NetworkPreflightCheck {
+            name: "Existing DNS settings",
+            ok: false,
+            detail: "Could not read current host DNS resolvers.".to_owned(),
+            fix: Some(
+                "Check your OS network settings and click Retry before changing system DNS."
+                    .to_owned(),
+            ),
+        });
+    } else {
+        checks.push(NetworkPreflightCheck {
+            name: "Existing DNS settings",
+            ok: true,
+            detail: input.dns_servers.join(", "),
+            fix: None,
+        });
+    }
+
+    // 3. IPv4 & IPv6 connectivity.
+    let listen_is_v6 = input.listen_addr.is_some_and(|a| a.is_ipv6());
+    if input.ipv6_available && !listen_is_v6 && input.mode != "host" {
+        checks.push(NetworkPreflightCheck {
+            name: "IPv4 and IPv6 connectivity",
+            ok: false,
+            detail: "IPv6 route is available while Kaaval is listening on IPv4 only.".to_owned(),
+            fix: Some(
+                "Devices may bypass IPv4-only filtering over IPv6 DNS. Configure IPv6 DNS on your router or disable IPv6 DNS advertisement for tested clients."
+                    .to_owned(),
+            ),
+        });
+    } else {
+        let detail = if input.ipv6_available {
+            "IPv4 and IPv6 available."
+        } else {
+            "IPv4 available (no IPv6 default route detected)."
+        };
+        checks.push(NetworkPreflightCheck {
+            name: "IPv4 and IPv6 connectivity",
+            ok: true,
+            detail: detail.to_owned(),
+            fix: None,
+        });
+    }
+
+    // 4. Port 53 & LAN listener conflicts.
+    match input.listen_addr {
+        None => checks.push(NetworkPreflightCheck {
+            name: "Port 53 and listener",
+            ok: false,
+            detail: "DNS service is not attached.".to_owned(),
+            fix: Some(
+                "Start the Kaaval DNS service (or choose a non-resolver role), then click Retry."
+                    .to_owned(),
+            ),
+        }),
+        Some(addr) if addr.ip().is_loopback() && input.mode != "host" => {
+            checks.push(NetworkPreflightCheck {
+                name: "Port 53 and listener",
+                ok: false,
+                detail: format!("{addr} is loopback-only and cannot serve other devices."),
+                fix: Some(
+                    "Set allow_lan = true, allow_privileged_port = true, and your subnet in allowed_clients inside kaaval.conf, then restart and retry."
+                        .to_owned(),
+                ),
+            });
+        }
+        Some(addr) if addr.port() != 53 => checks.push(NetworkPreflightCheck {
+            name: "Port 53 and listener",
+            ok: false,
+            detail: format!("Listening on unprivileged port {} (devices expect port 53).", addr.port()),
+            fix: Some(
+                "Install the background service (or free port 53 from conflicting services like systemd-resolved / dnsmasq) and retry."
+                    .to_owned(),
+            ),
+        }),
+        Some(addr) => checks.push(NetworkPreflightCheck {
+            name: "Port 53 and listener",
+            ok: true,
+            detail: format!("Ready on {addr}."),
+            fix: None,
+        }),
+    }
+
+    // 5. Host IP stability.
+    match (input.address_may_change, input.mode.as_str()) {
+        (Some(false), _) => checks.push(NetworkPreflightCheck {
+            name: "Host address stability",
+            ok: true,
+            detail: "Static address configured.".to_owned(),
+            fix: None,
+        }),
+        (_, "host") => checks.push(NetworkPreflightCheck {
+            name: "Host address stability",
+            ok: true,
+            detail: "Single-host mode uses loopback; DHCP changes do not affect other devices."
+                .to_owned(),
+            fix: None,
+        }),
+        (Some(true), _) => checks.push(NetworkPreflightCheck {
+            name: "Host address stability",
+            ok: false,
+            detail: "This computer uses a dynamic DHCP address that may change.".to_owned(),
+            fix: Some(
+                "Reserve a static DHCP lease for this host in your router settings so clients never lose DNS."
+                    .to_owned(),
+            ),
+        }),
+        (None, _) => checks.push(NetworkPreflightCheck {
+            name: "Host address stability",
+            ok: false,
+            detail: "Could not confirm whether this host address is static.".to_owned(),
+            fix: Some(
+                "Verify this computer has a static IP or DHCP reservation in your router before pointing devices at it."
+                    .to_owned(),
+            ),
+        }),
+    }
+
+    // 6. Power and sleep.
+    if input.on_battery {
+        checks.push(NetworkPreflightCheck {
+            name: "Sleep and portability",
+            ok: false,
+            detail: "Running on battery power; sleeping or leaving home will interrupt DNS."
+                .to_owned(),
+            fix: Some(
+                "Plug in this host and prevent sleep, or run Kaaval on an always-on mini PC or Raspberry Pi."
+                    .to_owned(),
+            ),
+        });
+    } else if input.mode == "whole-home" {
+        checks.push(NetworkPreflightCheck {
+            name: "Sleep and portability",
+            ok: false,
+            detail: "Whole-home DNS requires this host to stay awake on your home network."
+                .to_owned(),
+            fix: Some(
+                "Disable sleep while plugged in, or add a second always-on Kaaval peer (Raspberry Pi or mini PC)."
+                    .to_owned(),
+            ),
+        });
+    } else {
+        checks.push(NetworkPreflightCheck {
+            name: "Sleep and portability",
+            ok: true,
+            detail: "On AC power.".to_owned(),
+            fix: None,
+        });
+    }
+
+    checks
+}
+
 #[derive(serde::Deserialize, Default)]
 pub(crate) struct WizardQuery {
     #[serde(default)]
@@ -4668,6 +4906,7 @@ struct WizardTemplate {
     lan_reachability_warning: Option<String>,
     scan_subnet: Option<String>,
     gateway_ip: Option<String>,
+    preflight_checks: Vec<NetworkPreflightCheck>,
     upstream_label: String,
     protective_upstream: Option<&'static str>,
     active_security_lists: usize,
@@ -4743,7 +4982,7 @@ pub(crate) async fn wizard_page(
                 Some("Start the Kaaval DNS service before checking connectivity.".to_owned()),
             )
         });
-    let (scan_subnet, gateway_ip) = state
+    let (scan_subnet, gateway_ip, dns_servers, ipv6_available, address_may_change) = state
         .last_scan
         .lock()
         .ok()
@@ -4752,9 +4991,22 @@ pub(crate) async fn wizard_page(
             (
                 r.local_subnet.or(r.overview.subnet_cidr),
                 r.overview.gateway_ip.map(|ip| ip.to_string()),
+                r.overview.dns_servers,
+                r.overview.ipv6_available,
+                r.overview.address_may_change,
             )
         })
-        .unwrap_or((None, None));
+        .unwrap_or((None, None, Vec::new(), false, None));
+    let preflight_checks = evaluate_network_preflight(&NetworkPreflightInput {
+        mode: mode.clone(),
+        listen_addr: state.dns_handle.as_ref().map(|h| h.local_addr()),
+        scan_subnet: scan_subnet.clone(),
+        gateway_ip: gateway_ip.clone(),
+        dns_servers,
+        ipv6_available,
+        address_may_change,
+        on_battery: detect_on_battery(),
+    });
     let (upstream_label, protective_upstream) = state
         .dns_handle
         .as_ref()
@@ -4838,6 +5090,7 @@ pub(crate) async fn wizard_page(
             lan_reachability_warning,
             scan_subnet,
             gateway_ip,
+            preflight_checks,
             upstream_label,
             protective_upstream,
             active_security_lists,
@@ -7782,8 +8035,7 @@ fn load_global_pause_remaining(state: &WebState, now_unix: i64) -> Option<String
                 .store
                 .lock()
                 .ok()
-                .and_then(|s| s.get_setting(GLOBAL_PAUSE_SETTING).ok().flatten())
-                .and_then(|v| v.parse::<i64>().ok())
+                .map(|s| load_family_pause_until(&s))
                 .filter(|&ts| ts > now_unix)
         })?;
     let remaining = until.saturating_sub(now_unix);
@@ -7826,10 +8078,7 @@ pub(crate) async fn global_pause_submit(
         .store
         .lock()
         .map_err(|_| "Store lock poisoned.".to_owned())
-        .and_then(|mut s| {
-            s.set_setting(GLOBAL_PAUSE_SETTING, &until.to_string())
-                .map_err(|e| e.to_string())
-        });
+        .and_then(|mut s| save_family_pause_until(&mut s, until));
     if let Err(err) = res {
         return (StatusCode::INTERNAL_SERVER_ERROR, err).into_response();
     }
@@ -8525,5 +8774,48 @@ mod activity_tests {
 
         let zero_rev = ok.replace("\"revision\":2", "\"revision\":0");
         assert!(parse_defs_manifest(&zero_rev).is_err());
+    }
+
+    #[test]
+    fn evaluate_network_preflight_covers_pass_and_warning_states() {
+        let all_ok = evaluate_network_preflight(&NetworkPreflightInput {
+            mode: "one-device".to_owned(),
+            listen_addr: Some("192.0.2.10:53".parse().unwrap()),
+            scan_subnet: Some("192.0.2.0/24".to_owned()),
+            gateway_ip: Some("192.0.2.1".to_owned()),
+            dns_servers: vec!["192.0.2.1".to_owned()],
+            ipv6_available: false,
+            address_may_change: Some(false),
+            on_battery: false,
+        });
+        assert_eq!(all_ok.len(), 6);
+        assert!(all_ok.iter().all(|c| c.ok && c.fix.is_none()));
+
+        let issues = evaluate_network_preflight(&NetworkPreflightInput {
+            mode: "whole-home".to_owned(),
+            listen_addr: Some("127.0.0.1:5354".parse().unwrap()),
+            scan_subnet: None,
+            gateway_ip: None,
+            dns_servers: Vec::new(),
+            ipv6_available: true,
+            address_may_change: Some(true),
+            on_battery: true,
+        });
+        assert_eq!(issues.len(), 6);
+        assert!(issues.iter().all(|c| !c.ok && c.fix.is_some()));
+
+        let unpriv_lan = evaluate_network_preflight(&NetworkPreflightInput {
+            mode: "whole-home".to_owned(),
+            listen_addr: Some("192.0.2.10:5353".parse().unwrap()),
+            scan_subnet: Some("192.0.2.0/24".to_owned()),
+            gateway_ip: Some("192.0.2.1".to_owned()),
+            dns_servers: vec!["192.0.2.1".to_owned()],
+            ipv6_available: false,
+            address_may_change: Some(false),
+            on_battery: false,
+        });
+        assert!(!unpriv_lan[3].ok);
+        assert!(unpriv_lan[3].detail.contains("5353"));
+        assert!(!unpriv_lan[5].ok); // whole-home sleep warning even on AC power
     }
 }

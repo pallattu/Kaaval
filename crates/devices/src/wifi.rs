@@ -26,6 +26,9 @@ pub struct NetworkOverview {
     pub prefix_len: Option<u8>,
     pub subnet_cidr: Option<String>,
     pub gateway_ip: Option<Ipv4Addr>,
+    pub dns_servers: Vec<String>,
+    pub ipv6_available: bool,
+    pub address_may_change: Option<bool>,
     pub wifi_networks: Vec<WifiNetwork>,
     pub wifi_note: Option<String>,
 }
@@ -160,7 +163,71 @@ pub fn network_cidr_string(ip: Ipv4Addr, prefix_len: u8) -> (Ipv4Addr, String) {
     (net, format!("{net}/{clamped}"))
 }
 
-/// Read the active interface, subnet, gateway, and (where OS permits) Wi-Fi network list.
+/// Parse `/etc/resolv.conf` `nameserver` entries while deduplicating and preserving order.
+pub fn parse_resolv_conf_nameservers(contents: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in contents.lines() {
+        let trimmed = line.split('#').next().unwrap_or("").trim();
+        let mut parts = trimmed.split_whitespace();
+        if parts.next() == Some("nameserver") {
+            if let Some(raw_ip) = parts.next() {
+                if let Ok(ip) = raw_ip.parse::<std::net::IpAddr>() {
+                    let s = ip.to_string();
+                    if !out.contains(&s) {
+                        out.push(s);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Parse macOS `scutil --dns` output for configured nameserver IP addresses.
+pub fn parse_scutil_dns_nameservers(contents: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in contents.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("nameserver[") else {
+            continue;
+        };
+        let Some((_, value)) = rest.split_once(':') else {
+            continue;
+        };
+        let cand = value.trim();
+        if let Ok(ip) = cand.parse::<std::net::IpAddr>() {
+            let s = ip.to_string();
+            if !out.contains(&s) {
+                out.push(s);
+            }
+        }
+    }
+    out
+}
+
+/// Parse Linux `ip -4 addr` output to detect whether `local_ip` is marked `dynamic` (DHCP).
+pub fn parse_linux_ip_addr_is_dynamic(contents: &str, local_ip: Ipv4Addr) -> Option<bool> {
+    let target_prefix = format!("{local_ip}/");
+    for line in contents.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() >= 2 && fields[0] == "inet" && fields[1].starts_with(&target_prefix) {
+            return Some(fields.contains(&"dynamic"));
+        }
+    }
+    None
+}
+
+/// Parse macOS `ipconfig getpacket <iface>` output to detect an active DHCP lease.
+pub fn parse_macos_dhcp_lease(contents: &str) -> bool {
+    contents.lines().any(|line| {
+        let trimmed = line.trim();
+        trimmed.starts_with("BOOTREPLY")
+            || trimmed.starts_with("yiaddr =")
+            || trimmed.starts_with("lease_time")
+    })
+}
+
+/// Read the active interface, subnet, gateway, DNS settings, IPv6 readiness, and Wi-Fi list.
 pub fn inspect_network_overview(local_ip: Option<Ipv4Addr>) -> NetworkOverview {
     let (active_interface, prefix_len) = match local_ip {
         Some(ip) => detect_interface_and_prefix(ip),
@@ -172,6 +239,9 @@ pub fn inspect_network_overview(local_ip: Option<Ipv4Addr>) -> NetworkOverview {
         _ => None,
     };
     let gateway_ip = detect_default_gateway();
+    let dns_servers = detect_dns_servers();
+    let ipv6_available = detect_ipv6_ready();
+    let address_may_change = detect_address_may_change(active_interface.as_deref(), local_ip);
     let (wifi_networks, wifi_note) = list_wifi_networks();
 
     NetworkOverview {
@@ -180,8 +250,80 @@ pub fn inspect_network_overview(local_ip: Option<Ipv4Addr>) -> NetworkOverview {
         prefix_len,
         subnet_cidr,
         gateway_ip,
+        dns_servers,
+        ipv6_available,
+        address_may_change,
         wifi_networks,
         wifi_note,
+    }
+}
+
+fn detect_dns_servers() -> Vec<String> {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(out) = Command::new("/usr/sbin/scutil").arg("--dns").output() {
+            if out.status.success() {
+                let parsed = parse_scutil_dns_nameservers(&String::from_utf8_lossy(&out.stdout));
+                if !parsed.is_empty() {
+                    return parsed;
+                }
+            }
+        }
+    }
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "linux"
+    ))]
+    {
+        if let Ok(raw) = std::fs::read_to_string("/etc/resolv.conf") {
+            return parse_resolv_conf_nameservers(&raw);
+        }
+    }
+    Vec::new()
+}
+
+/// Probe whether the host has a usable IPv6 default route without sending any packets.
+fn detect_ipv6_ready() -> bool {
+    let Ok(sock) = std::net::UdpSocket::bind("[::]:0") else {
+        return false;
+    };
+    sock.connect("[2001:4860:4860::8888]:53").is_ok()
+}
+
+fn detect_address_may_change(
+    active_interface: Option<&str>,
+    local_ip: Option<Ipv4Addr>,
+) -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = local_ip;
+        let iface = active_interface?;
+        let out = Command::new("/usr/sbin/ipconfig")
+            .args(["getpacket", iface])
+            .output()
+            .ok()?;
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            return Some(parse_macos_dhcp_lease(&text));
+        }
+        None
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = active_interface;
+        let ip = local_ip?;
+        let out = Command::new("ip").args(["-4", "addr"]).output().ok()?;
+        if out.status.success() {
+            return parse_linux_ip_addr_is_dynamic(&String::from_utf8_lossy(&out.stdout), ip);
+        }
+        None
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (active_interface, local_ip);
+        None
     }
 }
 
@@ -352,5 +494,61 @@ en0: flags=8863<UP,BROADCAST> mtu 1500
             parse_default_gateway("default via 192.168.1.1 dev wlan0\n"),
             Some(Ipv4Addr::new(192, 168, 1, 1))
         );
+    }
+
+    #[test]
+    fn parses_resolv_conf_scutil_dns_and_dhcp_flags() {
+        let resolv = "\
+# generated by NetworkManager
+nameserver 192.0.2.1
+nameserver 192.0.2.1 # duplicate
+nameserver 2001:db8::53
+nameserver not-an-ip
+";
+        assert_eq!(
+            parse_resolv_conf_nameservers(resolv),
+            vec!["192.0.2.1".to_owned(), "2001:db8::53".to_owned()]
+        );
+
+        let scutil = "\
+resolver #1
+  nameserver[0] : 192.0.2.1
+  nameserver[1] : 198.51.100.2
+resolver #2
+  nameserver[0] : 192.0.2.1
+";
+        assert_eq!(
+            parse_scutil_dns_nameservers(scutil),
+            vec!["192.0.2.1".to_owned(), "198.51.100.2".to_owned()]
+        );
+
+        let linux_dyn = "\
+2: wlan0: <UP> mtu 1500
+    inet 192.0.2.20/24 brd 192.0.2.255 scope global dynamic noprefixroute wlan0
+";
+        assert_eq!(
+            parse_linux_ip_addr_is_dynamic(linux_dyn, Ipv4Addr::new(192, 0, 2, 20)),
+            Some(true)
+        );
+        let linux_static = "\
+2: eth0: <UP> mtu 1500
+    inet 192.0.2.10/24 brd 192.0.2.255 scope global eth0
+";
+        assert_eq!(
+            parse_linux_ip_addr_is_dynamic(linux_static, Ipv4Addr::new(192, 0, 2, 10)),
+            Some(false)
+        );
+        assert_eq!(
+            parse_linux_ip_addr_is_dynamic(linux_static, Ipv4Addr::new(192, 0, 2, 99)),
+            None
+        );
+
+        let mac_dhcp = "\
+op = BOOTREPLY
+yiaddr = 192.0.2.51
+lease_time (uint32): 0x15180
+";
+        assert!(parse_macos_dhcp_lease(mac_dhcp));
+        assert!(!parse_macos_dhcp_lease(""));
     }
 }

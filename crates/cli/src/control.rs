@@ -151,7 +151,7 @@ fn handle_command(state: &ControlState, command: &str) -> (String, bool) {
             let paused = u8::from(paused_until > 0);
             (
                 format!(
-                    "OK status=running listen={} revision={} paused={} family_paused={} family_paused_until={} security_blocks={} allowed={} blocked={} cache_hits={} upstream_requests={} upstream_failures={} malformed={} tcp_fallbacks={}\n",
+                    "OK status=running listen={} revision={} paused={} family_paused={} family_paused_until={} security_active=1 security_blocks={} allowed={} blocked={} cache_hits={} upstream_requests={} upstream_failures={} malformed={} tcp_fallbacks={}\n",
                     state.dns_handle.local_addr(),
                     rev,
                     paused,
@@ -191,12 +191,14 @@ fn handle_command(state: &ControlState, command: &str) -> (String, bool) {
             };
             if let Ok(cfg) = AppConfig::load(&state.config_path) {
                 if let Ok(mut store) = Store::open(&cfg.db_path) {
-                    let _ = store.set_setting("filtering_paused_until_unix", &until.to_string());
+                    let _ = kaaval_web::save_family_pause_until(&mut store, until);
                 }
             }
             state.dns_handle.pause_filtering_until(until);
             (
-                format!("OK family_restrictions_paused_until={until}\n"),
+                format!(
+                    "OK family_restrictions_paused_until={until} scope=family_restrictions security_active=1\n"
+                ),
                 false,
             )
         }

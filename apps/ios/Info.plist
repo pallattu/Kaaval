@@ -30,6 +30,10 @@
     <string>Kaaval uses Face ID to unlock your paired household controls stored securely on this device.</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Kaaval connects to your paired Kaaval host over your home Wi-Fi network.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_kaaval._tcp</string>
+    </array>
     <key>CFBundleURLTypes</key>
     <array>
         <dict>

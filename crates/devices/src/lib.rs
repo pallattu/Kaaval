@@ -16,8 +16,9 @@ pub use scanner::{
 };
 pub use wifi::{
     inspect_network_overview, network_cidr_string, parse_default_gateway,
-    parse_linux_ip_addr_subnet, parse_macos_ifconfig_subnet, parse_nmcli_wifi, NetworkOverview,
-    WifiNetwork,
+    parse_linux_ip_addr_is_dynamic, parse_linux_ip_addr_subnet, parse_macos_dhcp_lease,
+    parse_macos_ifconfig_subnet, parse_nmcli_wifi, parse_resolv_conf_nameservers,
+    parse_scutil_dns_nameservers, NetworkOverview, WifiNetwork,
 };
 
 /// Validated IEEE 802 MAC-48 hardware address.

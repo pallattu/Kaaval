@@ -40,7 +40,10 @@ pub use auth::{
     SESSION_COOKIE_NAME,
 };
 pub use diagnostics::{DiagnosticEvent, DiagnosticsStore, MAX_RETENTION_DAYS};
-pub use routes_v2::{upstream_preset_servers, UPSTREAM_PRESET_SETTING};
+pub use routes_v2::{
+    load_family_pause_until, save_family_pause_until, upstream_preset_servers,
+    FAMILY_PAUSE_SETTING, GLOBAL_PAUSE_SETTING, UPSTREAM_PRESET_SETTING,
+};
 pub use tls::{load_tls_config, serve_tls_listener};
 
 /// Embedded stylesheet served without external CDNs, fonts, or JS toolchains.
@@ -229,12 +232,7 @@ pub fn load_runtime_policy_state(
         .flatten()
         .map(|v| v != "false")
         .unwrap_or(true);
-    let pause_until_unix = store
-        .get_setting(routes_v2::GLOBAL_PAUSE_SETTING)
-        .ok()
-        .flatten()
-        .and_then(|v| v.parse::<i64>().ok())
-        .unwrap_or(0);
+    let pause_until_unix = routes_v2::load_family_pause_until(store);
     let ss_raw = store
         .get_setting(routes_v2::SAFE_SEARCH_SETTING)
         .ok()
@@ -6437,5 +6435,230 @@ mod tests {
             routes_v2::evaluate_backup_peer_health(true, &[(5, false), (1, true)], 5),
             (true, "Backup synced")
         );
+    }
+
+    #[tokio::test]
+    async fn nk821_legacy_pause_migrates_persists_across_restart_and_keeps_security_active() {
+        use kaaval_core::{Action, DomainPattern, ProfileId, Rule, RuleId, RuleScope};
+        use kaaval_dns::{DnsConfig, DnsServer, ProfileResolver};
+        use kaaval_policy::lists::{ListCategory, ListMetadata, ManagedList};
+        use kaaval_policy::ProfilePolicy;
+        use std::sync::atomic::{AtomicI64, Ordering};
+        use tokio::net::UdpSocket;
+
+        struct FixedWallClock(AtomicI64);
+        impl WallClock for FixedWallClock {
+            fn unix_secs(&self) -> i64 {
+                self.0.load(Ordering::SeqCst)
+            }
+        }
+
+        struct PortResolver {
+            child_port: u16,
+            child_id: ProfileId,
+            adult_id: ProfileId,
+        }
+        impl ProfileResolver for PortResolver {
+            fn profile_for_client(&self, client: SocketAddr) -> Option<ProfileId> {
+                if client.port() == self.child_port {
+                    Some(self.child_id.clone())
+                } else {
+                    Some(self.adult_id.clone())
+                }
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "kaaval-nk821-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("kaaval.db");
+
+        let child_id = ProfileId::new("child").unwrap();
+        let adult_id = ProfileId::new("adult").unwrap();
+
+        // Seed legacy pause key, threat list, child block rule, and activity logging.
+        {
+            let mut store = Store::open(&db_path).unwrap();
+            store
+                .set_setting(routes_v2::GLOBAL_PAUSE_SETTING, "10900")
+                .unwrap();
+            store
+                .set_setting(routes_v2::ACTIVITY_LOG_SETTING, "true")
+                .unwrap();
+            store
+                .upsert_profile(ProfilePolicy {
+                    id: child_id.clone(),
+                    default_action: Action::Allow,
+                })
+                .unwrap();
+            store
+                .upsert_profile(ProfilePolicy {
+                    id: adult_id.clone(),
+                    default_action: Action::Allow,
+                })
+                .unwrap();
+            store
+                .upsert_rule(Rule {
+                    id: RuleId::new("child-game").unwrap(),
+                    pattern: DomainPattern::parse("game.example").unwrap(),
+                    action: Action::Block,
+                    scope: RuleScope::Profile(child_id.clone()),
+                    note: None,
+                })
+                .unwrap();
+            store
+                .upsert_device(&kaaval_storage::StoredDevice {
+                    id: kaaval_devices::DeviceId::new("child-tablet").unwrap(),
+                    display_name: "Child tablet".to_owned(),
+                    profile_id: Some(child_id.clone()),
+                    mac: None,
+                    ip: "192.0.2.10".parse().unwrap(),
+                })
+                .unwrap();
+
+            let mut sec_list = ManagedList::default();
+            sec_list
+                .try_import(
+                    ListMetadata {
+                        id: "sec-nk821".to_owned(),
+                        category: ListCategory::Malware,
+                        source_name: "test".to_owned(),
+                        license: "CC0-1.0".to_owned(),
+                        version: 1,
+                        updated_at_unix: 10_000,
+                        max_age_secs: 86_400,
+                    },
+                    "threat.example\n",
+                    Vec::new(),
+                )
+                .unwrap();
+            let mut map = BTreeMap::new();
+            map.insert("sec-nk821".to_owned(), sec_list);
+            store
+                .set_setting(
+                    security_store::IMPORTED_LISTS_SETTING,
+                    &security_store::serialize_lists(&map),
+                )
+                .unwrap();
+        }
+
+        // Simulate restart: reopen Store from disk and load runtime policy.
+        let mut reopened = Store::open(&db_path).unwrap();
+        let runtime = load_runtime_policy_state(&reopened, None).unwrap();
+        assert_eq!(runtime.pause_until_unix, 10_900);
+        assert!(runtime.activity_log_enabled);
+
+        // Save via new helper writes both explicit and legacy keys.
+        routes_v2::save_family_pause_until(&mut reopened, 10_900).unwrap();
+        assert_eq!(
+            reopened
+                .get_setting(routes_v2::FAMILY_PAUSE_SETTING)
+                .unwrap()
+                .as_deref(),
+            Some("10900")
+        );
+        assert_eq!(
+            reopened
+                .get_setting(routes_v2::GLOBAL_PAUSE_SETTING)
+                .unwrap()
+                .as_deref(),
+            Some("10900")
+        );
+
+        // Fake upstream responding with NOERROR + 192.0.2.55 for any A query.
+        let upstream = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = upstream.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut buf = [0u8; 512];
+            while let Ok((len, peer)) = upstream.recv_from(&mut buf).await {
+                let mut resp = buf[..len].to_vec();
+                resp[2] = 0x81;
+                resp[3] = 0x80;
+                resp[7] = 1; // ANCOUNT = 1
+                resp.extend_from_slice(&[
+                    0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3C, 0x00, 0x04, 192, 0,
+                    2, 55,
+                ]);
+                let _ = upstream.send_to(&resp, peer).await;
+            }
+        });
+
+        let child_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let adult_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let child_port = child_sock.local_addr().unwrap().port();
+
+        let wall = Arc::new(FixedWallClock(AtomicI64::new(10_300)));
+        let resolver = Arc::new(PortResolver {
+            child_port,
+            child_id,
+            adult_id,
+        });
+        let dns_cfg = DnsConfig::loopback(0, vec![upstream_addr]);
+        let server = DnsServer::bind_with_clocks(
+            dns_cfg,
+            runtime.snapshot.clone(),
+            resolver,
+            Arc::new(SystemClock),
+            wall.clone(),
+        )
+        .await
+        .unwrap();
+        let handle = server.handle();
+        let server_addr = handle.local_addr();
+        apply_runtime_policy_state(runtime, &handle, None);
+        tokio::spawn(server.serve());
+
+        async fn query_rcode(sock: &UdpSocket, server: SocketAddr, domain: &str) -> u8 {
+            let mut pkt = vec![0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0];
+            for label in domain.split('.') {
+                pkt.push(label.len() as u8);
+                pkt.extend_from_slice(label.as_bytes());
+            }
+            pkt.extend_from_slice(&[0x00, 0x00, 0x01, 0x00, 0x01]);
+            sock.send_to(&pkt, server).await.unwrap();
+            let mut out = [0u8; 512];
+            let (n, _) = sock.recv_from(&mut out).await.unwrap();
+            assert!(n >= 4);
+            out[3] & 0x0F
+        }
+
+        // During pause (10_300 < 10_900): game allowed, threat still blocked (NXDOMAIN = 3).
+        assert_eq!(
+            query_rcode(&child_sock, server_addr, "game.example").await,
+            0
+        );
+        assert_eq!(
+            query_rcode(&child_sock, server_addr, "threat.example").await,
+            3
+        );
+        assert_eq!(
+            query_rcode(&adult_sock, server_addr, "threat.example").await,
+            3
+        );
+        assert!(handle.activity_log_enabled());
+
+        // At exact expiry (10_900): child game blocked again, adult allowed, threat blocked.
+        wall.0.store(10_900, Ordering::SeqCst);
+        assert_eq!(
+            query_rcode(&child_sock, server_addr, "game.example").await,
+            3
+        );
+        assert_eq!(
+            query_rcode(&adult_sock, server_addr, "game.example").await,
+            0
+        );
+        assert_eq!(
+            query_rcode(&child_sock, server_addr, "threat.example").await,
+            3
+        );
+
+        handle.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

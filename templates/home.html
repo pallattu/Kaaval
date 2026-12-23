@@ -82,8 +82,8 @@
   <section class="capability-card">
     <div class="capability-card-head">
       <h2>Parental Controls</h2>
-      {% if global_pause_remaining.is_some() %}
-      <span class="badge badge-warn">Paused</span>
+      {% if let Some(pause_text) = global_pause_remaining %}
+      <span class="badge badge-warn">Family restrictions paused ({{ pause_text }})</span>
       {% else %}
       <span class="badge badge-allow">Active</span>
       {% endif %}

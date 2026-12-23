@@ -12,6 +12,7 @@
 		A10000030000000000000001 /* PairingModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000030000000000000001 /* PairingModels.swift */; };
 		A10000040000000000000001 /* PinnedNetworking.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000040000000000000001 /* PinnedNetworking.swift */; };
 		A10000050000000000000001 /* QRScannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000050000000000000001 /* QRScannerView.swift */; };
+		A10000060000000000000001 /* LocalDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000070000000000000001 /* LocalDiscovery.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -20,6 +21,7 @@
 		B10000030000000000000001 /* PairingModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingModels.swift; sourceTree = "<group>"; };
 		B10000040000000000000001 /* PinnedNetworking.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PinnedNetworking.swift; sourceTree = "<group>"; };
 		B10000050000000000000001 /* QRScannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QRScannerView.swift; sourceTree = "<group>"; };
+		B10000070000000000000001 /* LocalDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalDiscovery.swift; sourceTree = "<group>"; };
 		B10000060000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		C10000010000000000000001 /* Kaaval.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Kaaval.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -52,6 +54,7 @@
 				B10000030000000000000001 /* PairingModels.swift */,
 				B10000040000000000000001 /* PinnedNetworking.swift */,
 				B10000050000000000000001 /* QRScannerView.swift */,
+				B10000070000000000000001 /* LocalDiscovery.swift */,
 			);
 			path = Sources;
 			sourceTree = "<group>";
@@ -121,6 +124,7 @@
 				A10000030000000000000001 /* PairingModels.swift in Sources */,
 				A10000040000000000000001 /* PinnedNetworking.swift in Sources */,
 				A10000050000000000000001 /* QRScannerView.swift in Sources */,
+				A10000060000000000000001 /* LocalDiscovery.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

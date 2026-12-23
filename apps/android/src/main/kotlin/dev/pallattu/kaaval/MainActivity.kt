@@ -40,6 +40,8 @@ class MainActivity : Activity() {
     private var lastSummary: MobileSummary? = null
     private var lastError: String? = null
     private var pendingDeepLink: PairingUri? = null
+    private var discovery: LocalDiscovery? = null
+    private var discoveredHosts: List<String> = emptyList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -54,6 +56,18 @@ class MainActivity : Activity() {
         }
         statusView = TextView(this)
         setContentView(ScrollView(this).apply { addView(root) })
+
+        discovery = LocalDiscovery(this) { names ->
+            runOnUiThread {
+                if (names != discoveredHosts) {
+                    discoveredHosts = names
+                    if (unlocked && hosts.isEmpty()) {
+                        render()
+                    }
+                }
+            }
+        }
+        discovery?.start()
 
         handleIncomingIntent(intent)
         if (hosts.isEmpty()) {
@@ -295,6 +309,12 @@ class MainActivity : Activity() {
                 text = "Enter Pairing URI Manually"
                 setOnClickListener { showManualPairDialog() }
             })
+            if (discoveredHosts.isNotEmpty()) {
+                root.addView(TextView(this).apply {
+                    text = "Discovered on home Wi-Fi (hint only): " + discoveredHosts.joinToString(", ") +
+                        "\nDiscovery never pairs automatically. Scan the desktop QR code to pin its TLS certificate."
+                })
+            }
             lastError?.let { err ->
                 root.addView(TextView(this).apply { text = err })
             }
@@ -329,7 +349,15 @@ class MainActivity : Activity() {
                 appendLine("Host: ${host.label} (${host.host})")
                 val s = lastSummary
                 if (s != null) {
-                    appendLine("State: ${if (s.paused) "Paused" else "Protecting"}")
+                    if (s.paused) {
+                        appendLine("State: Family restrictions paused (security active)")
+                        if (s.pausedUntilUnix > 0) {
+                            val fmt = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT)
+                            appendLine("Resumes: ${fmt.format(java.util.Date(s.pausedUntilUnix * 1000L))}")
+                        }
+                    } else {
+                        appendLine("State: Protecting")
+                    }
                     appendLine("Policy revision: ${s.revision}")
                     appendLine("Security blocks: ${s.securityBlocks}")
                     appendLine("Blocked / Allowed: ${s.blockedQueries} / ${s.allowedQueries}")
@@ -379,6 +407,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        discovery?.stop()
         executor.shutdownNow()
         super.onDestroy()
     }

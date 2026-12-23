@@ -239,7 +239,7 @@ pub(crate) async fn mobile_summary_handler(
     let now_unix = state.wall_clock.unix_secs();
     let paused = paused_until > now_unix;
     let body = format!(
-        "{{\"status\":\"running\",\"host_id\":\"{}\",\"device_label\":\"{}\",\"revision\":{},\"paused\":{},\"paused_until_unix\":{},\"allowed_queries\":{},\"blocked_queries\":{},\"security_blocks\":{},\"enrolled_as_resolver\":false}}",
+        "{{\"status\":\"running\",\"host_id\":\"{}\",\"device_label\":\"{}\",\"revision\":{},\"paused\":{},\"pause_scope\":\"family_restrictions\",\"security_active\":true,\"paused_until_unix\":{},\"allowed_queries\":{},\"blocked_queries\":{},\"security_blocks\":{},\"enrolled_as_resolver\":false}}",
         json_escape(&state.node_id),
         json_escape(&dev.label),
         revision,
@@ -274,7 +274,7 @@ pub(crate) async fn mobile_pause_handler(
         now_unix.saturating_add(form.minutes * 60)
     };
     if let Ok(mut store) = state.store.lock() {
-        let _ = store.set_setting("filtering_paused_until_unix", &until.to_string());
+        let _ = crate::save_family_pause_until(&mut store, until);
     }
     if let Some(ref handle) = state.dns_handle {
         handle.pause_filtering_until(until);
@@ -282,7 +282,7 @@ pub(crate) async fn mobile_pause_handler(
     json_response(
         StatusCode::OK,
         format!(
-            "{{\"paused\":{},\"paused_until_unix\":{}}}",
+            "{{\"paused\":{},\"pause_scope\":\"family_restrictions\",\"security_active\":true,\"paused_until_unix\":{}}}",
             until > now_unix,
             until
         ),

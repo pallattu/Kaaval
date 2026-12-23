@@ -23,6 +23,7 @@ Usage: kaaval [--help | --version]
        kaaval check          --config <path>
        kaaval start          --config <path>
        kaaval status         --config <path>
+       kaaval pause          --config <path> --minutes <0|5|15|60> (family restrictions only; security stays active)
        kaaval reload         --config <path>
        kaaval stop           --config <path>
        kaaval backup         --config <path> --out <file>

@@ -1282,7 +1282,7 @@ struct KaavalMenuBarApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            Text(daemon.isRunning ? (daemon.isPaused ? "Kaaval: Paused" : "Kaaval: Running") : "Kaaval: Stopped")
+            Text(daemon.isRunning ? (daemon.isPaused ? "Kaaval: Family Restrictions Paused" : "Kaaval: Running") : "Kaaval: Stopped")
                 .font(.headline)
             Text(daemon.lastMessage)
                 .font(.caption)
@@ -1317,6 +1317,9 @@ struct KaavalMenuBarApp: App {
                             daemon.setPause(minutes: 0)
                         }
                     } else {
+                        Button("Pause Family Restrictions (5 min)") {
+                            daemon.setPause(minutes: 5)
+                        }
                         Button("Pause Family Restrictions (15 min)") {
                             daemon.setPause(minutes: 15)
                         }
