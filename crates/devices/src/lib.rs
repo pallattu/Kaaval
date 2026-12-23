@@ -1,6 +1,7 @@
 //! Map network observations to devices and profiles, including unknown clients.
 
 pub mod fingerprint;
+pub mod firmware_audit;
 pub mod hygiene;
 mod scanner;
 mod wifi;
@@ -15,6 +16,10 @@ pub use fingerprint::{
     fingerprint_device, lookup_iot_vendor, parse_mdns_service_line, parse_ssdp_headers,
     DeviceFingerprint, FingerprintConfidence, IoTDeviceCategory, MdnsServiceRecord, OuiMatch,
     SsdpAnnouncement,
+};
+pub use firmware_audit::{
+    correlate_hardware_assets, default_hardware_eol_catalog, HardwareAdvisory, HardwareAsset,
+    HardwareAuditFinding, HardwareEolRecord, HardwareFindingKind, HardwareMatchConfidence,
 };
 
 pub use hygiene::{
