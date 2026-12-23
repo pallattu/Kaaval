@@ -731,6 +731,9 @@ dependencies = [
 [[package]]
 name = "kaaval-quarantine"
 version = "0.0.5"
+dependencies = [
+ "kaaval-signatures",
+]
 
 [[package]]
 name = "kaaval-scanner"

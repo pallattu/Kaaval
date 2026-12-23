@@ -1,12 +1,24 @@
-//! Restricted local quarantine store (`NK-967`).
+//! Restricted local quarantine store (`NK-967`, `NK-1038`).
 //!
-//! Uses only the Rust standard library (`NK-962`). Moves matched files into a
-//! private directory (`0700` / `0600` on Unix), refuses to overwrite existing
-//! files during restore, and records an append-only audit trail.
+//! Uses only the Rust standard library and internal `kaaval-signatures` (`NK-962`).
+//! - Rejects symlink and non-regular sources on isolation.
+//! - Uses atomic exclusive creation (`create_new(true)` / `O_CREAT | O_EXCL`) on restore
+//!   to avoid TOCTOU overwrite and dangling-symlink races.
+//! - Escapes manifest and audit fields to prevent TSV/newline injection.
+//! - Streams files in 64 KiB chunks into a `KVQ1` obfuscated envelope with SHA-256
+//!   integrity verification on restore (while remaining compatible with legacy raw `.bin`).
 
 use std::fmt;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::io::{self, Read, Write};
+use std::path::{Component, Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use kaaval_signatures::{sha256_bytes, Sha256Hasher};
+
+const ENVELOPE_MAGIC: &[u8; 4] = b"KVQ1";
+const ENVELOPE_HEADER_LEN: usize = 4 + 32 + 32;
+const CHUNK_SIZE: usize = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuarantineEntry {
@@ -25,6 +37,8 @@ pub enum QuarantineError {
     Io(String),
     NotFound(String),
     DestinationExists(PathBuf),
+    UnsafePath(String),
+    IntegrityMismatch(String),
     InvalidEntry(String),
 }
 
@@ -38,6 +52,10 @@ impl fmt::Display for QuarantineError {
                 "refusing to overwrite existing file '{}'",
                 path.display()
             ),
+            Self::UnsafePath(msg) => write!(f, "refusing unsafe path: {msg}"),
+            Self::IntegrityMismatch(id) => {
+                write!(f, "quarantine item '{id}' failed integrity verification")
+            }
             Self::InvalidEntry(msg) => write!(f, "invalid quarantine entry: {msg}"),
         }
     }
@@ -47,6 +65,103 @@ impl std::error::Error for QuarantineError {}
 
 pub struct QuarantineStore {
     root: PathBuf,
+}
+
+fn escape_field(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn unescape_field(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('t') => out.push('\t'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('\\') => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn validate_stored_name(name: &str) -> Result<(), QuarantineError> {
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name == "." || name == ".." {
+        return Err(QuarantineError::UnsafePath(format!(
+            "invalid stored file name '{name}'"
+        )));
+    }
+    let mut comps = Path::new(name).components();
+    match (comps.next(), comps.next()) {
+        (Some(Component::Normal(_)), None) => Ok(()),
+        _ => Err(QuarantineError::UnsafePath(format!(
+            "invalid stored file name '{name}'"
+        ))),
+    }
+}
+
+fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    a.iter()
+        .zip(b.iter())
+        .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+        == 0
+}
+
+fn derive_mask_key(source: &Path, rule_id: &str, timestamp_unix: i64, seq: usize) -> [u8; 32] {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id();
+    let mut h = Sha256Hasher::new();
+    h.update(b"kaaval-kvq1-mask-key");
+    h.update(&nanos.to_le_bytes());
+    h.update(&pid.to_le_bytes());
+    h.update(&timestamp_unix.to_le_bytes());
+    h.update(&(seq as u64).to_le_bytes());
+    h.update(rule_id.as_bytes());
+    h.update(source.as_os_str().to_string_lossy().as_bytes());
+    h.finalize()
+}
+
+fn xor_keystream(
+    buf: &mut [u8],
+    key: &[u8; 32],
+    counter: &mut u64,
+    ks: &mut [u8; 32],
+    ks_pos: &mut usize,
+) {
+    for byte in buf.iter_mut() {
+        if *ks_pos == 32 {
+            let mut block_in = [0u8; 40];
+            block_in[..32].copy_from_slice(key);
+            block_in[32..].copy_from_slice(&counter.to_le_bytes());
+            *ks = sha256_bytes(&block_in);
+            *counter = counter.wrapping_add(1);
+            *ks_pos = 0;
+        }
+        *byte ^= ks[*ks_pos];
+        *ks_pos += 1;
+    }
 }
 
 impl QuarantineStore {
@@ -77,8 +192,12 @@ impl QuarantineStore {
         id: &str,
         detail: &str,
     ) -> Result<(), QuarantineError> {
-        use std::io::Write;
-        let line = format!("{ts}\t{action}\t{id}\t{detail}\n");
+        let line = format!(
+            "{ts}\t{}\t{}\t{}\n",
+            escape_field(action),
+            escape_field(id),
+            escape_field(detail)
+        );
         let mut f = fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -124,11 +243,13 @@ impl QuarantineStore {
             } else {
                 None
             };
+            let stored_name = unescape_field(parts[2]);
+            validate_stored_name(&stored_name)?;
             out.push(QuarantineEntry {
-                id: parts[0].to_owned(),
-                original_path: PathBuf::from(parts[1]),
-                stored_name: parts[2].to_owned(),
-                rule_id: parts[3].to_owned(),
+                id: unescape_field(parts[0]),
+                original_path: PathBuf::from(unescape_field(parts[1])),
+                stored_name,
+                rule_id: unescape_field(parts[3]),
                 timestamp_unix,
                 byte_len,
                 original_mode,
@@ -148,10 +269,10 @@ impl QuarantineStore {
             let _ = writeln!(
                 raw,
                 "{}\t{}\t{}\t{}\t{}\t{}\t{}",
-                e.id,
-                e.original_path.display(),
-                e.stored_name,
-                e.rule_id,
+                escape_field(&e.id),
+                escape_field(&e.original_path.to_string_lossy()),
+                escape_field(&e.stored_name),
+                escape_field(&e.rule_id),
                 e.timestamp_unix,
                 e.byte_len,
                 mode_str
@@ -173,20 +294,97 @@ impl QuarantineStore {
         rule_id: &str,
         timestamp_unix: i64,
     ) -> Result<QuarantineEntry, QuarantineError> {
+        let meta = fs::symlink_metadata(source).map_err(|e| QuarantineError::Io(e.to_string()))?;
+        if meta.file_type().is_symlink() {
+            return Err(QuarantineError::UnsafePath(format!(
+                "refusing to quarantine symlink '{}'",
+                source.display()
+            )));
+        }
+        if !meta.is_file() {
+            return Err(QuarantineError::UnsafePath(format!(
+                "refusing to quarantine non-regular file '{}'",
+                source.display()
+            )));
+        }
+
         let mut entries = self.list()?;
-        let id = format!("q-{timestamp_unix}-{}", entries.len() + 1);
+        let seq = entries.len() + 1;
+        let id = format!("q-{timestamp_unix}-{seq}");
         let stored_name = format!("{id}.bin");
         let dest = self.root.join(&stored_name);
 
-        let original_mode = capture_unix_mode(source);
-        let bytes = fs::read(source).map_err(|e| QuarantineError::Io(e.to_string()))?;
-        let byte_len = bytes.len() as u64;
-        fs::write(&dest, &bytes).map_err(|e| QuarantineError::Io(e.to_string()))?;
+        let original_mode = capture_unix_mode(&meta);
+        let key = derive_mask_key(source, rule_id, timestamp_unix, seq);
+
+        let mut src_file =
+            fs::File::open(source).map_err(|e| QuarantineError::Io(e.to_string()))?;
+        let mut dst_file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&dest)
+            .map_err(|e| QuarantineError::Io(e.to_string()))?;
+
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let _ = fs::set_permissions(&dest, fs::Permissions::from_mode(0o600));
         }
+
+        // Write KVQ1 envelope header placeholder; patch SHA-256 digest after streaming.
+        let write_result = (|| -> Result<(u64, [u8; 32]), QuarantineError> {
+            let mut header = [0u8; ENVELOPE_HEADER_LEN];
+            header[..4].copy_from_slice(ENVELOPE_MAGIC);
+            header[4..36].copy_from_slice(&key);
+            dst_file
+                .write_all(&header)
+                .map_err(|e| QuarantineError::Io(e.to_string()))?;
+
+            let mut buf = [0u8; CHUNK_SIZE];
+            let mut hasher = Sha256Hasher::new();
+            let mut byte_len: u64 = 0;
+            let mut counter: u64 = 0;
+            let mut ks = [0u8; 32];
+            let mut ks_pos: usize = 32;
+
+            loop {
+                let n = src_file
+                    .read(&mut buf)
+                    .map_err(|e| QuarantineError::Io(e.to_string()))?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buf[..n]);
+                byte_len = byte_len.saturating_add(n as u64);
+                xor_keystream(&mut buf[..n], &key, &mut counter, &mut ks, &mut ks_pos);
+                dst_file
+                    .write_all(&buf[..n])
+                    .map_err(|e| QuarantineError::Io(e.to_string()))?;
+            }
+            let digest = hasher.finalize();
+            use std::io::Seek;
+            dst_file
+                .seek(io::SeekFrom::Start(36))
+                .map_err(|e| QuarantineError::Io(e.to_string()))?;
+            dst_file
+                .write_all(&digest)
+                .map_err(|e| QuarantineError::Io(e.to_string()))?;
+            dst_file
+                .sync_all()
+                .map_err(|e| QuarantineError::Io(e.to_string()))?;
+            Ok((byte_len, digest))
+        })();
+
+        let (byte_len, _digest) = match write_result {
+            Ok(v) => v,
+            Err(err) => {
+                let _ = fs::remove_file(&dest);
+                return Err(err);
+            }
+        };
+        drop(src_file);
+        drop(dst_file);
+
         fs::remove_file(source).map_err(|e| QuarantineError::Io(e.to_string()))?;
 
         let entry = QuarantineEntry {
@@ -200,31 +398,104 @@ impl QuarantineStore {
         };
         entries.push(entry.clone());
         self.save_manifest(&entries)?;
-        self.append_audit(
-            timestamp_unix,
-            "ISOLATE",
-            &id,
-            &source.display().to_string(),
-        )?;
+        self.append_audit(timestamp_unix, "ISOLATE", &id, &source.to_string_lossy())?;
         Ok(entry)
     }
 
-    /// Restore a quarantined file ONLY if the destination path does not already exist.
+    /// Restore a quarantined file atomically ONLY if the destination path does not exist.
     pub fn restore(&self, id: &str, timestamp_unix: i64) -> Result<PathBuf, QuarantineError> {
         let mut entries = self.list()?;
         let Some(pos) = entries.iter().position(|e| e.id == id) else {
             return Err(QuarantineError::NotFound(id.to_owned()));
         };
         let entry = entries[pos].clone();
-        if entry.original_path.exists() {
-            return Err(QuarantineError::DestinationExists(entry.original_path));
-        }
+        validate_stored_name(&entry.stored_name)?;
+
+        let stored = self.root.join(&entry.stored_name);
+        let mut src = fs::File::open(&stored).map_err(|e| QuarantineError::Io(e.to_string()))?;
+
         if let Some(parent) = entry.original_path.parent() {
             fs::create_dir_all(parent).map_err(|e| QuarantineError::Io(e.to_string()))?;
         }
-        let stored = self.root.join(&entry.stored_name);
-        let bytes = fs::read(&stored).map_err(|e| QuarantineError::Io(e.to_string()))?;
-        fs::write(&entry.original_path, bytes).map_err(|e| QuarantineError::Io(e.to_string()))?;
+
+        // Open exclusively (O_CREAT | O_EXCL on Unix) so existing files or dangling
+        // symlinks fail atomically without a TOCTOU window.
+        let mut dst = match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&entry.original_path)
+        {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                return Err(QuarantineError::DestinationExists(entry.original_path));
+            }
+            Err(e) => return Err(QuarantineError::Io(e.to_string())),
+        };
+
+        let restore_result = (|| -> Result<(), QuarantineError> {
+            let mut prefix = [0u8; 4];
+            let prefix_len = read_up_to(&mut src, &mut prefix)
+                .map_err(|e| QuarantineError::Io(e.to_string()))?;
+            let is_envelope = prefix_len == 4 && &prefix == ENVELOPE_MAGIC;
+
+            if is_envelope {
+                let mut rest_hdr = [0u8; ENVELOPE_HEADER_LEN - 4];
+                src.read_exact(&mut rest_hdr)
+                    .map_err(|_| QuarantineError::IntegrityMismatch(id.to_owned()))?;
+                let key: [u8; 32] = rest_hdr[..32].try_into().expect("32 bytes");
+                let expected_sha: [u8; 32] = rest_hdr[32..64].try_into().expect("32 bytes");
+
+                let mut buf = [0u8; CHUNK_SIZE];
+                let mut hasher = Sha256Hasher::new();
+                let mut counter: u64 = 0;
+                let mut ks = [0u8; 32];
+                let mut ks_pos: usize = 32;
+
+                loop {
+                    let n = src
+                        .read(&mut buf)
+                        .map_err(|e| QuarantineError::Io(e.to_string()))?;
+                    if n == 0 {
+                        break;
+                    }
+                    xor_keystream(&mut buf[..n], &key, &mut counter, &mut ks, &mut ks_pos);
+                    hasher.update(&buf[..n]);
+                    dst.write_all(&buf[..n])
+                        .map_err(|e| QuarantineError::Io(e.to_string()))?;
+                }
+                let actual_sha = hasher.finalize();
+                if !ct_eq_32(&actual_sha, &expected_sha) {
+                    return Err(QuarantineError::IntegrityMismatch(id.to_owned()));
+                }
+            } else {
+                // Legacy raw `.bin` quarantine item fallback.
+                if prefix_len > 0 {
+                    dst.write_all(&prefix[..prefix_len])
+                        .map_err(|e| QuarantineError::Io(e.to_string()))?;
+                }
+                let mut buf = [0u8; CHUNK_SIZE];
+                loop {
+                    let n = src
+                        .read(&mut buf)
+                        .map_err(|e| QuarantineError::Io(e.to_string()))?;
+                    if n == 0 {
+                        break;
+                    }
+                    dst.write_all(&buf[..n])
+                        .map_err(|e| QuarantineError::Io(e.to_string()))?;
+                }
+            }
+            dst.sync_all()
+                .map_err(|e| QuarantineError::Io(e.to_string()))?;
+            Ok(())
+        })();
+
+        drop(dst);
+        if let Err(err) = restore_result {
+            let _ = fs::remove_file(&entry.original_path);
+            return Err(err);
+        }
+
         restore_unix_mode(&entry.original_path, entry.original_mode);
         let _ = fs::remove_file(&stored);
 
@@ -234,7 +505,7 @@ impl QuarantineStore {
             timestamp_unix,
             "RESTORE",
             id,
-            &entry.original_path.display().to_string(),
+            &entry.original_path.to_string_lossy(),
         )?;
         Ok(entry.original_path)
     }
@@ -245,6 +516,7 @@ impl QuarantineStore {
             return Err(QuarantineError::NotFound(id.to_owned()));
         };
         let entry = entries.remove(pos);
+        validate_stored_name(&entry.stored_name)?;
         let stored = self.root.join(&entry.stored_name);
         if stored.exists() {
             fs::remove_file(&stored).map_err(|e| QuarantineError::Io(e.to_string()))?;
@@ -254,7 +526,7 @@ impl QuarantineStore {
             timestamp_unix,
             "DELETE",
             id,
-            &entry.original_path.display().to_string(),
+            &entry.original_path.to_string_lossy(),
         )
     }
 
@@ -267,17 +539,27 @@ impl QuarantineStore {
     }
 }
 
-fn capture_unix_mode(path: &Path) -> Option<u32> {
+fn read_up_to<R: Read>(reader: &mut R, buf: &mut [u8]) -> io::Result<usize> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        let n = reader.read(&mut buf[filled..])?;
+        if n == 0 {
+            break;
+        }
+        filled += n;
+    }
+    Ok(filled)
+}
+
+fn capture_unix_mode(meta: &fs::Metadata) -> Option<u32> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::metadata(path)
-            .ok()
-            .map(|m| m.permissions().mode() & 0o7777)
+        Some(meta.permissions().mode() & 0o7777)
     }
     #[cfg(not(unix))]
     {
-        let _ = path;
+        let _ = meta;
         None
     }
 }
@@ -299,7 +581,6 @@ fn restore_unix_mode(path: &Path, mode: Option<u32>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn tmp_dir(tag: &str) -> PathBuf {
         let n = SystemTime::now()
@@ -312,11 +593,12 @@ mod tests {
     }
 
     #[test]
-    fn isolates_restores_without_overwrite_and_audits() {
+    fn isolates_into_kvq1_envelope_restores_without_overwrite_and_audits() {
         let base = tmp_dir("flow");
         let qdir = base.join("qstore");
         let file = base.join("sample.txt");
-        fs::write(&file, b"harmless synthetic test content").expect("write");
+        let marker = b"harmless synthetic quarantine payload marker";
+        fs::write(&file, marker).expect("write");
 
         let store = QuarantineStore::open(&qdir).expect("open");
         let entry = store
@@ -324,6 +606,13 @@ mod tests {
             .expect("isolate");
         assert!(!file.exists());
         assert_eq!(store.list().expect("list").len(), 1);
+
+        // Stored bytes must use KVQ1 envelope and not contain raw marker text.
+        let stored_bytes = fs::read(qdir.join(&entry.stored_name)).expect("read stored");
+        assert!(stored_bytes.starts_with(ENVELOPE_MAGIC));
+        assert!(!stored_bytes
+            .windows(marker.len())
+            .any(|w| w == marker.as_slice()));
 
         // If a newer file now exists at the original path, restore must refuse.
         fs::write(&file, b"newer user file").expect("write newer");
@@ -337,15 +626,107 @@ mod tests {
         fs::remove_file(&file).expect("remove newer");
         let restored = store.restore(&entry.id, 1010).expect("restore");
         assert_eq!(restored, file);
-        assert_eq!(
-            fs::read(&file).expect("read restored"),
-            b"harmless synthetic test content"
-        );
+        assert_eq!(fs::read(&file).expect("read restored"), marker);
         assert!(store.list().expect("list empty").is_empty());
 
         let log = store.read_audit_log().expect("audit");
         assert!(log.contains("ISOLATE"));
         assert!(log.contains("RESTORE"));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn tampered_envelope_fails_integrity_check_and_cleans_up_destination() {
+        let base = tmp_dir("tamper");
+        let qdir = base.join("qstore");
+        let file = base.join("sample.bin");
+        fs::write(&file, b"original trusted bytes").expect("write");
+
+        let store = QuarantineStore::open(&qdir).expect("open");
+        let entry = store
+            .isolate_file(&file, "KVL-SYNTH-TAMPER", 1500)
+            .expect("isolate");
+
+        let stored_path = qdir.join(&entry.stored_name);
+        let mut bytes = fs::read(&stored_path).expect("read");
+        *bytes.last_mut().expect("non-empty") ^= 0xff;
+        fs::write(&stored_path, &bytes).expect("write tampered");
+
+        assert!(matches!(
+            store.restore(&entry.id, 1510),
+            Err(QuarantineError::IntegrityMismatch(_))
+        ));
+        assert!(!file.exists());
+        assert_eq!(store.list().expect("still listed").len(), 1);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlink_source_and_dangling_symlink_restore_target() {
+        let base = tmp_dir("symlink");
+        let qdir = base.join("q");
+        let target = base.join("victim.txt");
+        let link = base.join("evil-link.txt");
+        fs::write(&target, b"do not touch").expect("write target");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink");
+
+        let store = QuarantineStore::open(&qdir).expect("open");
+        assert!(matches!(
+            store.isolate_file(&link, "KVL-SYM", 1800),
+            Err(QuarantineError::UnsafePath(_))
+        ));
+        assert_eq!(fs::read(&target).expect("target intact"), b"do not touch");
+
+        let real = base.join("real.txt");
+        fs::write(&real, b"real content").expect("write real");
+        let entry = store
+            .isolate_file(&real, "KVL-REAL", 1810)
+            .expect("isolate real");
+
+        // Replace original path with a dangling symlink before restore.
+        let dangling_dest = base.join("nonexistent-target.txt");
+        std::os::unix::fs::symlink(&dangling_dest, &real).expect("dangling link");
+        assert!(matches!(
+            store.restore(&entry.id, 1820),
+            Err(QuarantineError::DestinationExists(_))
+        ));
+        assert!(!dangling_dest.exists());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn escapes_manifest_fields_and_blocks_stored_name_traversal() {
+        let sample = "dir/name\twith\nline\r\\end";
+        assert_eq!(unescape_field(&escape_field(sample)), sample);
+
+        let base = tmp_dir("escape");
+        let qdir = base.join("q");
+        let store = QuarantineStore::open(&qdir).expect("open");
+
+        #[cfg(unix)]
+        {
+            let weird_file = base.join("name\twith\ncontrol.txt");
+            fs::write(&weird_file, b"payload").expect("write");
+            let _entry = store
+                .isolate_file(&weird_file, "KVL\t1\n2", 2000)
+                .expect("isolate");
+            let listed = store.list().expect("list");
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].original_path, weird_file);
+            assert_eq!(listed[0].rule_id, "KVL\t1\n2");
+        }
+
+        // Reject manifest rows with path traversal in stored_name.
+        fs::write(
+            qdir.join("manifest.tsv"),
+            "q-bad\t/tmp/x\t../escape.bin\tKVL-BAD\t100\t12\n",
+        )
+        .expect("write traversal");
+        assert!(matches!(store.list(), Err(QuarantineError::UnsafePath(_))));
 
         let _ = fs::remove_dir_all(&base);
     }
@@ -369,7 +750,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn preserves_unix_mode_bits_and_reads_legacy_six_column_manifest() {
+    fn preserves_unix_mode_bits_and_reads_legacy_six_column_manifest_and_raw_bin() {
         use std::os::unix::fs::PermissionsExt;
 
         let base = tmp_dir("modes");
@@ -400,15 +781,25 @@ mod tests {
             & 0o777;
         assert_eq!(restored_mode, 0o755);
 
-        // Legacy 6-column manifest remains readable.
+        // Legacy 6-column manifest + raw `.bin` remains readable and restorable.
+        let legacy_dest = base.join("old.txt");
+        fs::write(qdir.join("q-old-1.bin"), b"legacy plain").expect("raw bin");
         fs::write(
             qdir.join("manifest.tsv"),
-            "q-old-1\t/tmp/old.txt\tq-old-1.bin\tKVL-OLD\t100\t12\n",
+            format!(
+                "q-old-1\t{}\tq-old-1.bin\tKVL-OLD\t100\t12\n",
+                legacy_dest.display()
+            ),
         )
         .expect("legacy");
         let legacy = store.list().expect("list legacy");
         assert_eq!(legacy.len(), 1);
         assert_eq!(legacy[0].original_mode, None);
+        store.restore("q-old-1", 3020).expect("restore legacy");
+        assert_eq!(
+            fs::read(&legacy_dest).expect("read legacy"),
+            b"legacy plain"
+        );
 
         let _ = fs::remove_dir_all(&base);
     }
