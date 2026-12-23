@@ -6,6 +6,7 @@
 pub mod budgets;
 pub mod detection;
 pub mod gateway;
+pub mod iot_lock;
 pub mod policies;
 pub mod usage;
 pub mod wireguard;

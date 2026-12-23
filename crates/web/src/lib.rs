@@ -887,6 +887,14 @@ pub fn build_router(state: Arc<WebState>) -> Router {
             post(routes_v2::delete_device_submit),
         )
         .route(
+            "/devices/{id}/lan-only",
+            post(routes_v2::toggle_device_lan_only_submit),
+        )
+        .route(
+            "/devices/{id}/firmware-window",
+            post(routes_v2::device_firmware_window_submit),
+        )
+        .route(
             "/schedules",
             get(routes_v2::schedules_page).post(routes_v2::create_schedule_submit),
         )

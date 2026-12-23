@@ -4255,6 +4255,11 @@ struct DeviceDetailTemplate {
     top_domains: Vec<DomainCount>,
     telemetry_hits: usize,
     telemetry_domains: Vec<DomainCount>,
+    lan_only_enabled: bool,
+    lan_only_blocked_now: bool,
+    firmware_window_active: bool,
+    firmware_window_remaining_mins: u64,
+    dns_only_lan_lock_note: &'static str,
     recent: Vec<ActivityRow>,
     flash: Option<String>,
     error: Option<String>,
@@ -4373,6 +4378,20 @@ fn render_device_detail(
     };
 
     let now_unix = state.wall_clock.unix_secs();
+    let (lan_only_enabled, firmware_window_until) =
+        load_iot_lan_lock_for(state, &dev.id.to_string());
+    let now_u64 = now_unix.max(0) as u64;
+    let firmware_window_active =
+        lan_only_enabled && firmware_window_until.is_some_and(|until| now_u64 < until);
+    let firmware_window_remaining_mins = if firmware_window_active {
+        firmware_window_until
+            .unwrap_or(0)
+            .saturating_sub(now_u64)
+            .div_ceil(60)
+    } else {
+        0
+    };
+    let lan_only_blocked_now = lan_only_enabled && !firmware_window_active;
     let dns_ts = state.dns_handle.as_ref().and_then(|h| {
         h.seen_clients()
             .into_iter()
@@ -4452,12 +4471,270 @@ fn render_device_detail(
             top_domains,
             telemetry_hits,
             telemetry_domains,
+            lan_only_enabled,
+            lan_only_blocked_now,
+            firmware_window_active,
+            firmware_window_remaining_mins,
+            dns_only_lan_lock_note: DNS_ONLY_LAN_LOCK_NOTE,
             recent,
             flash,
             error,
         },
         status,
     )
+}
+
+const IOT_LAN_ONLY_LOCKS_SETTING: &str = "iot_lan_only_locks_v1";
+const DEFAULT_IOT_FIRMWARE_WINDOW_SECS: u64 = 1_800;
+const DNS_ONLY_LAN_LOCK_NOTE: &str = "DNS-only mode cannot block direct IP connections to the internet. Full LAN-Only isolation requires Kaaval Linux gateway mode (nftables).";
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct StoredIotLock {
+    device_id: String,
+    ip: IpAddr,
+    enabled: bool,
+    firmware_window_until_unix: Option<u64>,
+}
+
+fn parse_iot_locks(raw: &str) -> Vec<StoredIotLock> {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let cols: Vec<&str> = trimmed.split('\t').collect();
+        if cols.len() != 4 {
+            continue;
+        }
+        let Ok(ip) = cols[1].parse::<IpAddr>() else {
+            continue;
+        };
+        let enabled = cols[2] == "1" || cols[2].eq_ignore_ascii_case("true");
+        let until_raw = cols[3].parse::<u64>().unwrap_or(0);
+        out.push(StoredIotLock {
+            device_id: cols[0].to_owned(),
+            ip,
+            enabled,
+            firmware_window_until_unix: (until_raw > 0).then_some(until_raw),
+        });
+    }
+    out
+}
+
+fn serialize_iot_locks(locks: &[StoredIotLock]) -> String {
+    let mut out = String::new();
+    for lock in locks {
+        let until = lock.firmware_window_until_unix.unwrap_or(0);
+        out.push_str(&format!(
+            "{}\t{}\t{}\t{}\n",
+            lock.device_id.replace(['\t', '\n', '\r'], ""),
+            lock.ip,
+            if lock.enabled { "1" } else { "0" },
+            until
+        ));
+    }
+    out
+}
+
+fn load_iot_lan_lock_for(state: &WebState, device_id: &str) -> (bool, Option<u64>) {
+    let raw = state
+        .store
+        .lock()
+        .ok()
+        .and_then(|s| s.get_setting(IOT_LAN_ONLY_LOCKS_SETTING).ok().flatten())
+        .unwrap_or_default();
+    parse_iot_locks(&raw)
+        .into_iter()
+        .find(|l| l.device_id == device_id)
+        .map(|l| (l.enabled, l.firmware_window_until_unix))
+        .unwrap_or((false, None))
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct LanOnlyForm {
+    csrf_token: String,
+    action: String,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct FirmwareWindowForm {
+    csrf_token: String,
+    action: String,
+    #[serde(default)]
+    minutes: Option<u64>,
+}
+
+pub(crate) async fn toggle_device_lan_only_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Form(form): Form<LanOnlyForm>,
+) -> Response {
+    let session = match validate_mutation(&state, &headers, &form.csrf_token) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let enable = match form.action.trim() {
+        "enable" => true,
+        "disable" => false,
+        _ => {
+            return render_device_detail(
+                &state,
+                &session,
+                &id,
+                None,
+                Some("Invalid LAN-Only action.".to_owned()),
+                StatusCode::BAD_REQUEST,
+            );
+        }
+    };
+
+    let res = state
+        .store
+        .lock()
+        .map_err(|_| "Store lock poisoned.".to_owned())
+        .and_then(|mut s| {
+            let dev = s
+                .load_devices()
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .find(|d| d.id.as_str() == id)
+                .ok_or_else(|| "Device not found.".to_owned())?;
+            let raw = s
+                .get_setting(IOT_LAN_ONLY_LOCKS_SETTING)
+                .map_err(|e| e.to_string())?
+                .unwrap_or_default();
+            let mut locks = parse_iot_locks(&raw);
+            locks.retain(|l| l.device_id != id);
+            if enable {
+                locks.push(StoredIotLock {
+                    device_id: id.clone(),
+                    ip: dev.ip,
+                    enabled: true,
+                    firmware_window_until_unix: None,
+                });
+            }
+            s.set_setting(IOT_LAN_ONLY_LOCKS_SETTING, &serialize_iot_locks(&locks))
+                .map_err(|e| e.to_string())
+        });
+
+    match res {
+        Ok(()) => {
+            let msg = if enable {
+                "LAN-Only mode saved for this device."
+            } else {
+                "LAN-Only mode disabled."
+            };
+            render_device_detail(
+                &state,
+                &session,
+                &id,
+                Some(msg.to_owned()),
+                None,
+                StatusCode::OK,
+            )
+        }
+        Err(err) => render_device_detail(
+            &state,
+            &session,
+            &id,
+            None,
+            Some(err),
+            StatusCode::BAD_REQUEST,
+        ),
+    }
+}
+
+pub(crate) async fn device_firmware_window_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Form(form): Form<FirmwareWindowForm>,
+) -> Response {
+    let session = match validate_mutation(&state, &headers, &form.csrf_token) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let now_u64 = state.wall_clock.unix_secs().max(0) as u64;
+    let action = form.action.trim();
+    if action != "allow" && action != "revoke" {
+        return render_device_detail(
+            &state,
+            &session,
+            &id,
+            None,
+            Some("Invalid firmware window action.".to_owned()),
+            StatusCode::BAD_REQUEST,
+        );
+    }
+    let duration_secs = form
+        .minutes
+        .map(|m| m.saturating_mul(60))
+        .unwrap_or(DEFAULT_IOT_FIRMWARE_WINDOW_SECS)
+        .clamp(60, 14_400);
+
+    let res = state
+        .store
+        .lock()
+        .map_err(|_| "Store lock poisoned.".to_owned())
+        .and_then(|mut s| {
+            let dev = s
+                .load_devices()
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .find(|d| d.id.as_str() == id)
+                .ok_or_else(|| "Device not found.".to_owned())?;
+            let raw = s
+                .get_setting(IOT_LAN_ONLY_LOCKS_SETTING)
+                .map_err(|e| e.to_string())?
+                .unwrap_or_default();
+            let mut locks = parse_iot_locks(&raw);
+            let mut entry =
+                locks
+                    .iter()
+                    .find(|l| l.device_id == id)
+                    .cloned()
+                    .unwrap_or(StoredIotLock {
+                        device_id: id.clone(),
+                        ip: dev.ip,
+                        enabled: true,
+                        firmware_window_until_unix: None,
+                    });
+            entry.enabled = true;
+            entry.ip = dev.ip;
+            entry.firmware_window_until_unix = if action == "allow" {
+                Some(now_u64.saturating_add(duration_secs))
+            } else {
+                None
+            };
+            locks.retain(|l| l.device_id != id);
+            locks.push(entry);
+            s.set_setting(IOT_LAN_ONLY_LOCKS_SETTING, &serialize_iot_locks(&locks))
+                .map_err(|e| e.to_string())
+        });
+
+    match res {
+        Ok(()) => {
+            let msg = if action == "allow" {
+                format!(
+                    "Temporary firmware update window opened for {} minutes.",
+                    duration_secs / 60
+                )
+            } else {
+                "Firmware update window ended; device re-locked to LAN-Only.".to_owned()
+            };
+            render_device_detail(&state, &session, &id, Some(msg), None, StatusCode::OK)
+        }
+        Err(err) => render_device_detail(
+            &state,
+            &session,
+            &id,
+            None,
+            Some(err),
+            StatusCode::BAD_REQUEST,
+        ),
+    }
 }
 
 pub(crate) async fn update_device_submit(

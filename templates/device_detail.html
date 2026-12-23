@@ -89,6 +89,46 @@
   </div>
 </section>
 
+<section class="panel">
+  <h2>LAN-Only (No Internet) IoT mode</h2>
+  <p class="hint">{{ dns_only_lan_lock_note }}</p>
+  <p>
+    Current state:
+    {% if firmware_window_active %}
+    <span class="badge badge-warn">Firmware update window ({{ firmware_window_remaining_mins }}m left)</span>
+    {% else if lan_only_blocked_now %}
+    <span class="badge badge-block">LAN-Only active</span>
+    {% else %}
+    <span class="badge badge-allow">Internet allowed</span>
+    {% endif %}
+  </p>
+  <div class="inline-row">
+    <form method="post" action="/devices/{{ id }}/lan-only">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      {% if lan_only_enabled %}
+      <input type="hidden" name="action" value="disable">
+      <button class="btn btn-secondary btn-sm" type="submit">Disable LAN-Only</button>
+      {% else %}
+      <input type="hidden" name="action" value="enable">
+      <button class="btn btn-danger btn-sm" type="submit">Enable LAN-Only</button>
+      {% endif %}
+    </form>
+    {% if lan_only_enabled %}
+    <form method="post" action="/devices/{{ id }}/firmware-window">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      {% if firmware_window_active %}
+      <input type="hidden" name="action" value="revoke">
+      <button class="btn btn-danger btn-sm" type="submit">End update window now</button>
+      {% else %}
+      <input type="hidden" name="action" value="allow">
+      <input type="hidden" name="minutes" value="30">
+      <button class="btn btn-secondary btn-sm" type="submit">Allow firmware update (30m)</button>
+      {% endif %}
+    </form>
+    {% endif %}
+  </div>
+</section>
+
 {% if telemetry_hits > 0 %}
 <section class="panel">
   <h2>Smart-TV &amp; IoT telemetry summary</h2>
