@@ -6,10 +6,10 @@
 //! - Named SHA-256 hash rules: `sha256\t<id>\t<severity>\t<label>\t<64-hex>`
 //! - Compact feed SHA-256 hash entries: `h\t<64-hex>` (O(1) hash lookup)
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind, Read};
 use std::path::Path;
 
 pub const FORMAT_MAGIC: &str = "KVSIG1";
@@ -81,6 +81,97 @@ impl fmt::Display for SignatureError {
 impl std::error::Error for SignatureError {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+struct AcNode {
+    next: BTreeMap<u8, usize>,
+    fail: usize,
+    output: Option<usize>,
+}
+
+/// Compact pure-Rust Aho-Corasick multi-pattern byte automaton (`NK-1047`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AhoCorasick {
+    nodes: Vec<AcNode>,
+}
+
+impl AhoCorasick {
+    fn empty() -> Self {
+        Self {
+            nodes: vec![AcNode {
+                next: BTreeMap::new(),
+                fail: 0,
+                output: None,
+            }],
+        }
+    }
+
+    fn build(rules: &[SignatureRule]) -> Self {
+        let mut nodes = vec![AcNode {
+            next: BTreeMap::new(),
+            fail: 0,
+            output: None,
+        }];
+        for (rule_idx, rule) in rules.iter().enumerate() {
+            if rule.pattern.is_empty() {
+                continue;
+            }
+            let mut state = 0usize;
+            for &byte in &rule.pattern {
+                if let Some(&next_state) = nodes[state].next.get(&byte) {
+                    state = next_state;
+                } else {
+                    let next_state = nodes.len();
+                    nodes.push(AcNode {
+                        next: BTreeMap::new(),
+                        fail: 0,
+                        output: None,
+                    });
+                    nodes[state].next.insert(byte, next_state);
+                    state = next_state;
+                }
+            }
+            if nodes[state].output.is_none() {
+                nodes[state].output = Some(rule_idx);
+            }
+        }
+        // BFS failure link construction.
+        let mut queue = VecDeque::new();
+        let root_edges: Vec<(u8, usize)> = nodes[0].next.iter().map(|(&b, &s)| (b, s)).collect();
+        for (_, child) in root_edges {
+            nodes[child].fail = 0;
+            queue.push_back(child);
+        }
+        while let Some(u) = queue.pop_front() {
+            let edges: Vec<(u8, usize)> = nodes[u].next.iter().map(|(&b, &s)| (b, s)).collect();
+            for (byte, v) in edges {
+                let mut f = nodes[u].fail;
+                while f != 0 && !nodes[f].next.contains_key(&byte) {
+                    f = nodes[f].fail;
+                }
+                let fail_target = nodes[f].next.get(&byte).copied().unwrap_or(0);
+                nodes[v].fail = fail_target;
+                if nodes[v].output.is_none() {
+                    nodes[v].output = nodes[fail_target].output;
+                }
+                queue.push_back(v);
+            }
+        }
+        Self { nodes }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.nodes.len() <= 1
+    }
+
+    fn step(&self, mut state: usize, byte: u8) -> (usize, Option<usize>) {
+        while state != 0 && !self.nodes[state].next.contains_key(&byte) {
+            state = self.nodes[state].fail;
+        }
+        state = self.nodes[state].next.get(&byte).copied().unwrap_or(0);
+        (state, self.nodes[state].output)
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct SignatureDb {
     pub revision: u64,
     /// Optional `updated=` header value (RFC 3339 UTC timestamp or Unix seconds).
@@ -88,7 +179,19 @@ pub struct SignatureDb {
     pub rules: Vec<SignatureRule>,
     /// Exact SHA-256 file hashes mapped to metadata (`None` = compact feed entry).
     pub hashes: HashMap<[u8; 32], Option<HashRuleMeta>>,
+    automaton: AhoCorasick,
 }
+
+impl PartialEq for SignatureDb {
+    fn eq(&self, other: &Self) -> bool {
+        self.revision == other.revision
+            && self.updated == other.updated
+            && self.rules == other.rules
+            && self.hashes == other.hashes
+    }
+}
+
+impl Eq for SignatureDb {}
 
 impl SignatureDb {
     pub fn empty(revision: u64) -> Self {
@@ -97,6 +200,7 @@ impl SignatureDb {
             updated: None,
             rules: Vec::new(),
             hashes: HashMap::new(),
+            automaton: AhoCorasick::empty(),
         }
     }
 
@@ -243,42 +347,102 @@ impl SignatureDb {
 
         let revision = revision
             .ok_or_else(|| SignatureError::InvalidHeader("missing revision=<u64>".to_owned()))?;
+        let automaton = AhoCorasick::build(&rules);
         Ok(Self {
             revision,
             updated,
             rules,
             hashes,
+            automaton,
         })
+    }
+
+    fn hash_match(&self, digest: &[u8; 32]) -> Option<SignatureMatch> {
+        let meta_opt = self.hashes.get(digest)?;
+        Some(match meta_opt {
+            Some(meta) => SignatureMatch {
+                rule_id: meta.id.clone(),
+                db_revision: self.revision,
+                severity: meta.severity.clone(),
+                label: meta.label.clone(),
+            },
+            None => SignatureMatch {
+                rule_id: format!("KVL-SHA256-{}", hex_prefix(digest)),
+                db_revision: self.revision,
+                severity: RuleSeverity::High,
+                label: "Known malicious file hash".to_owned(),
+            },
+        })
+    }
+
+    fn rule_match(&self, idx: usize) -> Option<SignatureMatch> {
+        let rule = self.rules.get(idx)?;
+        Some(SignatureMatch {
+            rule_id: rule.id.clone(),
+            db_revision: self.revision,
+            severity: rule.severity.clone(),
+            label: rule.label.clone(),
+        })
+    }
+
+    /// Stream a reader in 64 KiB chunks, updating SHA-256 and Aho-Corasick state across
+    /// chunk boundaries without buffering the entire file in memory (`NK-1047`).
+    pub fn match_reader<R: Read>(&self, reader: &mut R) -> io::Result<Option<SignatureMatch>> {
+        let mut buf = [0u8; 64 * 1024];
+        let check_hash = !self.hashes.is_empty();
+        let check_rules = !self.automaton.is_empty();
+        let mut hasher = check_hash.then(Sha256Hasher::new);
+        let mut ac_state = 0usize;
+        let mut first_rule_hit: Option<usize> = None;
+
+        loop {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            let chunk = &buf[..n];
+            if let Some(ref mut h) = hasher {
+                h.update(chunk);
+            }
+            if check_rules && first_rule_hit.is_none() {
+                for &byte in chunk {
+                    let (next, out) = self.automaton.step(ac_state, byte);
+                    ac_state = next;
+                    if let Some(idx) = out {
+                        first_rule_hit = Some(idx);
+                        if !check_hash {
+                            return Ok(self.rule_match(idx));
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+
+        if let Some(h) = hasher {
+            let digest = h.finalize();
+            if let Some(m) = self.hash_match(&digest) {
+                return Ok(Some(m));
+            }
+        }
+        Ok(first_rule_hit.and_then(|idx| self.rule_match(idx)))
     }
 
     pub fn match_bytes(&self, bytes: &[u8]) -> Option<SignatureMatch> {
         if !self.hashes.is_empty() {
             let digest = sha256_bytes(bytes);
-            if let Some(meta_opt) = self.hashes.get(&digest) {
-                return Some(match meta_opt {
-                    Some(meta) => SignatureMatch {
-                        rule_id: meta.id.clone(),
-                        db_revision: self.revision,
-                        severity: meta.severity.clone(),
-                        label: meta.label.clone(),
-                    },
-                    None => SignatureMatch {
-                        rule_id: format!("KVL-SHA256-{}", hex_prefix(&digest)),
-                        db_revision: self.revision,
-                        severity: RuleSeverity::High,
-                        label: "Known malicious file hash".to_owned(),
-                    },
-                });
+            if let Some(m) = self.hash_match(&digest) {
+                return Some(m);
             }
         }
-        for rule in &self.rules {
-            if contains_subslice(bytes, &rule.pattern) {
-                return Some(SignatureMatch {
-                    rule_id: rule.id.clone(),
-                    db_revision: self.revision,
-                    severity: rule.severity.clone(),
-                    label: rule.label.clone(),
-                });
+        if !self.automaton.is_empty() {
+            let mut ac_state = 0usize;
+            for &byte in bytes {
+                let (next, out) = self.automaton.step(ac_state, byte);
+                ac_state = next;
+                if let Some(idx) = out {
+                    return self.rule_match(idx);
+                }
             }
         }
         None
@@ -292,13 +456,6 @@ fn hex_prefix(digest: &[u8; 32]) -> String {
         let _ = write!(&mut s, "{b:02x}");
     }
     s
-}
-
-fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
-    if needle.is_empty() || needle.len() > haystack.len() {
-        return false;
-    }
-    haystack.windows(needle.len()).any(|w| w == needle)
 }
 
 fn decode_sha256(raw: &str) -> Option<[u8; 32]> {
@@ -499,5 +656,24 @@ mod tests {
         h.update(b"a");
         h.update(b"bc");
         assert_eq!(h.finalize(), sha256_bytes(b"abc"));
+    }
+
+    #[test]
+    fn aho_corasick_matches_overlapping_and_cross_boundary_streaming_patterns() {
+        let db = SignatureDb::parse(
+            "KVSIG1\nrevision=12\nrule\tKVL-A\tmedium\tAlpha\t61626364\nrule\tKVL-B\thigh\tBeta\t63646566\n",
+        )
+        .unwrap();
+        // Overlapping "cdef" inside "xxcdefyy" matches KVL-B.
+        assert_eq!(db.match_bytes(b"xxcdefyy").unwrap().rule_id, "KVL-B");
+        // Split "abcd" right across the 64 KiB streaming read boundary.
+        let mut payload = vec![b'z'; 64 * 1024 - 2];
+        payload.extend_from_slice(b"abcd");
+        payload.extend_from_slice(b"zzz");
+        let mut cursor = io::Cursor::new(&payload);
+        assert_eq!(
+            db.match_reader(&mut cursor).unwrap().unwrap().rule_id,
+            "KVL-A"
+        );
     }
 }

@@ -4,6 +4,7 @@
 //! Never executes scanned files, never follows symlinks into cycles, and marks
 //! coverage incomplete whenever any file is skipped or scanning is cancelled.
 
+pub mod persistence;
 pub mod reporting;
 pub mod schedule;
 
@@ -207,8 +208,20 @@ where
             continue;
         }
 
-        let bytes = match fs::read(&path) {
-            Ok(b) => b,
+        let mut file = match fs::File::open(&path) {
+            Ok(f) => f,
+            Err(err) => {
+                push_skipped(
+                    &mut report,
+                    path,
+                    SkippedReason::Unreadable(err.to_string()),
+                );
+                continue;
+            }
+        };
+
+        let finding = match db.match_reader(&mut file) {
+            Ok(f) => f,
             Err(err) => {
                 push_skipped(
                     &mut report,
@@ -225,7 +238,7 @@ where
             current_path: path.clone(),
         });
 
-        if let Some(finding) = db.match_bytes(&bytes) {
+        if let Some(finding) = finding {
             report.matches.push(MatchEntry { path, finding });
         }
     }
