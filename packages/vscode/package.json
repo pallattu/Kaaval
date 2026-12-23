@@ -22,15 +22,14 @@
     "vscode": "^1.85.0"
   },
   "categories": [
-    "Security",
-    "Linters"
+    "Linters",
+    "Other"
   ],
   "keywords": [
     "security",
     "supply-chain",
     "openvex",
     "reachability",
-    "mcp",
     "offline"
   ],
   "activationEvents": [
