@@ -26,6 +26,7 @@ use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
 
 use crate::alerts::{SecurityAlert, SecurityAlertStore};
+use crate::anomaly::DnsAnomalyDetector;
 use crate::cache::{CacheKey, Clock, DnsCache, SystemClock};
 use crate::runtime_policy::{ClientCidr, ScheduleState, SystemWallClock, WallClock};
 
@@ -162,6 +163,8 @@ pub struct DnsConfig {
     pub upstream: UpstreamConfig,
     pub block_mode: BlockResponseMode,
     pub block_dns_rebinding: bool,
+    pub per_client_qps_limit: u32,
+    pub enable_0x20_randomization: bool,
     pub cache_max_entries: usize,
     pub cache_max_ttl: Duration,
     pub max_in_flight: usize,
@@ -178,6 +181,8 @@ impl DnsConfig {
             upstream: UpstreamConfig::new(upstream_servers),
             block_mode: BlockResponseMode::NxDomain,
             block_dns_rebinding: true,
+            per_client_qps_limit: 120,
+            enable_0x20_randomization: false,
             cache_max_entries: 1024,
             cache_max_ttl: Duration::from_secs(3600),
             max_in_flight: 128,
@@ -298,6 +303,7 @@ pub struct DnsMetricsSnapshot {
     pub loop_rejections: u64,
     pub tcp_fallbacks: u64,
     pub refused_clients: u64,
+    pub rate_limited_queries: u64,
 }
 
 impl DnsMetricsSnapshot {
@@ -347,6 +353,7 @@ struct DnsMetrics {
     loop_rejections: AtomicU64,
     tcp_fallbacks: AtomicU64,
     refused_clients: AtomicU64,
+    rate_limited_queries: AtomicU64,
 }
 
 impl DnsMetrics {
@@ -380,6 +387,7 @@ impl DnsMetrics {
             loop_rejections: self.loop_rejections.load(Ordering::Relaxed),
             tcp_fallbacks: self.tcp_fallbacks.load(Ordering::Relaxed),
             refused_clients: self.refused_clients.load(Ordering::Relaxed),
+            rate_limited_queries: self.rate_limited_queries.load(Ordering::Relaxed),
         }
     }
 }
@@ -392,6 +400,10 @@ struct SharedState {
     upstream_tls: Option<(TlsConnector, ServerName<'static>)>,
     block_mode: BlockResponseMode,
     block_dns_rebinding: bool,
+    per_client_qps_limit: u32,
+    enable_0x20_randomization: bool,
+    rate_limiter: Mutex<ClientRateLimiter>,
+    anomaly_detector: Mutex<DnsAnomalyDetector>,
     security: RwLock<Arc<SecuritySnapshot>>,
     policy: RwLock<Arc<PolicySnapshot>>,
     schedules: RwLock<Arc<ScheduleState>>,
@@ -855,6 +867,10 @@ impl DnsServer {
             upstream_tls,
             block_mode: config.block_mode,
             block_dns_rebinding: config.block_dns_rebinding,
+            per_client_qps_limit: config.per_client_qps_limit,
+            enable_0x20_randomization: config.enable_0x20_randomization,
+            rate_limiter: Mutex::new(ClientRateLimiter::new(config.per_client_qps_limit)),
+            anomaly_detector: Mutex::new(DnsAnomalyDetector::new()),
             security: RwLock::new(Arc::new(SecuritySnapshot::empty())),
             policy: RwLock::new(Arc::new(policy)),
             schedules: RwLock::new(Arc::new(ScheduleState::default())),
@@ -1076,6 +1092,26 @@ async fn process_packet(
         ));
     }
 
+    // Step 0b: Enforce per-client DNS rate limit (RRL) so one noisy device cannot starve DNS.
+    if state.per_client_qps_limit > 0 {
+        let allowed = state
+            .rate_limiter
+            .lock()
+            .map(|mut rl| rl.allow(peer.ip(), state.clock.now()))
+            .unwrap_or(true);
+        if !allowed {
+            state
+                .metrics
+                .rate_limited_queries
+                .fetch_add(1, Ordering::Relaxed);
+            return encode_message(&build_error_response(
+                request.metadata.id,
+                Some(&query),
+                ResponseCode::Refused,
+            ));
+        }
+    }
+
     // Record client IP only (no raw domains or history) for passive "new devices" discovery.
     let client_ip = peer.ip();
     if !client_ip.is_loopback() {
@@ -1089,6 +1125,28 @@ async fn process_packet(
     // local DNS rewrites, schedules, cache, and upstream forwarding).
     let profile_id = state.profile_resolver.profile_for_client(peer);
     let now_unix = state.wall_clock.unix_secs();
+
+    // Behavioral DNS anomaly detection (DGA high-entropy labels, tunneling bursts).
+    if let Some(anomaly) = state.anomaly_detector.lock().ok().and_then(|mut det| {
+        det.inspect_query(
+            now_unix,
+            client_ip,
+            domain.as_str(),
+            query.query_type.into(),
+        )
+    }) {
+        let action_desc = anomaly.detail.clone();
+        let sec_match = anomaly.into_security_match();
+        if let Ok(mut alerts) = state.security_alerts.lock() {
+            alerts.record(
+                now_unix,
+                client_ip,
+                profile_id.as_ref(),
+                &sec_match,
+                action_desc,
+            );
+        }
+    }
     let security_match = state
         .security
         .read()
@@ -1332,6 +1390,27 @@ async fn process_packet(
                 state.metrics.record_upstream_outcome(false, now_unix);
             } else {
                 state.metrics.record_upstream_outcome(true, now_unix);
+                if msg.metadata.response_code == ResponseCode::NXDomain {
+                    if let Some(anomaly) = state.anomaly_detector.lock().ok().and_then(|mut det| {
+                        det.record_nxdomain(now_unix, client_ip, &domain_for_log)
+                    }) {
+                        let action_desc = anomaly.detail.clone();
+                        let sec_match = anomaly.into_security_match();
+                        if let Ok(mut alerts) = state.security_alerts.lock() {
+                            alerts.record(
+                                now_unix,
+                                client_ip,
+                                profile_id.as_ref(),
+                                &sec_match,
+                                action_desc,
+                            );
+                        }
+                    }
+                }
+                // Restore original client query casing if 0x20 randomization was applied.
+                if let Some(q_resp) = msg.queries.first_mut() {
+                    q_resp.name = query.name.clone();
+                }
                 // NK-1011: Record Allow only after upstream returns a successful non-empty answer.
                 if msg.metadata.response_code == ResponseCode::NoError && !msg.answers.is_empty() {
                     // NK-1037: Block DNS rebinding answers pointing public domains at local/private IPs.
@@ -1390,6 +1469,16 @@ async fn forward_to_upstreams(state: &SharedState, request: &Message) -> Option<
     let mut outgoing = request.clone();
     let tx_id = (state.next_upstream_id.fetch_add(1, Ordering::Relaxed) as u16).wrapping_add(1);
     outgoing.metadata.id = tx_id;
+    let strict_0x20 = state.enable_0x20_randomization;
+    if strict_0x20 {
+        if let Some(q) = outgoing.queries.first_mut() {
+            let seed = (tx_id as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            if let Some(mixed) = randomize_0x20_name(&q.name, seed) {
+                q.name = mixed;
+            }
+        }
+    }
+    let expected_query = outgoing.queries.first().cloned();
     let wire = encode_message(&outgoing)?;
 
     let attempts = usize::from(state.upstream.max_retries) + 1;
@@ -1423,6 +1512,8 @@ async fn forward_to_upstreams(state: &SharedState, request: &Message) -> Option<
                     server,
                     server_name.clone(),
                     tx_id,
+                    expected_query.as_ref(),
+                    strict_0x20,
                     &wire,
                     state.upstream.timeout,
                 )
@@ -1443,10 +1534,28 @@ async fn forward_to_upstreams(state: &SharedState, request: &Message) -> Option<
                     Err(_) => continue,
                 }
             }
-            match exchange_udp(server, tx_id, &wire, state.upstream.timeout).await {
+            match exchange_udp(
+                server,
+                tx_id,
+                expected_query.as_ref(),
+                strict_0x20,
+                &wire,
+                state.upstream.timeout,
+            )
+            .await
+            {
                 Ok(resp) if resp.metadata.truncation => {
                     state.metrics.tcp_fallbacks.fetch_add(1, Ordering::Relaxed);
-                    match exchange_tcp(server, tx_id, &wire, state.upstream.timeout).await {
+                    match exchange_tcp(
+                        server,
+                        tx_id,
+                        expected_query.as_ref(),
+                        strict_0x20,
+                        &wire,
+                        state.upstream.timeout,
+                    )
+                    .await
+                    {
                         Ok(tcp_resp)
                             if tcp_resp.metadata.response_code == ResponseCode::ServFail =>
                         {
@@ -1511,11 +1620,14 @@ fn build_tls_connector(ca_cert_path: &Path) -> Result<TlsConnector, DnsError> {
     Ok(TlsConnector::from(Arc::new(client_cfg)))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn exchange_dot(
     connector: &TlsConnector,
     server: SocketAddr,
     server_name: ServerName<'static>,
     expected_id: u16,
+    expected_query: Option<&Query>,
+    strict_case: bool,
     wire: &[u8],
     dur: Duration,
 ) -> Result<Message, ()> {
@@ -1539,7 +1651,10 @@ async fn exchange_dot(
         let mut resp_buf = vec![0u8; resp_len];
         tls.read_exact(&mut resp_buf).await.map_err(|_| ())?;
         let msg = Message::from_bytes(&resp_buf).map_err(|_| ())?;
-        if msg.metadata.id != expected_id || msg.metadata.message_type != MessageType::Response {
+        if msg.metadata.id != expected_id
+            || msg.metadata.message_type != MessageType::Response
+            || !response_matches_question(expected_query, &msg, strict_case)
+        {
             return Err(());
         }
         Ok(msg)
@@ -1551,6 +1666,8 @@ async fn exchange_dot(
 async fn exchange_udp(
     server: SocketAddr,
     expected_id: u16,
+    expected_query: Option<&Query>,
+    strict_case: bool,
     wire: &[u8],
     dur: Duration,
 ) -> Result<Message, ()> {
@@ -1573,7 +1690,10 @@ async fn exchange_udp(
         return Err(());
     }
     let msg = Message::from_bytes(&buf[..len]).map_err(|_| ())?;
-    if msg.metadata.id != expected_id || msg.metadata.message_type != MessageType::Response {
+    if msg.metadata.id != expected_id
+        || msg.metadata.message_type != MessageType::Response
+        || !response_matches_question(expected_query, &msg, strict_case)
+    {
         return Err(());
     }
     Ok(msg)
@@ -1582,6 +1702,8 @@ async fn exchange_udp(
 async fn exchange_tcp(
     server: SocketAddr,
     expected_id: u16,
+    expected_query: Option<&Query>,
+    strict_case: bool,
     wire: &[u8],
     dur: Duration,
 ) -> Result<Message, ()> {
@@ -1604,7 +1726,10 @@ async fn exchange_tcp(
         let mut resp_buf = vec![0u8; resp_len];
         stream.read_exact(&mut resp_buf).await.map_err(|_| ())?;
         let msg = Message::from_bytes(&resp_buf).map_err(|_| ())?;
-        if msg.metadata.id != expected_id || msg.metadata.message_type != MessageType::Response {
+        if msg.metadata.id != expected_id
+            || msg.metadata.message_type != MessageType::Response
+            || !response_matches_question(expected_query, &msg, strict_case)
+        {
             return Err(());
         }
         Ok(msg)
@@ -1831,6 +1956,83 @@ fn response_contains_rebinding_ip(msg: &Message) -> bool {
         RData::AAAA(aaaa) => is_rebinding_ip(IpAddr::V6(aaaa.0)),
         _ => false,
     })
+}
+
+const MAX_RATE_LIMIT_CLIENTS: usize = 1024;
+
+/// Bounded per-client 1-second fixed-window DNS query rate limiter (RRL, NK-1045).
+struct ClientRateLimiter {
+    limit_per_sec: u32,
+    windows: BTreeMap<IpAddr, (std::time::Instant, u32)>,
+}
+
+impl ClientRateLimiter {
+    fn new(limit_per_sec: u32) -> Self {
+        Self {
+            limit_per_sec,
+            windows: BTreeMap::new(),
+        }
+    }
+
+    fn allow(&mut self, ip: IpAddr, now: std::time::Instant) -> bool {
+        if self.limit_per_sec == 0 {
+            return true;
+        }
+        if !self.windows.contains_key(&ip) && self.windows.len() >= MAX_RATE_LIMIT_CLIENTS {
+            if let Some((&oldest, _)) = self.windows.iter().min_by_key(|(_, (t, _))| *t) {
+                self.windows.remove(&oldest);
+            }
+        }
+        let entry = self.windows.entry(ip).or_insert((now, 0));
+        if now.saturating_duration_since(entry.0) >= Duration::from_secs(1) {
+            *entry = (now, 1);
+            return true;
+        }
+        if entry.1 >= self.limit_per_sec {
+            return false;
+        }
+        entry.1 = entry.1.saturating_add(1);
+        true
+    }
+}
+
+/// Apply deterministic 0x20 ASCII bit randomization to query name labels.
+fn randomize_0x20_name(name: &Name, mut seed: u64) -> Option<Name> {
+    let raw = name.to_ascii();
+    let mut mixed = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch.is_ascii_alphabetic() {
+            if (seed & 1) == 1 {
+                mixed.push(ch.to_ascii_uppercase());
+            } else {
+                mixed.push(ch.to_ascii_lowercase());
+            }
+            seed = seed.rotate_right(1);
+        } else {
+            mixed.push(ch);
+        }
+    }
+    Name::from_ascii(&mixed).ok()
+}
+
+/// Validate that an upstream response echoes the expected question (and case under 0x20).
+fn response_matches_question(expected: Option<&Query>, resp: &Message, strict_case: bool) -> bool {
+    let Some(exp) = expected else {
+        return true;
+    };
+    let Some(got) = resp.queries.first() else {
+        return false;
+    };
+    if got.query_type != exp.query_type || got.query_class != exp.query_class {
+        return false;
+    }
+    let exp_name = exp.name.to_ascii();
+    let got_name = got.name.to_ascii();
+    if strict_case {
+        exp_name == got_name
+    } else {
+        exp_name.eq_ignore_ascii_case(&got_name)
+    }
 }
 
 #[cfg(test)]
@@ -2420,6 +2622,153 @@ mod tests {
         assert!(log
             .iter()
             .any(|e| e.domain == "rebind.example" && e.reason.contains("DNS rebinding")));
+
+        handle.shutdown();
+        let _ = srv_task.await;
+        up_task.abort();
+    }
+
+    #[tokio::test]
+    async fn enforces_per_client_rrl_and_records_dga_anomaly_alerts() {
+        let up_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let up_addr = up_sock.local_addr().unwrap();
+        let up_task = tokio::spawn(async move {
+            let mut buf = [0u8; 512];
+            loop {
+                let Ok((n, peer)) = up_sock.recv_from(&mut buf).await else {
+                    break;
+                };
+                let req = Message::from_bytes(&buf[..n]).unwrap();
+                let q = req.queries[0].clone();
+                let resp =
+                    build_rewrite_response(&req, &q, IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10)), 60);
+                let _ = up_sock.send_to(&encode_message(&resp).unwrap(), peer).await;
+            }
+        });
+
+        let mut cfg = DnsConfig::loopback(0, vec![up_addr]);
+        cfg.per_client_qps_limit = 3;
+        let server = DnsServer::bind(cfg, PolicySnapshot::allow_all())
+            .await
+            .unwrap();
+        let handle = server.handle();
+        let srv_addr = handle.local_addr();
+        let srv_task = tokio::spawn(async move { server.serve().await });
+
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut buf = [0u8; 512];
+        let domains = [
+            "a9f3k2m8x4q7p1z6w5b0.example.",
+            "one.example.",
+            "two.example.",
+            "three.example.",
+        ];
+        let mut rcodes = Vec::new();
+        for (idx, dom) in domains.iter().enumerate() {
+            let mut q = Message::new((idx + 1) as u16, MessageType::Query, OpCode::Query);
+            q.add_query(Query::query(Name::from_ascii(dom).unwrap(), RecordType::A));
+            client
+                .send_to(&encode_message(&q).unwrap(), srv_addr)
+                .await
+                .unwrap();
+            let (n, _) = timeout(Duration::from_secs(2), client.recv_from(&mut buf))
+                .await
+                .unwrap()
+                .unwrap();
+            rcodes.push(
+                Message::from_bytes(&buf[..n])
+                    .unwrap()
+                    .metadata
+                    .response_code,
+            );
+        }
+
+        assert_eq!(
+            rcodes,
+            vec![
+                ResponseCode::NoError,
+                ResponseCode::NoError,
+                ResponseCode::NoError,
+                ResponseCode::Refused
+            ]
+        );
+        assert_eq!(handle.metrics().rate_limited_queries, 1);
+        assert!(handle
+            .security_alerts()
+            .iter()
+            .any(|a| a.source == "dns-anomaly" && a.domain == "a9f3k2m8x4q7p1z6w5b0.example"));
+
+        handle.shutdown();
+        let _ = srv_task.await;
+        up_task.abort();
+    }
+
+    #[tokio::test]
+    async fn rejects_mismatched_question_and_0x20_case_mismatch() {
+        // Fake upstream echoes lowercase domain for spoofed.example and wrong question for wrongq.example.
+        let up_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let up_addr = up_sock.local_addr().unwrap();
+        let up_task = tokio::spawn(async move {
+            let mut buf = [0u8; 512];
+            loop {
+                let Ok((n, peer)) = up_sock.recv_from(&mut buf).await else {
+                    break;
+                };
+                let req = Message::from_bytes(&buf[..n]).unwrap();
+                let q = req.queries[0].clone();
+                let lower = q.name.to_ascii().to_ascii_lowercase();
+                let mut resp = Message::response(req.metadata.id, OpCode::Query);
+                resp.metadata.response_code = ResponseCode::NoError;
+                if lower.starts_with("wrongq.") {
+                    let bogus =
+                        Query::query(Name::from_ascii("other.example.").unwrap(), RecordType::A);
+                    resp.add_query(bogus);
+                } else if lower.starts_with("spoofed.") {
+                    let lowered_q =
+                        Query::query(Name::from_ascii("spoofed.example.").unwrap(), q.query_type);
+                    resp.add_query(lowered_q);
+                } else {
+                    resp.add_query(q.clone());
+                }
+                resp.add_answer(Record::from_rdata(
+                    q.name,
+                    60,
+                    RData::A(A(Ipv4Addr::new(192, 0, 2, 77))),
+                ));
+                let _ = up_sock.send_to(&encode_message(&resp).unwrap(), peer).await;
+            }
+        });
+
+        let mut cfg = DnsConfig::loopback(0, vec![up_addr]);
+        cfg.enable_0x20_randomization = true;
+        cfg.upstream.max_retries = 0;
+        let server = DnsServer::bind(cfg, PolicySnapshot::allow_all())
+            .await
+            .unwrap();
+        let handle = server.handle();
+        let srv_addr = handle.local_addr();
+        let srv_task = tokio::spawn(async move { server.serve().await });
+
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut buf = [0u8; 512];
+        for (id, dom, expect_rcode) in [
+            (1, "wrongq.example.", ResponseCode::ServFail),
+            (2, "spoofed.example.", ResponseCode::ServFail),
+            (3, "validcase.example.", ResponseCode::NoError),
+        ] {
+            let mut q = Message::new(id, MessageType::Query, OpCode::Query);
+            q.add_query(Query::query(Name::from_ascii(dom).unwrap(), RecordType::A));
+            client
+                .send_to(&encode_message(&q).unwrap(), srv_addr)
+                .await
+                .unwrap();
+            let (n, _) = timeout(Duration::from_secs(2), client.recv_from(&mut buf))
+                .await
+                .unwrap()
+                .unwrap();
+            let ans = Message::from_bytes(&buf[..n]).unwrap();
+            assert_eq!(ans.metadata.response_code, expect_rcode, "domain={dom}");
+        }
 
         handle.shutdown();
         let _ = srv_task.await;
