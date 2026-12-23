@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Run offline normalizer unit tests
@@ -23,7 +23,7 @@ jobs:
         run: python3 scripts/build_site.py
       - name: Validate static site integrity
         run: python3 tests/verify_site.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: radar-site-snapshot
           path: site/

@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Run offline definition builder unit tests
@@ -39,7 +39,7 @@ jobs:
       - name: Clean up temporary signing key
         if: always() && env.SIGN_KEY_PATH != ''
         run: rm -f "$SIGN_KEY_PATH"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: kaaval-defs
           path: defs-out/
