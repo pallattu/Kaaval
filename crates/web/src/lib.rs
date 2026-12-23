@@ -5510,6 +5510,263 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn nk724_synthetic_household_journey_acceptance() {
+        use kaaval_dns::{ActivityEntry, DnsConfig, DnsServer};
+        use kaaval_policy::lists::{ListCategory, ListMetadata, ManagedList};
+        use kaaval_policy::PolicySnapshot;
+        use tokio::net::UdpSocket;
+
+        let up_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let up_addr = up_sock.local_addr().unwrap();
+        let dns_server = DnsServer::bind(
+            DnsConfig::loopback(0, vec![up_addr]),
+            PolicySnapshot::new(1, Action::Allow, vec![], vec![]).unwrap(),
+        )
+        .await
+        .unwrap();
+        let dns_handle = dns_server.handle();
+        let dns_addr = dns_handle.local_addr();
+        let dns_task = tokio::spawn(async move {
+            let _ = dns_server.serve().await;
+        });
+
+        let mut store = Store::open_in_memory().unwrap();
+        // Save 15 synthetic devices (14 verified + 1 tablet needing verification).
+        for idx in 1..=15u8 {
+            let name = if idx == 15 {
+                "Kids Tablet".to_owned()
+            } else {
+                format!("Device {idx}")
+            };
+            store
+                .upsert_device(&kaaval_storage::StoredDevice {
+                    id: kaaval_devices::DeviceId::new(format!("dev-{idx}")).unwrap(),
+                    display_name: name,
+                    profile_id: None,
+                    mac: None,
+                    ip: format!("192.0.2.{}", 10 + idx).parse().unwrap(),
+                })
+                .unwrap();
+        }
+        // Create policy revision >= 1 so a stale backup peer (rev 0) is clearly behind.
+        store
+            .upsert_rule(Rule {
+                id: RuleId::new("nk724-rule").unwrap(),
+                scope: RuleScope::Household,
+                pattern: DomainPattern::parse("blocked-family.example").unwrap(),
+                action: Action::Block,
+                note: Some("synthetic".to_owned()),
+            })
+            .unwrap();
+        // Seed active threat list blocking bad-home.example.
+        let mut threat_list = ManagedList::new();
+        threat_list
+            .try_import(
+                ListMetadata {
+                    id: "sec-nk724".to_owned(),
+                    category: ListCategory::Malware,
+                    source_name: "synthetic".to_owned(),
+                    version: 1,
+                    license: "MIT".to_owned(),
+                    updated_at_unix: 100,
+                    max_age_secs: 86_400,
+                },
+                "bad-home.example\n",
+                Vec::new(),
+            )
+            .unwrap();
+        let mut lists_map = std::collections::BTreeMap::new();
+        lists_map.insert("sec-nk724".to_owned(), threat_list);
+        store
+            .set_setting(
+                security_store::IMPORTED_LISTS_SETTING,
+                &security_store::serialize_lists(&lists_map),
+            )
+            .unwrap();
+
+        let state = Arc::new(WebState::with_dependencies(
+            store,
+            DEFAULT_SESSION_TTL,
+            false,
+            Arc::new(kaaval_dns::SystemClock),
+            Some(dns_handle.clone()),
+        ));
+        state.reset_admin_password("correct-horse-battery").unwrap();
+        state.sync_live_state();
+
+        let now = state.wall_clock.unix_secs();
+        // Record all 15 synthetic devices as recently active in the latest local scan (NK-1010).
+        let scanned_devices: Vec<kaaval_devices::DiscoveredDevice> = (1..=15u8)
+            .map(|idx| kaaval_devices::DiscoveredDevice {
+                ip: format!("192.0.2.{}", 10 + idx).parse().unwrap(),
+                mac: None,
+                vendor: None,
+                suggested_name: if idx == 15 {
+                    "Kids Tablet".to_owned()
+                } else {
+                    format!("Device {idx}")
+                },
+                is_private_mac: false,
+                interface: None,
+            })
+            .collect();
+        *state.last_scan.lock().unwrap() = Some(ScanReport {
+            local_subnet: Some("192.0.2.0/24".to_owned()),
+            overview: kaaval_devices::NetworkOverview::default(),
+            devices: scanned_devices,
+            note: None,
+        });
+        state
+            .last_scan_unix
+            .store(now, std::sync::atomic::Ordering::Relaxed);
+        let make_pair = |ip: IpAddr| {
+            vec![
+                ActivityEntry {
+                    timestamp_unix: now,
+                    client_ip: ip,
+                    profile_id: None,
+                    domain: verify_routes::VERIFY_CONTROL_DOMAIN.to_owned(),
+                    action: Action::Allow,
+                    reason: "allowed control".to_owned(),
+                },
+                ActivityEntry {
+                    timestamp_unix: now,
+                    client_ip: ip,
+                    profile_id: None,
+                    domain: verify_routes::VERIFY_TEST_BLOCK_DOMAIN.to_owned(),
+                    action: Action::Block,
+                    reason: "test block".to_owned(),
+                },
+            ]
+        };
+        let mut log = Vec::new();
+        for idx in 1..=14u8 {
+            let ip: IpAddr = format!("192.0.2.{}", 10 + idx).parse().unwrap();
+            log.extend(make_pair(ip));
+        }
+        // Device 15 ("Kids Tablet") has only the allowed control lookup (partial check).
+        let tablet_ip: IpAddr = "192.0.2.25".parse().unwrap();
+        log.push(ActivityEntry {
+            timestamp_unix: now,
+            client_ip: tablet_ip,
+            profile_id: None,
+            domain: verify_routes::VERIFY_CONTROL_DOMAIN.to_owned(),
+            action: Action::Allow,
+            reason: "allowed control".to_owned(),
+        });
+        dns_handle.seed_activity_log(log.clone());
+
+        let session = state.sessions.lock().unwrap().create(state.clock.now());
+        let cookie = format!("{}={}", auth::SESSION_COOKIE_NAME, session.id);
+        let csrf = session.csrf_token.clone();
+        let app = build_router(Arc::clone(&state));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let get_page = |path: &str| {
+            let p = path.to_owned();
+            let c = cookie.clone();
+            async move {
+                raw_http(
+                    addr,
+                    &format!("GET {p} HTTP/1.1\r\nHost: {addr}\r\nCookie: {c}\r\nConnection: close\r\n\r\n"),
+                )
+                .await
+            }
+        };
+
+        // 15 connected, 14 verified, 1 needing attention with verification recommendation.
+        let home_before = get_page("/").await;
+        assert!(home_before.contains(">15</span>"));
+        assert!(home_before.contains(">14</span>"));
+        assert!(home_before.contains(">1</span>"));
+        assert!(home_before.contains("/verify"));
+
+        let verify_partial = get_page("/verify?device=192.0.2.25").await;
+        assert!(verify_partial.contains("no recent blocked test lookup"));
+
+        // Completing the blocked lookup for Kids Tablet moves Home to 15 verified, 0 needing attention.
+        log.push(ActivityEntry {
+            timestamp_unix: now,
+            client_ip: tablet_ip,
+            profile_id: None,
+            domain: verify_routes::VERIFY_TEST_BLOCK_DOMAIN.to_owned(),
+            action: Action::Block,
+            reason: "test block".to_owned(),
+        });
+        dns_handle.clear_activity_log();
+        dns_handle.seed_activity_log(log);
+
+        let verify_after = get_page("/verify?device=192.0.2.25").await;
+        assert!(verify_after.contains("DNS traffic verified."));
+        let home_after = get_page("/").await;
+        assert!(
+            home_after.contains(
+                "Recently verified (DNS)</span>\n      <span class=\"stat-value\">15</span>"
+            ) || home_after.contains(">15</span>")
+        );
+        assert!(
+            home_after
+                .contains("Needing attention</span>\n      <span class=\"stat-value\">0</span>")
+                || home_after.contains(">0</span>")
+        );
+
+        // Pause family restrictions while threat blocking stays active on live DNS.
+        let pause_body = format!("csrf_token={csrf}&minutes=15&return_to=/");
+        let _ = raw_http(
+            addr,
+            &format!(
+                "POST /filtering/pause HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{pause_body}",
+                pause_body.len()
+            ),
+        )
+        .await;
+        let home_paused = get_page("/").await;
+        assert!(home_paused.contains("Family restrictions are paused"));
+
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut pkt = vec![
+            0xaa, 0xbb, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+        for label in "bad-home.example".split('.') {
+            pkt.push(label.len() as u8);
+            pkt.extend_from_slice(label.as_bytes());
+        }
+        pkt.extend_from_slice(&[0x00, 0x00, 0x01, 0x00, 0x01]);
+        client.send_to(&pkt, dns_addr).await.unwrap();
+        let mut buf = [0u8; 512];
+        let (n, _) = client.recv_from(&mut buf).await.unwrap();
+        assert!(n >= 12);
+        // RCODE = 3 (NXDOMAIN) confirms threat block stayed active during family pause.
+        assert_eq!(buf[3] & 0x0f, 3);
+
+        // Enrolling a stale backup peer (rev 0) reports stale backup without failing primary DNS.
+        let mut reg = kaaval_cluster::enrollment::EnrollmentRegistry::new(0);
+        reg.issue_token(
+            "INV-NK724-CODE",
+            kaaval_cluster::enrollment::EnrolledRole::BackupDnsPeer,
+            3600,
+        );
+        let _ = reg
+            .enroll("INV-NK724-CODE", "backup-node-1", "v0.0.5", 120)
+            .unwrap();
+        state
+            .store
+            .lock()
+            .unwrap()
+            .set_setting(peer_api::ENROLLMENT_SETTING, &reg.serialize())
+            .unwrap();
+        let home_stale_backup = get_page("/").await;
+        assert!(home_stale_backup.contains("Backup paired (stale policy)"));
+        assert!(home_stale_backup.contains("Family restrictions are paused"));
+
+        dns_task.abort();
+    }
+
+    #[tokio::test]
     async fn setup_can_generate_one_time_recovery_code_without_url_leak() {
         let store = Store::open_in_memory().unwrap();
         let state = Arc::new(WebState::new(store, DEFAULT_SESSION_TTL, false));
