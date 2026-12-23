@@ -410,3 +410,82 @@ fn exits_one_on_tampered_feed_cache() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn prints_minimal_upgrade_plan_with_upgrades_flag() {
+    let root = unique_dir("upgrades");
+    let feed = root.join("feed");
+    let proj = root.join("project");
+    fs::create_dir_all(proj.join("src")).expect("src dir");
+
+    write_feed(
+        &feed,
+        vec![RadarAdvisory {
+            id: "CVE-2026-9100".to_owned(),
+            aliases: vec![],
+            kind: AdvisoryKind::Vulnerability,
+            severity: AdvisorySeverity::High,
+            ecosystem: "npm".to_owned(),
+            package: "parse-kit".to_owned(),
+            affected_versions: vec!["1.2.0".to_owned()],
+            fixed_version: Some("1.2.1".to_owned()),
+            kev: false,
+            kev_date_added: None,
+            epss_score: None,
+            epss_percentile: None,
+            epss_date: None,
+            sources: vec!["osv".to_owned()],
+            status: AdvisoryStatus::Active,
+            summary: "Fix available in 1.2.1".to_owned(),
+        }],
+    );
+
+    fs::write(
+        proj.join("package.json"),
+        r#"{"name":"app","main":"src/index.js","dependencies":{"parse-kit":"1.2.0"}}"#,
+    )
+    .expect("package.json");
+    fs::write(
+        proj.join("package-lock.json"),
+        r#"{
+          "name": "app",
+          "lockfileVersion": 3,
+          "packages": {
+            "": {"name": "app", "dependencies": {"parse-kit": "1.2.0"}},
+            "node_modules/parse-kit": {"version": "1.2.0"}
+          }
+        }"#,
+    )
+    .expect("package-lock");
+    fs::write(
+        proj.join("src/index.js"),
+        "import { parse } from 'parse-kit';\nconsole.log(parse('{}'));\n",
+    )
+    .expect("index.js");
+
+    let output = Command::new(cli_bin())
+        .args([
+            "--project",
+            proj.to_str().unwrap(),
+            "--feed",
+            feed.to_str().unwrap(),
+            "--now-unix",
+            "1766003600",
+            "--upgrades",
+        ])
+        .output()
+        .expect("run kaaval-audit --upgrades");
+
+    assert_eq!(output.status.code(), Some(2));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("Upgrade plan (1 item(s))"),
+        "stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("parse-kit@1.2.0 -> 1.2.1 (patch)"),
+        "stdout: {stdout}"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}

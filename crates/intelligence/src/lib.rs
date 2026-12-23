@@ -11,6 +11,7 @@ pub mod reachability;
 pub mod reachability_multi;
 pub mod symbol_index;
 pub mod triage;
+pub mod upgrade;
 
 use std::fmt::Write as _;
 

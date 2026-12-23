@@ -10,7 +10,7 @@
 //! - `2`: blocking findings (reachable high/critical, CISA KEV, or confirmed
 //!   malicious package in any scope)
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fmt::Write as _;
 use std::fs::{self, File};
@@ -35,6 +35,7 @@ use kaaval_intelligence::reachability_multi::{
 };
 use kaaval_intelligence::symbol_index::SymbolIndex;
 use kaaval_intelligence::triage::{prioritize_findings, PrioritizedFinding, TriageReport};
+use kaaval_intelligence::upgrade::{build_upgrade_plans, render_upgrade_plans_text};
 
 const SKIP_DIRS: &[&str] = &[
     ".git",
@@ -63,6 +64,7 @@ struct CliOptions {
     now_unix: Option<i64>,
     timestamp: Option<String>,
     json: bool,
+    upgrades: bool,
 }
 
 fn print_usage() {
@@ -80,6 +82,7 @@ fn print_usage() {
            --author <name>        Author name for OpenVEX output (default: kaaval-audit)\n\
            --now-unix <i64>       Explicit Unix timestamp for feed freshness evaluation\n\
            --timestamp <rfc3339>  Explicit RFC 3339 timestamp for OpenVEX output\n\
+           --upgrades             Print minimal safe upgrade and override recommendations\n\
            --json                 Print structured JSON report to stdout\n\
            -h, --help             Show this help message\n\
            --version              Show version information\n\
@@ -103,6 +106,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<CliOption
     let mut now_unix: Option<i64> = None;
     let mut timestamp: Option<String> = None;
     let mut json = false;
+    let mut upgrades = false;
 
     let mut it = args.into_iter();
     while let Some(arg) = it.next() {
@@ -175,6 +179,9 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<CliOption
                     .ok_or_else(|| "missing value for --timestamp".to_owned())?;
                 timestamp = Some(v);
             }
+            "--upgrades" => {
+                upgrades = true;
+            }
             "--json" => {
                 json = true;
             }
@@ -197,6 +204,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<CliOption
         now_unix,
         timestamp,
         json,
+        upgrades,
     }))
 }
 
@@ -632,6 +640,16 @@ fn run(opts: CliOptions) -> Result<ExitCode, String> {
     };
 
     let (packages, lockfiles) = parse_project_packages(&opts.project_dir)?;
+    let direct_packages: BTreeSet<(String, String)> = packages
+        .iter()
+        .filter(|p| p.direct)
+        .map(|p| {
+            (
+                p.ecosystem.to_ascii_lowercase(),
+                p.name.to_ascii_lowercase(),
+            )
+        })
+        .collect();
     let scoped = correlate_scoped_inventory(&loaded_feed.advisories, &packages);
 
     // Keep dev-only findings so MAL-* stays Critical and OpenVEX records component_not_present.
@@ -726,6 +744,10 @@ fn run(opts: CliOptions) -> Result<ExitCode, String> {
             merged_reach.files_analyzed,
             blocking_count
         );
+        if opts.upgrades {
+            let plans = build_upgrade_plans(&triage, &BTreeMap::new(), &direct_packages);
+            print!("{}", render_upgrade_plans_text(&plans));
+        }
     }
 
     Ok(ExitCode::from(exit_code))
