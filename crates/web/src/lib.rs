@@ -8,6 +8,7 @@ pub mod mdns;
 pub mod mobile_api;
 pub mod passkeys;
 mod peer_api;
+pub mod peer_sync;
 mod routes_v2;
 mod security_store;
 mod tls;
@@ -181,6 +182,7 @@ pub struct WebState {
     pub endpoint_scan_cancel: Arc<std::sync::atomic::AtomicBool>,
     pub secure_cookies: bool,
     pub tls_cert_path: Option<std::path::PathBuf>,
+    pub peer_token_override: Option<String>,
 }
 
 /// Complete, validated runtime policy bundle shared by CLI startup, reload,
@@ -362,6 +364,7 @@ impl WebState {
                     endpoint_scan_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                     secure_cookies,
                     tls_cert_path: None,
+                    peer_token_override: None,
                 };
             }
         };
@@ -389,12 +392,19 @@ impl WebState {
             endpoint_scan_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             secure_cookies,
             tls_cert_path: None,
+            peer_token_override: None,
         }
     }
 
     /// Record the active LAN TLS certificate path so `/status` can display its SHA-256 fingerprint.
     pub fn with_tls_cert_path(mut self, path: Option<std::path::PathBuf>) -> Self {
         self.tls_cert_path = path;
+        self
+    }
+
+    /// Override the peer bearer token (used in isolated tests without mutating process env).
+    pub fn with_peer_token(mut self, token: Option<String>) -> Self {
+        self.peer_token_override = token;
         self
     }
 

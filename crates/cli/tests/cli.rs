@@ -564,3 +564,27 @@ fn reload_keeps_unknown_device_block_all_and_rejects_settings_read_failure() {
     assert!(child.0.wait().unwrap().success());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn sync_peer_requires_token_env_var() {
+    let dir = temp_dir("sync-peer");
+    let cfg_path = dir.join("kaaval.conf");
+    let out = Command::new(env!("CARGO_BIN_EXE_kaaval"))
+        .env_remove("KAAVAL_PEER_TOKEN")
+        .args([
+            "sync-peer",
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "--primary",
+            "https://127.0.0.1:8443",
+            "--fingerprint",
+            &"a".repeat(64),
+            "--device-id",
+            "backup-test",
+        ])
+        .output()
+        .expect("run sync-peer without env token");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("KAAVAL_PEER_TOKEN"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

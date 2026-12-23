@@ -13,6 +13,19 @@ pub struct AppUpdateManifest {
     pub sha256_hex: String,
 }
 
+impl AppUpdateManifest {
+    /// Canonical byte string signed by Ed25519 release keys (`NK-914`).
+    pub fn signing_payload(&self) -> Vec<u8> {
+        format!(
+            "kaaval-app-v1\nversion={}\ntarget={}\nsha256={}\n",
+            self.version.trim(),
+            self.target.trim(),
+            self.sha256_hex.trim().to_ascii_lowercase()
+        )
+        .into_bytes()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppUpdateState {
     pub current_version: String,
@@ -27,6 +40,7 @@ pub enum AppUpdateError {
     TargetMismatch { expected: String, found: String },
     NotNewer { current: String, incoming: String },
     DigestMismatch,
+    SignatureInvalid,
     NoRollbackAvailable,
 }
 
@@ -56,6 +70,27 @@ impl AppUpdateState {
             last_success_unix: None,
             last_error: None,
         }
+    }
+
+    /// Verify an Ed25519 manifest signature against `trusted_pubkey_hex` before activating.
+    pub fn verify_and_activate_signed(
+        &mut self,
+        manifest: &AppUpdateManifest,
+        artifact_bytes: &[u8],
+        expected_target: &str,
+        signature_hex: &str,
+        trusted_pubkey_hex: &str,
+        now_unix: i64,
+    ) -> Result<(), AppUpdateError> {
+        if !crate::ed25519::verify_ed25519_hex(
+            trusted_pubkey_hex,
+            &manifest.signing_payload(),
+            signature_hex,
+        ) {
+            self.last_error = Some("SignatureInvalid".to_owned());
+            return Err(AppUpdateError::SignatureInvalid);
+        }
+        self.verify_and_activate(manifest, artifact_bytes, expected_target, now_unix)
     }
 
     /// Validate a staged artifact for `expected_target` and record activation atomically.
@@ -168,5 +203,33 @@ mod tests {
         assert_eq!(st.rollback().unwrap(), "0.0.3");
         assert_eq!(st.current_version, "0.0.3");
         assert_eq!(st.rollback(), Err(AppUpdateError::NoRollbackAvailable));
+    }
+
+    #[test]
+    fn signed_app_update_rejects_bad_signature_and_activates_valid() {
+        let mut st = AppUpdateState::new("0.0.3");
+        let payload = b"synthetic signed release artifact";
+        let pk = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+        let sig = "3db9cd44808c4e1e58e086105ca3a63eb4e65e5df3ab0431f35676bc04fd9cabb5ae91a18555cf0084e6dbcea2931d813e14694e8287cea31e9d38600bb1c704";
+        let manifest = AppUpdateManifest {
+            version: "0.0.4".to_owned(),
+            target: "macos-arm64".to_owned(),
+            sha256_hex: sha256_hex(payload),
+        };
+        assert_eq!(
+            st.verify_and_activate_signed(
+                &manifest,
+                payload,
+                "macos-arm64",
+                &"0".repeat(128),
+                pk,
+                100
+            ),
+            Err(AppUpdateError::SignatureInvalid)
+        );
+        assert_eq!(st.current_version, "0.0.3");
+        st.verify_and_activate_signed(&manifest, payload, "macos-arm64", sig, pk, 200)
+            .unwrap();
+        assert_eq!(st.current_version, "0.0.4");
     }
 }

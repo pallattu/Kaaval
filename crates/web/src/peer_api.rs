@@ -61,11 +61,18 @@ fn verify_peer_auth(headers: &HeaderMap, expected_opt: Option<&str>) -> Option<R
     None
 }
 
+fn resolve_peer_token(state: &WebState) -> Option<String> {
+    state
+        .peer_token_override
+        .clone()
+        .or_else(|| std::env::var(PEER_TOKEN_ENV).ok())
+}
+
 pub(crate) async fn peer_status_handler(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
 ) -> Response {
-    let expected = std::env::var(PEER_TOKEN_ENV).ok();
+    let expected = resolve_peer_token(&state);
     peer_status_with_expected(state, headers, expected.as_deref())
 }
 
@@ -73,7 +80,7 @@ pub(crate) async fn peer_snapshot_handler(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
 ) -> Response {
-    let expected = std::env::var(PEER_TOKEN_ENV).ok();
+    let expected = resolve_peer_token(&state);
     peer_snapshot_with_expected(state, headers, expected.as_deref())
 }
 
@@ -133,7 +140,7 @@ pub(crate) async fn peer_enroll_handler(
     headers: HeaderMap,
     Form(req): Form<EnrollRequest>,
 ) -> Response {
-    let expected = std::env::var(PEER_TOKEN_ENV).ok();
+    let expected = resolve_peer_token(&state);
     peer_enroll_with_expected(state, headers, req, expected.as_deref())
 }
 
@@ -212,7 +219,7 @@ pub(crate) async fn peer_checkin_handler(
     headers: HeaderMap,
     Form(req): Form<CheckInRequest>,
 ) -> Response {
-    let expected = std::env::var(PEER_TOKEN_ENV).ok();
+    let expected = resolve_peer_token(&state);
     peer_checkin_with_expected(state, headers, req, expected.as_deref())
 }
 
@@ -260,7 +267,7 @@ pub(crate) async fn peer_activity_handler(
     headers: HeaderMap,
     Query(query): Query<ActivitySyncQuery>,
 ) -> Response {
-    let expected = std::env::var(PEER_TOKEN_ENV).ok();
+    let expected = resolve_peer_token(&state);
     peer_activity_with_expected(state, headers, query, expected.as_deref())
 }
 

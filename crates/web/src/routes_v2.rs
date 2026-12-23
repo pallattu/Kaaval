@@ -1508,6 +1508,7 @@ async fn update_definitions_from_https(
     ca_cert_path: &std::path::Path,
     expected_revision: u64,
     expected_sha256_hex: &str,
+    signature_hex: Option<&str>,
 ) -> Result<kaaval_updater::UpdateOutcome, String> {
     let active_path = endpoint_defs_path(state)
         .ok_or_else(|| "Local definition storage is not configured.".to_owned())?;
@@ -1518,9 +1519,18 @@ async fn update_definitions_from_https(
         format: kaaval_signatures::FORMAT_MAGIC.to_owned(),
     };
     let updater = kaaval_updater::DefinitionUpdater::new(&active_path);
-    let outcome = updater
-        .apply_update(&payload, &manifest)
-        .map_err(|e| format!("Update rejected; previous definitions kept: {e}"))?;
+    let trusted_pubkey = std::env::var("KAAVAL_DEFS_PUBKEY_HEX")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let outcome = match trusted_pubkey {
+        Some(pubkey) => updater
+            .apply_signed_update(&payload, &manifest, signature_hex, &pubkey)
+            .map_err(|e| format!("Update rejected; previous definitions kept: {e}"))?,
+        None => updater
+            .apply_update(&payload, &manifest)
+            .map_err(|e| format!("Update rejected; previous definitions kept: {e}"))?,
+    };
     let now = state.wall_clock.unix_secs().to_string();
     if let Ok(mut store) = state.store.lock() {
         let _ = store.set_setting(ENDPOINT_DEFS_LAST_UPDATE_SETTING, &now);
@@ -1534,6 +1544,7 @@ pub(crate) struct RemoteDefsManifest {
     pub revision: u64,
     pub sha256: String,
     pub url: String,
+    pub ed25519_signature: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1594,11 +1605,15 @@ pub(crate) fn parse_defs_manifest(raw: &str) -> Result<RemoteDefsManifest, Strin
     if !url.trim().starts_with("https://") {
         return Err("Manifest download URL must use https://.".to_owned());
     }
+    let ed25519_signature = json_string_field(raw, "ed25519Signature")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
     Ok(RemoteDefsManifest {
         format,
         revision,
         sha256,
         url: url.trim().to_owned(),
+        ed25519_signature,
     })
 }
 
@@ -1628,6 +1643,7 @@ pub(crate) async fn sync_definitions_from_manifest(
         ca_bundle,
         remote.revision,
         &remote.sha256,
+        remote.ed25519_signature.as_deref(),
     )
     .await?;
     Ok(DefsSyncOutcome::Updated {
@@ -1690,6 +1706,7 @@ pub(crate) async fn endpoint_defs_remote_submit(
         std::path::Path::new(form.ca_path.trim()),
         form.revision,
         form.sha256.trim(),
+        None,
     )
     .await
     {
@@ -8742,6 +8759,7 @@ mod activity_tests {
             &dir.join("ca.pem"),
             2,
             "deadbeef",
+            None,
         )
         .await
         .unwrap_err();

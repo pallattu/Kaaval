@@ -14,7 +14,9 @@ import datetime as dt
 import hashlib
 import json
 import re
+import subprocess
 import sys
+import tempfile
 import urllib.request
 from pathlib import Path
 
@@ -94,6 +96,43 @@ def build_kvsig(
     return payload, manifest
 
 
+def manifest_signing_payload(manifest: dict) -> bytes:
+    """Canonical payload matching kaaval_updater::UpdateManifest::signing_payload."""
+    return (
+        f"kaaval-defs-v1\nformat={manifest['format']}\nrevision={manifest['revision']}\n"
+        f"sha256={manifest['sha256'].strip().lower()}\n"
+    ).encode("utf-8")
+
+
+def sign_manifest_ed25519(manifest: dict, key_pem_path: Path) -> tuple[str, str]:
+    """Sign a manifest with an Ed25519 PEM private key via OpenSSL CLI.
+
+    Returns (pubkey_hex, signature_hex) matching RFC 8032 raw byte encodings.
+    """
+    payload = manifest_signing_payload(manifest)
+    with tempfile.TemporaryDirectory(prefix="kaaval-sign-") as tmp:
+        msg_path = Path(tmp) / "payload.txt"
+        sig_path = Path(tmp) / "sig.bin"
+        msg_path.write_bytes(payload)
+        subprocess.run(
+            ["openssl", "pkeyutl", "-sign", "-inkey", str(key_pem_path), "-rawin", "-in", str(msg_path), "-out", str(sig_path)],
+            check=True,
+            capture_output=True,
+        )
+        sig_bytes = sig_path.read_bytes()
+        if len(sig_bytes) != 64:
+            raise RuntimeError(f"Expected 64-byte Ed25519 signature, got {len(sig_bytes)}")
+        pub_der = subprocess.run(
+            ["openssl", "pkey", "-in", str(key_pem_path), "-pubout", "-outform", "DER"],
+            check=True,
+            capture_output=True,
+        ).stdout
+        if len(pub_der) < 32:
+            raise RuntimeError(f"Unexpected Ed25519 public key DER length: {len(pub_der)}")
+        pub_bytes = pub_der[-32:]
+    return pub_bytes.hex(), sig_bytes.hex()
+
+
 def write_atomic(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
@@ -111,6 +150,7 @@ def main() -> int:
     parser.add_argument("--retired", type=Path, help="Optional file of retired/false-positive SHA-256 hashes (NK-965).")
     parser.add_argument("--out-db", type=Path, required=True, help="Output KVSIG1 file path.")
     parser.add_argument("--out-manifest", type=Path, required=True, help="Output JSON manifest path.")
+    parser.add_argument("--signing-key", type=Path, help="Optional Ed25519 PEM private key to sign the manifest (NK-952).")
     parser.add_argument("--now", default=None, help="Explicit UTC ISO-8601 timestamp.")
     args = parser.parse_args()
 
@@ -153,6 +193,10 @@ def main() -> int:
         reviewed_hashes=reviewed_set,
         retired_hashes=retired_set,
     )
+    if args.signing_key:
+        pubkey_hex, sig_hex = sign_manifest_ed25519(manifest, args.signing_key)
+        manifest["ed25519PublicKey"] = pubkey_hex
+        manifest["ed25519Signature"] = sig_hex
     write_atomic(args.out_db, payload)
     write_atomic(args.out_manifest, (json.dumps(manifest, indent=2) + "\n").encode("utf-8"))
     print(

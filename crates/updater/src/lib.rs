@@ -5,6 +5,7 @@
 //! monotonic revision before atomic activation, keeping `.prev` for rollback.
 
 pub mod app_update;
+pub mod ed25519;
 
 use std::fmt;
 use std::fs;
@@ -18,6 +19,19 @@ pub struct UpdateManifest {
     pub revision: u64,
     pub sha256_hex: String,
     pub format: String,
+}
+
+impl UpdateManifest {
+    /// Canonical byte string signed by Ed25519 release keys (`NK-952`, `NK-966`).
+    pub fn signing_payload(&self) -> Vec<u8> {
+        format!(
+            "kaaval-defs-v1\nformat={}\nrevision={}\nsha256={}\n",
+            self.format.trim(),
+            self.revision,
+            self.sha256_hex.trim().to_ascii_lowercase()
+        )
+        .into_bytes()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +48,8 @@ pub enum UpdateError {
     InvalidPayload(String),
     RevisionMismatch { expected: u64, actual: u64 },
     Downgrade { current: u64, incoming: u64 },
+    SignatureMissing,
+    SignatureInvalid,
     NoRollbackAvailable,
     Io(String),
 }
@@ -52,6 +68,18 @@ impl fmt::Display for UpdateError {
             }
             Self::Downgrade { current, incoming } => {
                 write!(f, "refusing downgrade from rev {current} to rev {incoming}")
+            }
+            Self::SignatureMissing => {
+                write!(
+                    f,
+                    "definition manifest is missing required Ed25519 signature"
+                )
+            }
+            Self::SignatureInvalid => {
+                write!(
+                    f,
+                    "definition manifest Ed25519 signature verification failed"
+                )
             }
             Self::NoRollbackAvailable => write!(f, "no previous definition database for rollback"),
             Self::Io(msg) => write!(f, "updater I/O error: {msg}"),
@@ -92,6 +120,23 @@ impl DefinitionUpdater {
         SignatureDb::load_file(&self.active_path)
             .ok()
             .map(|db| db.revision)
+    }
+
+    /// Verify an Ed25519 manifest signature against `trusted_pubkey_hex` before applying.
+    pub fn apply_signed_update(
+        &self,
+        payload: &[u8],
+        manifest: &UpdateManifest,
+        signature_hex: Option<&str>,
+        trusted_pubkey_hex: &str,
+    ) -> Result<UpdateOutcome, UpdateError> {
+        let Some(sig) = signature_hex.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Err(UpdateError::SignatureMissing);
+        };
+        if !ed25519::verify_ed25519_hex(trusted_pubkey_hex, &manifest.signing_payload(), sig) {
+            return Err(UpdateError::SignatureInvalid);
+        }
+        self.apply_update(payload, manifest)
     }
 
     pub fn apply_update(
@@ -264,6 +309,40 @@ mod tests {
 
         // Explicit rollback restores v1.
         assert_eq!(updater.rollback().expect("rollback"), 1);
+        assert_eq!(updater.current_revision(), Some(1));
+
+        if let Some(dir) = active.parent() {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn signed_update_rejects_missing_or_bad_signature_and_accepts_valid_ed25519() {
+        let active = tmp_path("signed");
+        let updater = DefinitionUpdater::new(&active);
+        let pk = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+        let sig = "054172de74d0df6737bd841ecfbed7fd15e6acd8b3f93bfc5f13e74474f4aef470ab01408af5a891953820ade57ba2ceb5dacc03564b29fa7eed3c348d307f02";
+        let v1 = b"KVSIG1\nrevision=1\nrule\tKVL-U1\thigh\tTest\t4142\n";
+        let m1 = UpdateManifest {
+            revision: 1,
+            sha256_hex: sha256_hex(v1),
+            format: "KVSIG1".to_owned(),
+        };
+
+        assert_eq!(
+            updater.apply_signed_update(v1, &m1, None, pk),
+            Err(UpdateError::SignatureMissing)
+        );
+        assert_eq!(
+            updater.apply_signed_update(v1, &m1, Some(&"00".repeat(64)), pk),
+            Err(UpdateError::SignatureInvalid)
+        );
+        assert_eq!(updater.current_revision(), None);
+
+        let outcome = updater
+            .apply_signed_update(v1, &m1, Some(sig), pk)
+            .expect("valid signed update");
+        assert_eq!(outcome.active_revision, 1);
         assert_eq!(updater.current_revision(), Some(1));
 
         if let Some(dir) = active.parent() {

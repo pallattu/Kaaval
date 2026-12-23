@@ -32,6 +32,7 @@ Usage: kaaval [--help | --version]
        kaaval scan           --path <dir> --signatures <file>
        kaaval update-defs    --db <active> --payload <file> --sha256 <hex> --revision <n>
        kaaval quarantine     list|restore|delete --dir <dir> [--id <id>]
+       kaaval sync-peer      --config <path> --primary <https://host:port> --fingerprint <sha256> --device-id <id>
        kaaval firewall-preview --wan <if> --lan <if> [--pause-ip <ip>]
 
 Local-first DNS filtering service. Plain init defaults to loopback; pass --household for full LAN port-53 protection.";
@@ -127,6 +128,15 @@ fn main() -> ExitCode {
                 && p_flag == "--pause-ip" =>
         {
             run_firewall_preview(wan, lan, Some(ip))
+        }
+        [cmd, cfg_f, cfg_p, pri_f, pri_u, fp_f, fp_v, dev_f, dev_id]
+            if cmd == "sync-peer"
+                && cfg_f == "--config"
+                && pri_f == "--primary"
+                && fp_f == "--fingerprint"
+                && dev_f == "--device-id" =>
+        {
+            run_sync_peer(Path::new(cfg_p), pri_u, fp_v, dev_id)
         }
         _ => reject_args(),
     }
@@ -535,6 +545,70 @@ fn run_reset_password(config_path: &Path) -> ExitCode {
     }
     println!("OK password_reset");
     ExitCode::SUCCESS
+}
+
+fn run_sync_peer(
+    config_path: &Path,
+    primary_url: &str,
+    fingerprint: &str,
+    device_id: &str,
+) -> ExitCode {
+    let bearer_token = match std::env::var("KAAVAL_PEER_TOKEN") {
+        Ok(val) if !val.trim().is_empty() => val,
+        _ => {
+            eprintln!("KAAVAL_PEER_TOKEN environment variable is required for sync-peer.");
+            return ExitCode::from(1);
+        }
+    };
+    let cfg = match AppConfig::load(config_path) {
+        Ok(c) => c,
+        Err(err) => {
+            eprintln!("Configuration invalid: {err}");
+            return ExitCode::from(1);
+        }
+    };
+    let store = match Store::open(&cfg.db_path) {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("Database error: {err}");
+            return ExitCode::from(1);
+        }
+    };
+    let state = WebState::new(store, DEFAULT_SESSION_TTL, false);
+    let sync_cfg = kaaval_web::peer_sync::PeerSyncConfig {
+        primary_url: primary_url.to_owned(),
+        pinned_fingerprint_hex: fingerprint.to_owned(),
+        bearer_token,
+        device_id: device_id.to_owned(),
+    };
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(err) => {
+            eprintln!("Failed to initialize runtime: {err}");
+            return ExitCode::from(1);
+        }
+    };
+    match rt.block_on(kaaval_web::peer_sync::sync_from_primary_once(
+        &state, &sync_cfg,
+    )) {
+        Ok(outcome) => {
+            if outcome.updated {
+                let _ = rt.block_on(send_command(&cfg.control_socket_path(), "RELOAD"));
+            }
+            println!(
+                "OK synced rev={} rules={} updated={}",
+                outcome.applied_revision, outcome.rule_count, outcome.updated
+            );
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("Peer sync failed: {err}");
+            ExitCode::from(1)
+        }
+    }
 }
 
 fn run_control_cmd(config_path: &Path, command: &str) -> ExitCode {

@@ -4,7 +4,10 @@
 from __future__ import annotations
 
 import hashlib
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -57,6 +60,40 @@ class BuildDefsTests(unittest.TestCase):
         self.assertNotIn(f"h\t{retired_only}", text)
         self.assertNotIn(f"h\t{retired_and_reviewed}", text)
         self.assertEqual(manifest["ruleCount"], 2)  # EICAR + keep only
+
+    @unittest.skipUnless(shutil.which("openssl"), "openssl CLI not available")
+    def test_signs_manifest_with_ed25519_and_verifies(self) -> None:
+        _payload, manifest = build_defs.build_kvsig(
+            hashes=["a" * 64],
+            revision=5,
+            updated_iso="2026-12-22T00:00:00Z",
+            source_label="synthetic-sign-test",
+        )
+        with tempfile.TemporaryDirectory(prefix="kaaval-sign-test-") as tmp:
+            key = Path(tmp) / "ed25519.pem"
+            pub = Path(tmp) / "ed25519.pub"
+            msg = Path(tmp) / "msg.txt"
+            sig = Path(tmp) / "sig.bin"
+            subprocess.run(
+                ["openssl", "genpkey", "-algorithm", "ED25519", "-out", str(key)],
+                check=True,
+                capture_output=True,
+            )
+            subprocess.run(
+                ["openssl", "pkey", "-in", str(key), "-pubout", "-out", str(pub)],
+                check=True,
+                capture_output=True,
+            )
+            pubkey_hex, sig_hex = build_defs.sign_manifest_ed25519(manifest, key)
+            self.assertEqual(len(pubkey_hex), 64)
+            self.assertEqual(len(sig_hex), 128)
+            msg.write_bytes(build_defs.manifest_signing_payload(manifest))
+            sig.write_bytes(bytes.fromhex(sig_hex))
+            subprocess.run(
+                ["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", str(pub), "-rawin", "-in", str(msg), "-sigfile", str(sig)],
+                check=True,
+                capture_output=True,
+            )
 
 
 if __name__ == "__main__":
