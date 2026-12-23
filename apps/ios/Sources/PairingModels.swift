@@ -184,6 +184,32 @@ enum KeychainStore {
     }
 }
 
+/// Non-secret status snapshot shared with the iOS home-screen widget extension (`NK-1033`).
+/// Never stores bearer tokens or raw browsing data.
+struct WidgetSnapshot: Codable, Equatable {
+    let hostLabel: String
+    let paused: Bool
+    let pausedUntilUnix: Int64
+    let updatedUnix: TimeInterval
+}
+
+enum WidgetSnapshotStore {
+    private static let suiteName = "group.dev.pallattu.kaaval"
+    private static let key = "widget_snapshot_v1"
+
+    static func save(_ snapshot: WidgetSnapshot) {
+        let defaults = UserDefaults(suiteName: suiteName) ?? .standard
+        guard let data = try? JSONEncoder().encode(snapshot) else { return }
+        defaults.set(data, forKey: key)
+    }
+
+    static func load() -> WidgetSnapshot? {
+        let defaults = UserDefaults(suiteName: suiteName) ?? .standard
+        guard let data = defaults.data(forKey: key) else { return nil }
+        return try? JSONDecoder().decode(WidgetSnapshot.self, from: data)
+    }
+}
+
 /// Biometric / passcode unlock helper via Apple `LocalAuthentication`.
 enum BiometricLock {
     static func authenticate(reason: String) async -> Bool {

@@ -35,6 +35,7 @@ final class MobileAppModel: ObservableObject {
     @Published var activeCookies: [HTTPCookie] = []
     @Published var showingDashboard = false
     @Published var pendingDeepLink: PairingURI?
+    @Published var pendingPauseMinutes: Int?
 
     init() {
         activeHostID = hosts.first?.id
@@ -47,7 +48,12 @@ final class MobileAppModel: ObservableObject {
     func unlock() async {
         if await BiometricLock.authenticate(reason: "Unlock Kaaval household controls") {
             isUnlocked = true
-            await refreshSummary()
+            if let minutes = pendingPauseMinutes {
+                pendingPauseMinutes = nil
+                await setPause(minutes: minutes)
+            } else {
+                await refreshSummary()
+            }
         }
     }
 
@@ -64,10 +70,19 @@ final class MobileAppModel: ObservableObject {
         do {
             let latest = try await client.fetchSummary(token: token)
             summary = latest
+            let now = Date().timeIntervalSince1970
             if let idx = hosts.firstIndex(where: { $0.id == host.id }) {
-                hosts[idx].lastReachableUnix = Date().timeIntervalSince1970
+                hosts[idx].lastReachableUnix = now
                 KeychainStore.saveHosts(hosts)
             }
+            WidgetSnapshotStore.save(
+                WidgetSnapshot(
+                    hostLabel: host.label,
+                    paused: latest.paused,
+                    pausedUntilUnix: latest.paused_until_unix,
+                    updatedUnix: now
+                )
+            )
         } catch {
             summary = nil
             statusError = error.localizedDescription
@@ -357,6 +372,19 @@ private struct MainView: View {
                 discovery.stop()
             }
             .onOpenURL { url in
+                if url.scheme == "kaaval", url.host == "pause" {
+                    let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+                    let rawMinutes = comps?.queryItems?.first(where: { $0.name == "m" })?.value
+                    if let rawMinutes, let mins = Int(rawMinutes), [0, 5, 15, 60].contains(mins) {
+                        if model.isUnlocked {
+                            Task { await model.setPause(minutes: mins) }
+                        } else {
+                            // Never bypass Face ID / passcode lock screen for widget actions.
+                            model.pendingPauseMinutes = mins
+                        }
+                    }
+                    return
+                }
                 guard let parsed = PairingURI.parse(url.absoluteString) else {
                     model.statusError = "Opened link is not a valid Kaaval pairing invite."
                     return

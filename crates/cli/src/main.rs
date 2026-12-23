@@ -658,9 +658,15 @@ fn run_start(config_path: &Path) -> ExitCode {
             let listener = tokio::net::TcpListener::bind(addr)
                 .await
                 .map_err(|e| format!("failed to bind dashboard listener {addr}: {e}"))?;
+            let node_id = web_state.node_id.clone();
             let router = build_router(web_state);
             if let (Some(cert), Some(key)) = (web_tls_cert, web_tls_key) {
                 println!("Role '{role_name}': DNS resolver skipped; dashboard listening on https://{addr}");
+                let mdns_task = if web_allow_lan {
+                    kaaval_web::mdns::spawn_mdns_advertiser(node_id, addr)
+                } else {
+                    None
+                };
                 let web_task = tokio::spawn(async move {
                     if let Err(err) =
                         kaaval_web::serve_tls_listener(listener, router, &cert, &key).await
@@ -671,6 +677,9 @@ fn run_start(config_path: &Path) -> ExitCode {
                 tokio::select! {
                     _ = web_task => {}
                     _ = tokio::signal::ctrl_c() => {}
+                }
+                if let Some(mt) = mdns_task {
+                    mt.abort();
                 }
             } else {
                 println!("Role '{role_name}': DNS resolver skipped; dashboard listening on http://{addr}");
@@ -702,6 +711,7 @@ fn run_start(config_path: &Path) -> ExitCode {
             .map_err(|e| format!("failed to bind control socket: {e}"))?;
 
         let mut control_web_state: Option<Arc<WebState>> = None;
+        let mut mdns_task: Option<tokio::task::JoinHandle<()>> = None;
         let web_task = if let Some(addr) = web_listen {
             let tls_configured = web_tls_cert.is_some() && web_tls_key.is_some();
             let mut web_cfg = WebConfig::loopback(addr.port());
@@ -786,9 +796,13 @@ fn run_start(config_path: &Path) -> ExitCode {
             let listener = tokio::net::TcpListener::bind(addr)
                 .await
                 .map_err(|e| format!("failed to bind dashboard listener {addr}: {e}"))?;
+            let node_id = web_state.node_id.clone();
             let router = build_router(web_state);
             if let (Some(cert), Some(key)) = (web_tls_cert, web_tls_key) {
                 println!("Dashboard listening on https://{addr}");
+                if web_allow_lan {
+                    mdns_task = kaaval_web::mdns::spawn_mdns_advertiser(node_id, addr);
+                }
                 Some(tokio::spawn(async move {
                     if let Err(err) =
                         kaaval_web::serve_tls_listener(listener, router, &cert, &key).await
@@ -833,6 +847,9 @@ fn run_start(config_path: &Path) -> ExitCode {
         ctrl_task.abort();
         if let Some(wt) = web_task {
             wt.abort();
+        }
+        if let Some(mt) = mdns_task {
+            mt.abort();
         }
         let _ = std::fs::remove_file(&socket_path);
         Ok::<(), String>(())

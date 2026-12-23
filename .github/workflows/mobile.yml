@@ -26,8 +26,14 @@ jobs:
       - name: Validate Info.plist and verify zero em dashes
         shell: bash
         run: |
-          plutil -lint apps/ios/Info.plist
+          plutil -lint apps/ios/Info.plist apps/ios/WidgetExtension/Info.plist
           ! grep -rn "—" apps/ios/
+      - name: Type-check iOS WidgetKit extension
+        shell: bash
+        run: |
+          xcrun --sdk iphonesimulator swiftc -typecheck -parse-as-library \
+            -target arm64-apple-ios16.0-simulator \
+            apps/ios/WidgetExtension/KaavalPauseWidget.swift
       - name: Build iOS Simulator target (unsigned)
         shell: bash
         run: |

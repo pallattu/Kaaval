@@ -34,6 +34,7 @@ android {
         getByName("main") {
             manifest.srcFile("AndroidManifest.xml")
             java.srcDirs("src/main/kotlin")
+            res.srcDirs("src/main/res")
         }
     }
 }

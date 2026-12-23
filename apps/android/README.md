@@ -23,6 +23,10 @@ Android does not ship a built-in QR decoder in the core SDK. Instead of pulling 
    cd apps/android && gradle assembleDebug
    ```
 
+## Home-screen quick-pause widget
+- Registered in `AndroidManifest.xml` (`KaavalPauseWidget` + `res/layout/kaaval_widget.xml` + `res/xml/kaaval_widget_info.xml`).
+- Uses pinned TLS requests via `KaavalApiClient` and reads credentials solely from `KeystoreStore`. Pausing affects family restrictions only; security blocking stays active.
+
 ## Test deep-link pairing via `adb`
 ```sh
 adb shell am start -a android.intent.action.VIEW \

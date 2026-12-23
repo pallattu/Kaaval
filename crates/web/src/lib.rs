@@ -4,6 +4,7 @@ mod auth;
 mod diagnostics;
 pub mod feed_catalog;
 pub mod https_feed;
+pub mod mdns;
 pub mod mobile_api;
 pub mod passkeys;
 mod peer_api;
