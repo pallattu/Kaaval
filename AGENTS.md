@@ -7,6 +7,7 @@
 - Keep the UI accessible and server-rendered. Avoid a required JavaScript build toolchain.
 - Use loopback, synthetic domains and fake upstreams in automated tests. Do not modify a developer's DNS, routes or firewall as part of a build or test.
 - Run the commands in CONTRIBUTING.md. Report anything untested. Update the backlog and user documentation when the acceptance criteria pass.
+- After every push, check the triggered GitHub Actions runs (for example with `gh run list` and `gh run watch`) and wait until all checks complete and pass. If a workflow fails, inspect the logs, fix the root cause, push again, and verify the new run succeeds.
 
 ## Third-party dependencies
 

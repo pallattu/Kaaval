@@ -402,6 +402,7 @@ impl fmt::Display for ConfigError {
 impl std::error::Error for ConfigError {}
 
 /// Pure permission and ownership check for config files (NK-1039).
+#[cfg_attr(not(unix), allow(dead_code))]
 pub fn validate_config_mode_and_owner(
     path_display: &str,
     mode: u32,
