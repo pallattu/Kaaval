@@ -4,6 +4,7 @@
 //! `kaaval-signatures`. Uses only std and `kaaval-signatures` (`NK-962`).
 
 pub mod audit;
+pub mod dep_context;
 pub mod feed_bundle;
 
 use std::fmt::Write as _;
