@@ -39,6 +39,8 @@ impl AppConfig {
     /// Load and validate configuration from `path`.
     /// Relative paths (`db_path`, `state_dir`) resolve against the config file's parent directory.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
+        #[cfg(unix)]
+        validate_config_permissions(path)?;
         let raw = std::fs::read_to_string(path).map_err(|err| {
             ConfigError::new(format!("failed to read config '{}': {err}", path.display()))
         })?;
@@ -380,3 +382,103 @@ impl fmt::Display for ConfigError {
 }
 
 impl std::error::Error for ConfigError {}
+
+/// Pure permission and ownership check for config files (NK-1039).
+pub fn validate_config_mode_and_owner(
+    path_display: &str,
+    mode: u32,
+    file_uid: u32,
+    running_as_root: bool,
+    allow_user_config: bool,
+) -> Result<(), ConfigError> {
+    if (mode & 0o002) != 0 {
+        return Err(ConfigError::new(format!(
+            "refusing world-writable config '{path_display}' (mode {:04o}); run chmod 600",
+            mode & 0o7777
+        )));
+    }
+    if running_as_root {
+        if (mode & 0o020) != 0 {
+            return Err(ConfigError::new(format!(
+                "refusing group-writable config '{path_display}' while running as root (mode {:04o}); run chmod 600",
+                mode & 0o7777
+            )));
+        }
+        if file_uid != 0 && !allow_user_config {
+            return Err(ConfigError::new(format!(
+                "refusing config '{path_display}' owned by uid {file_uid} while running as root; move it to a root-owned directory or set KAAVAL_ALLOW_USER_CONFIG=1 during migration"
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn current_process_is_root() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
+            for line in status.lines() {
+                if let Some(rest) = line.strip_prefix("Uid:") {
+                    let mut parts = rest.split_whitespace();
+                    let _real = parts.next();
+                    if let Some(eff) = parts.next() {
+                        return eff == "0";
+                    }
+                }
+            }
+        }
+        false
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        std::process::Command::new("id")
+            .arg("-u")
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .is_some_and(|s| s.trim() == "0")
+    }
+}
+
+#[cfg(unix)]
+fn validate_config_permissions(path: &Path) -> Result<(), ConfigError> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let meta = std::fs::metadata(path).map_err(|err| {
+        ConfigError::new(format!("failed to read config '{}': {err}", path.display()))
+    })?;
+    let mode = meta.permissions().mode();
+    let uid = meta.uid();
+    let running_as_root = current_process_is_root();
+    let allow_user_config = std::env::var("KAAVAL_ALLOW_USER_CONFIG")
+        .ok()
+        .is_some_and(|v| v.trim() == "1");
+    validate_config_mode_and_owner(
+        &path.display().to_string(),
+        mode,
+        uid,
+        running_as_root,
+        allow_user_config,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_config_mode_and_ownership() {
+        // Non-root developer config with 0600 is allowed.
+        assert!(validate_config_mode_and_owner("kaaval.conf", 0o600, 501, false, false).is_ok());
+        // World-writable is always rejected.
+        assert!(validate_config_mode_and_owner("kaaval.conf", 0o666, 501, false, true).is_err());
+        assert!(validate_config_mode_and_owner("kaaval.conf", 0o602, 0, true, true).is_err());
+        // Root-owned 0600 is allowed when running as root.
+        assert!(validate_config_mode_and_owner("kaaval.conf", 0o600, 0, true, false).is_ok());
+        // Group-writable is rejected when running as root.
+        assert!(validate_config_mode_and_owner("kaaval.conf", 0o620, 0, true, true).is_err());
+        // Non-root-owned config as root requires explicit migration override.
+        assert!(validate_config_mode_and_owner("kaaval.conf", 0o600, 501, true, false).is_err());
+        assert!(validate_config_mode_and_owner("kaaval.conf", 0o600, 501, true, true).is_ok());
+    }
+}

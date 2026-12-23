@@ -621,6 +621,65 @@ class HostDnsRegressionTests(unittest.TestCase):
             self.assertEqual(nodig.returncode, 0, nodig.stderr)
             self.assertIn("unverified: dig not found", nodig.stdout)
 
+    def test_nk1039_install_hardens_config_mode_umask_and_service_user(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            env = FakeDnsEnv(tmp, "Darwin")
+            env.update(dig_system="ok")
+            _write_exec(env.bin_dir / "launchctl", f"#!/usr/bin/env bash\necho \"launchctl $*\" >> '{env.calls_file}'\nexit 0\n")
+            _write_exec(env.bin_dir / "plutil", "#!/usr/bin/env bash\nexit 0\n")
+            _write_exec(env.bin_dir / "pgrep", "#!/usr/bin/env bash\nexit 1\n")
+            _write_exec(env.bin_dir / "chown", "#!/usr/bin/env bash\nexit 0\n")
+
+            stage = tmp / "stage"
+            stage.mkdir()
+            inst_copy = stage / "install-macos.sh"
+            inst_copy.write_text(INSTALL_MACOS.read_text(encoding="utf-8"), encoding="utf-8")
+            inst_copy.chmod(0o755)
+            _write_exec(stage / "kaaval", "#!/usr/bin/env bash\nexit 0\n")
+
+            app_dir = tmp / "app"
+            app_dir.mkdir()
+            cfg = app_dir / "kaaval.conf"
+            cfg.write_text("listen = 0.0.0.0:53\nupstream = 9.9.9.9:53\n", encoding="utf-8")
+            cfg.chmod(0o644)
+            plist = tmp / "dev.pallattu.kaaval.plist"
+            bin_dest = tmp / "kaaval-bin"
+
+            inst_env = env.env()
+            inst_env.update({
+                "KAAVAL_APP_DIR": str(app_dir),
+                "KAAVAL_PLIST_DEST": str(plist),
+                "KAAVAL_BIN_DEST": str(bin_dest),
+            })
+
+            bad_user = subprocess.run(
+                ["bash", str(inst_copy), "--service-user", "bad;user"],
+                env=inst_env, text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(bad_user.returncode, 2)
+
+            ok = subprocess.run(
+                ["bash", str(inst_copy), "--system-dir", "--service-user", "_kaaval"],
+                env=inst_env, text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+            self.assertEqual(cfg.stat().st_mode & 0o777, 0o600)
+            plist_text = plist.read_text(encoding="utf-8")
+            self.assertIn("<key>Umask</key>", plist_text)
+            self.assertIn("<integer>63</integer>", plist_text)
+            self.assertIn("<key>UserName</key>", plist_text)
+            self.assertIn("<string>_kaaval</string>", plist_text)
+            self.assertNotIn("KAAVAL_ALLOW_USER_CONFIG", plist_text)
+
+            # Default user-dir install sets migration override explicitly.
+            ok_user = subprocess.run(
+                ["bash", str(inst_copy)],
+                env=inst_env, text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(ok_user.returncode, 0, ok_user.stderr)
+            self.assertIn("KAAVAL_ALLOW_USER_CONFIG", plist.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

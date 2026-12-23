@@ -8,6 +8,8 @@ set -euo pipefail
 MIGRATE_HOUSEHOLD=0
 PREVIEW_ONLY=0
 INSTALL_WATCHDOG=0
+USE_SYSTEM_DIR=0
+SERVICE_USER=""
 DNS_SERVICE="${KAAVAL_DNS_SERVICE:-Wi-Fi}"
 PROBE_DOMAIN="${KAAVAL_PROBE_DOMAIN:-example.com}"
 
@@ -16,6 +18,15 @@ while [[ $# -gt 0 ]]; do
     --migrate-household) MIGRATE_HOUSEHOLD=1; shift ;;
     --preview) PREVIEW_ONLY=1; shift ;;
     --install-watchdog) INSTALL_WATCHDOG=1; shift ;;
+    --system-dir) USE_SYSTEM_DIR=1; shift ;;
+    --service-user)
+      SERVICE_USER="${2:-}"
+      if [[ -z "$SERVICE_USER" || ! "$SERVICE_USER" =~ ^[a-zA-Z0-9._-]+$ ]]; then
+        echo "Invalid --service-user value." >&2
+        exit 2
+      fi
+      shift 2
+      ;;
     --service) DNS_SERVICE="${2:-Wi-Fi}"; shift 2 ;;
     --probe-domain) PROBE_DOMAIN="${2:-example.com}"; shift 2 ;;
     *)
@@ -39,12 +50,16 @@ fi
 
 APP_DIR="${KAAVAL_APP_DIR:-}"
 if [[ -z "$APP_DIR" ]]; then
-  TARGET_HOME="$(dscl . -read "/Users/$TARGET_USER" NFSHomeDirectory | awk '{print $2}')"
-  if [[ -z "$TARGET_HOME" || ! -d "$TARGET_HOME" ]]; then
-    echo "Could not locate home directory for user '$TARGET_USER'." >&2
-    exit 1
+  if [[ "$USE_SYSTEM_DIR" -eq 1 ]]; then
+    APP_DIR="/Library/Application Support/Kaaval"
+  else
+    TARGET_HOME="$(dscl . -read "/Users/$TARGET_USER" NFSHomeDirectory | awk '{print $2}')"
+    if [[ -z "$TARGET_HOME" || ! -d "$TARGET_HOME" ]]; then
+      echo "Could not locate home directory for user '$TARGET_USER'." >&2
+      exit 1
+    fi
+    APP_DIR="$TARGET_HOME/Library/Application Support/Kaaval"
   fi
-  APP_DIR="$TARGET_HOME/Library/Application Support/Kaaval"
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -116,8 +131,19 @@ fi
 if [[ ! -f "$CONFIG_PATH" ]]; then
   echo "Initializing default household config at '$CONFIG_PATH'..."
   mkdir -p "$APP_DIR"
-  chown "$TARGET_USER" "$APP_DIR" 2>/dev/null || true
-  su - "$TARGET_USER" -c "\"$BIN_SRC\" init --dir \"$APP_DIR\" --household"
+  chmod 0700 "$APP_DIR" 2>/dev/null || true
+  if [[ "$USE_SYSTEM_DIR" -eq 1 ]]; then
+    "$BIN_SRC" init --dir "$APP_DIR" --household
+    if [[ -n "$SERVICE_USER" ]]; then
+      chown -R "$SERVICE_USER" "$APP_DIR" 2>/dev/null || true
+    else
+      chown -R root:wheel "$APP_DIR" 2>/dev/null || true
+    fi
+  else
+    chown "$TARGET_USER" "$APP_DIR" 2>/dev/null || true
+    sudo -u "$TARGET_USER" "$BIN_SRC" init --dir "$APP_DIR" --household
+  fi
+  chmod 0600 "$CONFIG_PATH" 2>/dev/null || true
 fi
 
 read -r LISTEN_IP LISTEN_PORT <<< "$(read_listen_info "$CONFIG_PATH")"
@@ -236,6 +262,21 @@ verify_live_dns() {
 echo "Installing binary to $BIN_DEST..."
 mkdir -p "$(dirname "$BIN_DEST")"
 install -m 0755 "$BIN_SRC" "$BIN_DEST"
+chmod 0600 "$CONFIG_PATH" 2>/dev/null || true
+
+PLIST_EXTRA=""
+if [[ -n "$SERVICE_USER" ]]; then
+  PLIST_EXTRA="${PLIST_EXTRA}    <key>UserName</key>
+    <string>${SERVICE_USER}</string>
+"
+elif [[ "$USE_SYSTEM_DIR" -eq 0 ]]; then
+  PLIST_EXTRA="${PLIST_EXTRA}    <key>EnvironmentVariables</key>
+    <dict>
+        <key>KAAVAL_ALLOW_USER_CONFIG</key>
+        <string>1</string>
+    </dict>
+"
+fi
 
 echo "Writing LaunchDaemon plist to $PLIST_DEST..."
 mkdir -p "$(dirname "$PLIST_DEST")"
@@ -260,7 +301,9 @@ cat > "$PLIST_DEST" <<EOF
         <key>SuccessfulExit</key>
         <false/>
     </dict>
-    <key>WorkingDirectory</key>
+    <key>Umask</key>
+    <integer>63</integer>
+${PLIST_EXTRA}    <key>WorkingDirectory</key>
     <string>${APP_DIR}</string>
     <key>StandardOutPath</key>
     <string>/var/log/kaaval.out.log</string>

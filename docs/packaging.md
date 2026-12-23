@@ -71,6 +71,18 @@ sudo rm -f /usr/local/bin/kaaval
 
 ## macOS (`launchd`)
 
+### Hardened system LaunchDaemon (recommended for port 53)
+
+`packaging/launchd/install-macos.sh` supports hardened daemon placement and privilege separation flags:
+
+- `--system-dir`: stores daemon-owned configuration and state under `/Library/Application Support/Kaaval` (`0700` directory, `0600` `kaaval.conf`) instead of a user-writable home directory.
+- `--service-user <user>`: sets `<key>UserName</key>` in the generated plist so the daemon drops privileges to a dedicated service user.
+- Generated plists enforce `<key>Umask</key><integer>63</integer>` (`0077`) so newly created databases and logs stay private.
+- At startup, `kaaval` rejects world-writable config files unconditionally and rejects group-writable or non-root-owned config files when running as root. For legacy user-directory installs, `install-macos.sh` sets `KAAVAL_ALLOW_USER_CONFIG=1` in the plist only when `--system-dir` and `--service-user` are omitted.
+- **Planned helper upgrade:** The menu-bar app currently invokes bundled scripts through the standard macOS password prompt (`NSAppleScript`). Replacing that elevation path with a signed macOS 13+ `SMAppService` helper and code-signed XPC interface is planned alongside Developer ID notarization (`NK-1043`).
+
+### User-scoped LaunchAgent (unprivileged testing)
+
 1. Copy the binary to `/usr/local/bin/kaaval` (`chmod 0755`).
 2. Create your config directory (for example, `~/Library/Application Support/Kaaval/`) and verify:
    ```sh
