@@ -1,0 +1,126 @@
+name: "Kaaval Supply Chain Audit"
+description: "Run offline reachability-gated dependency triage with kaaval-audit, publish a PR summary, and upload OpenVEX artifacts."
+
+inputs:
+  project:
+    description: "Project directory to analyze"
+    required: false
+    default: "."
+  feed:
+    description: "Path to a verified local kaaval-audit-feed-v1 cache directory"
+    required: true
+  symbols:
+    description: "Optional path to an offline KVSIM1 symbol index file"
+    required: false
+    default: ""
+  vex-out:
+    description: "Output path for the generated OpenVEX v0.2.0 JSON document"
+    required: false
+    default: "kaaval-audit.openvex.json"
+  summary-out:
+    description: "Output path for the generated Markdown summary"
+    required: false
+    default: "kaaval-audit-summary.md"
+  product-id:
+    description: "Product PURL or identifier recorded in OpenVEX statements"
+    required: false
+    default: ""
+  vex-all:
+    description: "Include affected and under_investigation statements in OpenVEX output"
+    required: false
+    default: "false"
+  binary:
+    description: "Optional path to a prebuilt kaaval-audit binary"
+    required: false
+    default: "kaaval-audit"
+  artifact-name:
+    description: "Artifact name for the uploaded OpenVEX JSON file"
+    required: false
+    default: "kaaval-openvex"
+  comment-pr:
+    description: "Post the Markdown summary as a pull request comment when GITHUB_TOKEN allows it"
+    required: false
+    default: "false"
+
+outputs:
+  exit-code:
+    description: "Exit code returned by kaaval-audit (0 pass, 1 error, 2 blocking findings)"
+    value: ${{ steps.audit.outputs.exit-code }}
+  vex-path:
+    description: "Path to the generated OpenVEX JSON file"
+    value: ${{ inputs.vex-out }}
+  summary-path:
+    description: "Path to the generated Markdown summary file"
+    value: ${{ inputs.summary-out }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run offline kaaval-audit
+      id: audit
+      shell: bash
+      env:
+        INPUT_PROJECT: ${{ inputs.project }}
+        INPUT_FEED: ${{ inputs.feed }}
+        INPUT_SYMBOLS: ${{ inputs.symbols }}
+        INPUT_VEX_OUT: ${{ inputs.vex-out }}
+        INPUT_SUMMARY_OUT: ${{ inputs.summary-out }}
+        INPUT_PRODUCT_ID: ${{ inputs.product-id }}
+        INPUT_VEX_ALL: ${{ inputs.vex-all }}
+        INPUT_BINARY: ${{ inputs.binary }}
+      run: |
+        set -uo pipefail
+        args=(
+          --project "${INPUT_PROJECT}"
+          --feed "${INPUT_FEED}"
+          --vex-out "${INPUT_VEX_OUT}"
+          --summary-out "${INPUT_SUMMARY_OUT}"
+        )
+        if [[ -n "${INPUT_SYMBOLS}" ]]; then
+          args+=(--symbols "${INPUT_SYMBOLS}")
+        fi
+        if [[ -n "${INPUT_PRODUCT_ID}" ]]; then
+          args+=(--product-id "${INPUT_PRODUCT_ID}")
+        fi
+        if [[ "${INPUT_VEX_ALL}" == "true" ]]; then
+          args+=(--vex-all)
+        fi
+        set +e
+        "${INPUT_BINARY}" "${args[@]}"
+        rc=$?
+        set -e
+        echo "exit-code=${rc}" >> "${GITHUB_OUTPUT}"
+        if [[ -f "${INPUT_SUMMARY_OUT}" && -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+          cat "${INPUT_SUMMARY_OUT}" >> "${GITHUB_STEP_SUMMARY}"
+        fi
+
+    - name: Upload OpenVEX artifact
+      if: always() && hashFiles(inputs.vex-out) != ''
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ inputs.vex-out }}
+        if-no-files-found: warn
+
+    - name: Comment summary on pull request
+      if: always() && inputs.comment-pr == 'true' && github.event_name == 'pull_request'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        SUMMARY_PATH: ${{ inputs.summary-out }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+      run: |
+        if [[ -f "${SUMMARY_PATH}" && -n "${PR_NUMBER}" ]]; then
+          gh pr comment "${PR_NUMBER}" --body-file "${SUMMARY_PATH}"
+        fi
+
+    - name: Preserve kaaval-audit exit code
+      if: always()
+      shell: bash
+      env:
+        AUDIT_EXIT_CODE: ${{ steps.audit.outputs.exit-code }}
+      run: |
+        if [[ -z "${AUDIT_EXIT_CODE}" ]]; then
+          exit 1
+        fi
+        exit "${AUDIT_EXIT_CODE}"
