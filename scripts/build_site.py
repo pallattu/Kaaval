@@ -735,6 +735,23 @@ def page_supply_chain() -> str:
           </form>
           <div data-sbom-results class="mt-1"></div>
         </section>
+
+        <section class="panel mt-2" aria-labelledby="local-audit-tools-title">
+          <h2 id="local-audit-tools-title">Local reachability triage &amp; editor tooling</h2>
+          <p class="hint">Run the same Threat Radar catalogs offline on your project lockfiles and source code with zero uploads.</p>
+          <div class="two-col mt-1">
+            <article class="info-card">
+              <h3><code>kaaval-audit</code> CLI &amp; GitHub Action</h3>
+              <p>Deterministic static reachability for JS/TS, Python, and Rust with KEV/EPSS/<code>MAL-*</code> triage, OpenVEX v0.2.0 export, minimal safe upgrade hints, and exit codes <code>0</code> / <code>2</code> for CI gates.</p>
+              <p><a href="https://github.com/pallattu/Kaaval/tree/main/packaging/github-action">GitHub Action docs</a></p>
+            </article>
+            <article class="info-card">
+              <h3>VS Code Extension (<code>Pallattu</code>, MIT)</h3>
+              <p>Offline-first extension with inline diagnostics on reachable import and call lines, a sidebar call-chain tree view, one-click OpenVEX export, safe-upgrade previews, and local MCP config checks.</p>
+              <p><a href="https://github.com/pallattu/Kaaval/tree/main/packages/vscode">Extension source</a></p>
+            </article>
+          </div>
+        </section>
       </div>
     </section>"""
 
@@ -856,6 +873,16 @@ def page_products() -> str:
           <div class="cap-head"><h3><a href="/downloads/#windows">Windows</a></h3></div>
           <p>Standalone <code>kaaval.exe</code> CLI, web dashboard, and PowerShell startup task in <code>v0.0.5</code>. Native desktop GUI and code-signed installer are planned.</p>
           <p class="cap-status"><span class="badge badge-live">Pre-release (v0.0.5)</span></p>
+        </article>
+        <article class="cap-card">
+          <div class="cap-head"><h3><a href="/supply-chain/">kaaval-audit CLI &amp; Action</a></h3></div>
+          <p>Offline reachability-gated supply chain triage for JS/TS, Python, and Rust with KEV/EPSS/<code>MAL-*</code> prioritization, OpenVEX v0.2.0 export, and minimal safe upgrade checks.</p>
+          <p class="cap-status"><span class="badge badge-staged">Source preview</span></p>
+        </article>
+        <article class="cap-card">
+          <div class="cap-head"><h3><a href="https://github.com/pallattu/Kaaval/tree/main/packages/vscode">VS Code Extension (Pallattu)</a></h3></div>
+          <p>Local, offline-first MIT extension surfacing reachable advisories inline, expandable call-chain sidebar views, OpenVEX export, safe-upgrade previews, and workspace MCP checks.</p>
+          <p class="cap-status"><span class="badge badge-staged">Source preview</span></p>
         </article>
         <article class="cap-card">
           <div class="cap-head"><h3><a href="https://github.com/pallattu/Kaaval/blob/main/docs/mobile-companion.md">iOS &amp; Android Companions</a></h3></div>

@@ -117,6 +117,23 @@
           </form>
           <div data-sbom-results class="mt-1"></div>
         </section>
+
+        <section class="panel mt-2" aria-labelledby="local-audit-tools-title">
+          <h2 id="local-audit-tools-title">Local reachability triage &amp; editor tooling</h2>
+          <p class="hint">Run the same Threat Radar catalogs offline on your project lockfiles and source code with zero uploads.</p>
+          <div class="two-col mt-1">
+            <article class="info-card">
+              <h3><code>kaaval-audit</code> CLI &amp; GitHub Action</h3>
+              <p>Deterministic static reachability for JS/TS, Python, and Rust with KEV/EPSS/<code>MAL-*</code> triage, OpenVEX v0.2.0 export, minimal safe upgrade hints, and exit codes <code>0</code> / <code>2</code> for CI gates.</p>
+              <p><a href="https://github.com/pallattu/Kaaval/tree/main/packaging/github-action">GitHub Action docs</a></p>
+            </article>
+            <article class="info-card">
+              <h3>VS Code Extension (<code>Pallattu</code>, MIT)</h3>
+              <p>Offline-first extension with inline diagnostics on reachable import and call lines, a sidebar call-chain tree view, one-click OpenVEX export, safe-upgrade previews, and local MCP config checks.</p>
+              <p><a href="https://github.com/pallattu/Kaaval/tree/main/packages/vscode">Extension source</a></p>
+            </article>
+          </div>
+        </section>
       </div>
     </section>
   </main>

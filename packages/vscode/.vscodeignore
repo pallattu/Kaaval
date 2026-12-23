@@ -1,0 +1,6 @@
+test/
+scripts/
+AGENTS.md
+.vscodeignore
+*.vsix
+node_modules/

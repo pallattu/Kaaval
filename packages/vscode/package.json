@@ -1,0 +1,114 @@
+{
+  "name": "kaaval-audit",
+  "displayName": "Kaaval Supply Chain Audit",
+  "description": "Local, offline-first reachability triage, call-chain sidebar, OpenVEX export, safe upgrade previews, and workspace MCP config checks.",
+  "version": "0.1.0",
+  "publisher": "Pallattu",
+  "license": "MIT",
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#0f172a",
+    "theme": "dark"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jacob-git/kaaval.git"
+  },
+  "bugs": {
+    "url": "https://github.com/jacob-git/kaaval/issues"
+  },
+  "homepage": "https://kaaval.pallattu.dev/supply-chain/",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Security",
+    "Linters"
+  ],
+  "keywords": [
+    "security",
+    "supply-chain",
+    "openvex",
+    "reachability",
+    "mcp",
+    "offline"
+  ],
+  "activationEvents": [
+    "onCommand:kaavalAudit.scanWorkspace",
+    "onCommand:kaavalAudit.exportOpenVex",
+    "onCommand:kaavalAudit.previewSafeUpgrades",
+    "onView:kaavalAudit.findings",
+    "onView:kaavalAudit.workspaceRisks"
+  ],
+  "main": "./src/extension.js",
+  "scripts": {
+    "test": "node --test test/core.test.js",
+    "package": "python3 scripts/package_vsix.py"
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "kaavalAudit",
+          "title": "Kaaval Audit",
+          "icon": "media/icon.png"
+        }
+      ]
+    },
+    "views": {
+      "kaavalAudit": [
+        {
+          "id": "kaavalAudit.findings",
+          "name": "Reachable Findings"
+        },
+        {
+          "id": "kaavalAudit.workspaceRisks",
+          "name": "MCP & Plugin Checks"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "kaavalAudit.scanWorkspace",
+        "title": "Kaaval: Run Offline Supply Chain Audit"
+      },
+      {
+        "command": "kaavalAudit.exportOpenVex",
+        "title": "Kaaval: Export OpenVEX Statements"
+      },
+      {
+        "command": "kaavalAudit.previewSafeUpgrades",
+        "title": "Kaaval: Preview Minimal Safe Upgrades"
+      },
+      {
+        "command": "kaavalAudit.openLocation",
+        "title": "Kaaval: Go to Finding Location"
+      }
+    ],
+    "configuration": {
+      "title": "Kaaval Supply Chain Audit",
+      "properties": {
+        "kaavalAudit.binaryPath": {
+          "type": "string",
+          "default": "kaaval-audit",
+          "description": "Path to the local kaaval-audit executable."
+        },
+        "kaavalAudit.feedPath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to a verified local kaaval-audit-feed-v1 cache directory."
+        },
+        "kaavalAudit.symbolsPath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional path to an offline KVSIM1 symbol index file."
+        },
+        "kaavalAudit.enableMcpChecks": {
+          "type": "boolean",
+          "default": true,
+          "description": "Inspect local workspace MCP server and plugin configs offline (secrets stay redacted)."
+        }
+      }
+    }
+  }
+}

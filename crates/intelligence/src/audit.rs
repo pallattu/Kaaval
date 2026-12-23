@@ -578,7 +578,10 @@ pub fn audit_mcp_config(content: &str, source_path: &str) -> Vec<AttackSurfaceFi
         if line.contains("\"--allow-all\"")
             || line.contains("\"--dangerously-skip-permissions\"")
             || line.contains("\"/\"")
-            || (line_lower.contains("allow") && line.contains("\"*\""))
+            || ((line_lower.contains("allow")
+                || line_lower.contains("permission")
+                || line_lower.contains("trustedtools"))
+                && line.contains("\"*\""))
         {
             findings.push(AttackSurfaceFinding {
                 category: FindingCategory::McpConfigRisk,
@@ -589,6 +592,45 @@ pub fn audit_mcp_config(content: &str, source_path: &str) -> Vec<AttackSurfaceFi
                 message: "MCP or agent configuration grants broad wildcard or root permissions."
                     .to_owned(),
                 remediation: "Restrict paths and tool permissions to the minimum required folder."
+                    .to_owned(),
+            });
+        }
+
+        // Unpinned dynamic package execution (npx -y / @latest).
+        if line_lower.contains("@latest")
+            || (line_lower.contains("npx")
+                && (line.contains("\"-y\"") || line.contains("\"--yes\"")))
+        {
+            findings.push(AttackSurfaceFinding {
+                category: FindingCategory::McpConfigRisk,
+                severity: AdvisorySeverity::Medium,
+                subject: "unpinned-package-exec".to_owned(),
+                advisory_id: None,
+                source: source_path.to_owned(),
+                message: "MCP server launches an unpinned package dynamically at runtime."
+                    .to_owned(),
+                remediation: "Pin an exact reviewed package version or install it locally."
+                    .to_owned(),
+            });
+        }
+
+        // Direct shell command wrappers inside MCP server launch args.
+        if (line_lower.contains("\"sh\"")
+            || line_lower.contains("\"bash\"")
+            || line_lower.contains("\"cmd\"")
+            || line_lower.contains("\"powershell\""))
+            && (line_lower.contains("\"-c\"")
+                || line_lower.contains("\"/c\"")
+                || line_lower.contains("\"-command\""))
+        {
+            findings.push(AttackSurfaceFinding {
+                category: FindingCategory::McpConfigRisk,
+                severity: AdvisorySeverity::High,
+                subject: "shell-wrapper".to_owned(),
+                advisory_id: None,
+                source: source_path.to_owned(),
+                message: "MCP server invokes a shell command wrapper directly.".to_owned(),
+                remediation: "Invoke the target executable directly with fixed arguments."
                     .to_owned(),
             });
         }
@@ -629,6 +671,59 @@ pub fn audit_mcp_config(content: &str, source_path: &str) -> Vec<AttackSurfaceFi
             source: source_path.to_owned(),
             message: "Tool auto-approval is enabled without interactive confirmation.".to_owned(),
             remediation: "Require explicit confirmation for write, shell, or network tools."
+                .to_owned(),
+        });
+    }
+
+    let has_unpinned = findings
+        .iter()
+        .any(|f| f.subject == "unpinned-package-exec");
+    let has_shell = findings.iter().any(|f| f.subject == "shell-wrapper");
+    let has_wildcard = findings.iter().any(|f| f.subject == "wildcard-permission");
+    if !has_unpinned
+        && (lower.contains("@latest")
+            || (lower.contains("npx") && (lower.contains("\"-y\"") || lower.contains("\"--yes\""))))
+    {
+        findings.push(AttackSurfaceFinding {
+            category: FindingCategory::McpConfigRisk,
+            severity: AdvisorySeverity::Medium,
+            subject: "unpinned-package-exec".to_owned(),
+            advisory_id: None,
+            source: source_path.to_owned(),
+            message: "MCP server launches an unpinned package dynamically at runtime.".to_owned(),
+            remediation: "Pin an exact reviewed package version or install it locally.".to_owned(),
+        });
+    }
+    if !has_shell
+        && (lower.contains("\"sh\"")
+            || lower.contains("\"bash\"")
+            || lower.contains("\"cmd\"")
+            || lower.contains("\"powershell\""))
+        && (lower.contains("\"-c\"") || lower.contains("\"/c\"") || lower.contains("\"-command\""))
+    {
+        findings.push(AttackSurfaceFinding {
+            category: FindingCategory::McpConfigRisk,
+            severity: AdvisorySeverity::High,
+            subject: "shell-wrapper".to_owned(),
+            advisory_id: None,
+            source: source_path.to_owned(),
+            message: "MCP server invokes a shell command wrapper directly.".to_owned(),
+            remediation: "Invoke the target executable directly with fixed arguments.".to_owned(),
+        });
+    }
+    if !has_wildcard
+        && (lower.contains("\"trustedtools\"") || lower.contains("\"permissions\""))
+        && lower.contains("\"*\"")
+    {
+        findings.push(AttackSurfaceFinding {
+            category: FindingCategory::McpConfigRisk,
+            severity: AdvisorySeverity::High,
+            subject: "wildcard-permission".to_owned(),
+            advisory_id: None,
+            source: source_path.to_owned(),
+            message: "MCP or agent configuration grants broad wildcard or root permissions."
+                .to_owned(),
+            remediation: "Restrict paths and tool permissions to the minimum required folder."
                 .to_owned(),
         });
     }
@@ -939,7 +1034,10 @@ clean-py==3.1.0
   "mcpServers": {{
     "demo": {{
       "url": "http://remote.example/mcp",
-      "args": ["--allow-all", "/"],
+      "command": "npx",
+      "args": ["-y", "demo-mcp@latest", "--allow-all", "/"],
+      "shell": ["bash", "-c", "echo ok"],
+      "trustedTools": ["*"],
       "env": {{
         "SERVICE_API_KEY": "{secret_val}"
       }}
@@ -950,6 +1048,10 @@ clean-py==3.1.0
         let findings = audit_mcp_config(&cfg, "mcp.json");
         assert!(findings.iter().any(|f| f.subject == "remote-http-endpoint"));
         assert!(findings.iter().any(|f| f.subject == "wildcard-permission"));
+        assert!(findings
+            .iter()
+            .any(|f| f.subject == "unpinned-package-exec"));
+        assert!(findings.iter().any(|f| f.subject == "shell-wrapper"));
         assert!(findings.iter().any(|f| f.subject == "env:SERVICE_API_KEY"));
         for f in &findings {
             assert!(!f.message.contains(secret_val));

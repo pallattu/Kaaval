@@ -26,3 +26,4 @@ __pycache__/
 /apps/android/build/
 /apps/android/local.properties
 /apps/android/.idea/
+/packages/vscode/*.vsix
