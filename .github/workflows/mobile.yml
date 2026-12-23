@@ -1,0 +1,69 @@
+name: Mobile companion builds
+on:
+  push:
+    paths:
+      - "apps/ios/**"
+      - "apps/android/**"
+      - ".github/workflows/mobile.yml"
+  pull_request:
+    paths:
+      - "apps/ios/**"
+      - "apps/android/**"
+      - ".github/workflows/mobile.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate Info.plist and verify zero em dashes
+        shell: bash
+        run: |
+          plutil -lint apps/ios/Info.plist
+          ! grep -rn "—" apps/ios/
+      - name: Build iOS Simulator target (unsigned)
+        shell: bash
+        run: |
+          xcodebuild \
+            -project apps/ios/Kaaval.xcodeproj \
+            -scheme Kaaval \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate AndroidManifest.xml (zero CAMERA permission)
+        shell: bash
+        run: |
+          python3 -c '
+          import xml.etree.ElementTree as ET
+          ET.parse("apps/android/AndroidManifest.xml")
+          text = open("apps/android/AndroidManifest.xml").read()
+          assert "android.permission.CAMERA" not in text, "CAMERA permission must not be requested"
+          print("AndroidManifest.xml OK")
+          '
+      - name: Build Android debug APK (zero third-party runtime deps)
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          export ANDROID_HOME="$SDK"
+          export ANDROID_SDK_ROOT="$SDK"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" >/dev/null || true
+          echo "sdk.dir=$SDK" > apps/android/local.properties
+          cd apps/android
+          gradle --no-daemon assembleDebug
+          ls -lh build/outputs/apk/debug/*.apk
