@@ -29,6 +29,7 @@ kaaval-signatures = { path = "../signatures" }
 kaaval-storage = { path = "../storage" }
 kaaval-updater = { path = "../updater" }
 rand_core = { version = "0.6", features = ["getrandom"] }
+ring = { version = "0.17", default-features = false, features = ["alloc", "std"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pki-types = "1"
 serde = { version = "1", features = ["derive"] }

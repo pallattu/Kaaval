@@ -9,3 +9,6 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+ring = { version = "0.17", default-features = false, features = ["alloc", "std"] }

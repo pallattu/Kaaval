@@ -12,3 +12,4 @@ workspace = true
 
 [dependencies]
 kaaval-signatures = { path = "../signatures" }
+ring = { version = "0.17", default-features = false, features = ["alloc", "std"] }
