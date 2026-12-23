@@ -9,6 +9,7 @@ pub mod feed_bundle;
 pub mod reachability;
 pub mod reachability_multi;
 pub mod symbol_index;
+pub mod triage;
 
 use std::fmt::Write as _;
 
