@@ -45,6 +45,12 @@ jobs:
           mkdir -p dist/${{ matrix.artifact }}
           cp target/${{ matrix.target }}/release/kaaval dist/${{ matrix.artifact }}/
           cp LICENSE README.md docs/setup-guide.md docs/packaging.md docs/recovery.md dist/${{ matrix.artifact }}/
+          if [[ "${{ runner.os }}" == "Linux" ]]; then
+            mkdir -p dist/${{ matrix.artifact }}/helpers
+            install -m755 packaging/raspberry-pi/install-pi.sh dist/${{ matrix.artifact }}/install-pi.sh
+            install -m755 packaging/raspberry-pi/uninstall-pi.sh dist/${{ matrix.artifact }}/uninstall-pi.sh
+            install -m755 packaging/helpers/host-dns.sh dist/${{ matrix.artifact }}/helpers/host-dns.sh
+          fi
           tar -czf dist/${{ matrix.artifact }}.tar.gz -C dist ${{ matrix.artifact }}
           if command -v sha256sum >/dev/null; then
             (cd dist && sha256sum ${{ matrix.artifact }}.tar.gz > ${{ matrix.artifact }}.tar.gz.sha256)

@@ -160,6 +160,27 @@ def main() -> None:
         if manifest.get("format") != "KVSIG1":
             fail("kaaval-defs.json format must be KVSIG1")
 
+    # NK-507 / NK-901: verify published install.sh matches packaging/linux/install-kaaval.sh
+    # and /downloads/ exposes the unified accessible platform tabs.
+    published_installer = SITE / "install.sh"
+    source_installer = ROOT / "packaging" / "linux" / "install-kaaval.sh"
+    if not published_installer.is_file():
+        fail("Missing site/install.sh")
+    if published_installer.read_bytes() != source_installer.read_bytes():
+        fail("site/install.sh does not match packaging/linux/install-kaaval.sh")
+    dl_html = (SITE / "downloads" / "index.html").read_text(encoding="utf-8")
+    for token in (
+        "https://kaaval.pallattu.dev/install.sh",
+        'role="tablist"',
+        'id="macos"',
+        'id="windows"',
+        'id="linux"',
+        'id="rpi"',
+        'id="headless"',
+    ):
+        if token not in dl_html:
+            fail(f"downloads/index.html missing required install token: {token}")
+
     print(
         f"PASS: {len(html_files)} HTML pages, {len(active)} active + {len(withdrawn)} withdrawn {mode} advisories, "
         f"{len(sitemap_locs)} sitemap URLs, zero broken links, strict CSP assets."

@@ -69,9 +69,16 @@ $principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccou
 
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Description "Kaaval local-first DNS filtering and home security service" -Force | Out-Null
 Start-ScheduledTask -TaskName $taskName
+Start-Sleep -Seconds 2
+$taskInfo = Get-ScheduledTask -TaskName $taskName -ErrorAction Stop
+if ($taskInfo.State -notin @("Running", "Ready")) {
+    throw "Scheduled task '$taskName' is in unexpected state '$($taskInfo.State)'. Check Event Viewer or run '$targetBin check --config `"$configPath`"'."
+}
 
 Write-Host ""
 Write-Host "Kaaval installed and started."
+Write-Host "Service:   $taskName ($($taskInfo.State))"
 Write-Host "Dashboard: http://127.0.0.1:8080"
 Write-Host "Config:    $configPath"
+Write-Host "Uninstall: Run uninstall-windows.ps1 as Administrator"
 Write-Host "DNS settings were not modified automatically. Test with one device first before changing router or adapter DNS."

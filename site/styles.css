@@ -1865,3 +1865,139 @@ pre code {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* Unified Install page (NK-507, NK-901) */
+.install-suggestion {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1.25rem;
+  margin: 0 0 1.25rem;
+  padding: 0.95rem 1.2rem;
+  border: 1px solid var(--border);
+  border-inline-start: 4px solid var(--brand);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.install-suggestion-detail {
+  margin: 0.2rem 0 0;
+  color: var(--text-sec);
+  font-size: 0.92rem;
+}
+
+.install-tabs {
+  margin: 0 0 1.5rem;
+}
+
+.install-tablist {
+  display: flex;
+  overflow-x: auto;
+  gap: 0.25rem;
+  border-block-end: 1px solid var(--border);
+  scroll-snap-type: inline proximity;
+  margin: 0 0 1rem;
+}
+
+.install-tablist [role="tab"] {
+  position: relative;
+  flex: none;
+  scroll-snap-align: start;
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--text-sec);
+  font: inherit;
+  font-size: 0.95rem;
+  font-weight: 600;
+  padding: 0.75rem 1rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.install-tablist [role="tab"]:hover {
+  color: var(--text);
+}
+
+.install-tablist [role="tab"]:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: -2px;
+  border-radius: var(--radius-sm);
+}
+
+.install-tablist [role="tab"][aria-selected="true"] {
+  color: var(--text);
+}
+
+.install-tablist [role="tab"][aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  border-block-end: 3px solid var(--brand);
+}
+
+.install-panel-body {
+  padding: 1.5rem;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+}
+
+.install-panel-body h2 {
+  margin: 0 0 0.25rem;
+  font-size: 1.35rem;
+}
+
+.install-panel-body p {
+  margin: 0 0 1rem;
+  color: var(--text-sec);
+  max-width: 68ch;
+}
+
+.install-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin: 0 0 1rem;
+}
+
+.install-secondary-box {
+  margin-top: 0.9rem;
+}
+
+.install-note {
+  margin: 1rem 0 0;
+  padding: 0.75rem 0.95rem;
+  border-radius: var(--radius-sm);
+  background: var(--surface-muted);
+  border: 1px solid var(--border-soft);
+  font-size: 0.875rem;
+}
+
+.copy-button {
+  min-inline-size: 24px;
+  min-block-size: 24px;
+}
+
+.copy-button[data-copied] {
+  border-color: #4ade80;
+  background: rgba(74, 222, 128, 0.2);
+}
+
+.copy-button[data-failed] {
+  border-color: #f59e0b;
+}
+
+@media (forced-colors: active) {
+  .install-suggestion,
+  .install-panel-body,
+  .install-note {
+    border: 1px solid CanvasText;
+  }
+
+  .install-tablist [role="tab"][aria-selected="true"]::after {
+    border-block-end-color: Highlight;
+  }
+}

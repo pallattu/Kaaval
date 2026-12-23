@@ -27,6 +27,7 @@ if (Test-Path -LiteralPath $shaPath) { Remove-Item -LiteralPath $shaPath -Force 
 
 New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
 Copy-Item -LiteralPath $resolvedBin -Destination (Join-Path $stageDir "kaaval.exe")
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot "Install-Kaaval.cmd") -Destination $stageDir
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot "install-windows.ps1") -Destination $stageDir
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot "uninstall-windows.ps1") -Destination $stageDir
 

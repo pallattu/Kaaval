@@ -2915,4 +2915,203 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, DnsError::InvalidConfig(_)));
     }
+
+    #[tokio::test]
+    async fn retries_dot_servfail_on_next_upstream_without_plaintext_downgrade() {
+        // Synthetic loopback test CA + leaf certificate (CN=127.0.0.1, SAN=IP:127.0.0.1, EC P-256).
+        const TEST_CA_CERT_PEM: &str = "-----BEGIN CERTIFICATE-----
+MIIBijCCATCgAwIBAgIUG7WX3CREU+QfSMaQ5MGvPklmZq8wCgYIKoZIzj0EAwIw
+IzEhMB8GA1UEAwwYS2FhdmFsIFN5bnRoZXRpYyBUZXN0IENBMB4XDTI2MTIyMzE4
+NDIwOVoXDTM2MTIyMDE4NDIwOVowIzEhMB8GA1UEAwwYS2FhdmFsIFN5bnRoZXRp
+YyBUZXN0IENBMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmyZdECVKUvtE+FfG
+OcgtgseB2NJC/RoeVFZdshf5WryYC5tNEmAYt95I2faG1RcoUigYUPlFETJKJx/S
+cMqrNKNCMEAwHQYDVR0OBBYEFBVeRPPozq4iU376U5t2H2SFhX3zMA8GA1UdEwEB
+/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMAoGCCqGSM49BAMCA0gAMEUCIQCKL0ZR
+cBe7BRYUlVNkmq9H9LsUk5X5ntfvuZUSg7CCcQIgVIVMkzG+xG6fVgEF85vF6OfQ
+fL7JRBGsIU44N+1/azw=
+-----END CERTIFICATE-----
+";
+        const TEST_CERT_PEM: &str = "-----BEGIN CERTIFICATE-----
+MIIBgDCCASWgAwIBAgIUN+x38KapB7xOdmBInS7aQMFzW1cwCgYIKoZIzj0EAwIw
+IzEhMB8GA1UEAwwYS2FhdmFsIFN5bnRoZXRpYyBUZXN0IENBMB4XDTI2MTIyMzE4
+NDIwOVoXDTM2MTIyMDE4NDIwOVowFDESMBAGA1UEAwwJMTI3LjAuMC4xMFkwEwYH
+KoZIzj0CAQYIKoZIzj0DAQcDQgAEH2Jvbhy7CPhnyqN4b3zProEK50+uz+/24z1x
+lH3OYR4BwRVEJseYEBCFZzcHQHqMfXumhMC72YGO81Qde4rosqNGMEQwDAYDVR0T
+AQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwEwYDVR0lBAwwCgYIKwYBBQUHAwEwDwYD
+VR0RBAgwBocEfwAAATAKBggqhkjOPQQDAgNJADBGAiEAw0KjG0YCPP/IhBBOp9Ht
+C5NowBwjODUkv7oLF+x1APkCIQDpGI7QbKY097AfsdYgkyX12Pmf4DQnDHU7uP4n
+hxvl+w==
+-----END CERTIFICATE-----
+";
+        const TEST_KEY_PEM: &str = "-----BEGIN EC PRIVATE KEY-----
+MHcCAQEEIHsR8WZTxBc0jW28U7hyunHxRzGyOjUqv46WfCl9dobLoAoGCCqGSM49
+AwEHoUQDQgAEH2Jvbhy7CPhnyqN4b3zProEK50+uz+/24z1xlH3OYR4BwRVEJseY
+EBCFZzcHQHqMfXumhMC72YGO81Qde4rosg==
+-----END EC PRIVATE KEY-----
+";
+
+        let dir = std::env::temp_dir().join(format!(
+            "kaaval-dot-retry-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ca_path = dir.join("ca.pem");
+        let cert_path = dir.join("cert.pem");
+        let key_path = dir.join("key.pem");
+        std::fs::write(&ca_path, TEST_CA_CERT_PEM).unwrap();
+        std::fs::write(&cert_path, TEST_CERT_PEM).unwrap();
+        std::fs::write(&key_path, TEST_KEY_PEM).unwrap();
+
+        let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(&cert_path)
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let key = rustls::pki_types::PrivateKeyDer::from_pem_file(&key_path).unwrap();
+        #[allow(deprecated)]
+        let provider = rustls::crypto::ring::default_provider();
+        let server_cfg = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_cfg));
+
+        let dot1 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr1 = dot1.local_addr().unwrap();
+        let dot2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr2 = dot2.local_addr().unwrap();
+
+        let hits1 = Arc::new(AtomicU64::new(0));
+        let hits2 = Arc::new(AtomicU64::new(0));
+
+        let acc1 = acceptor.clone();
+        let h1 = Arc::clone(&hits1);
+        let t1 = tokio::spawn(async move {
+            for _ in 0..4 {
+                let Ok(Ok((stream, _))) = timeout(Duration::from_secs(3), dot1.accept()).await
+                else {
+                    break;
+                };
+                let Ok(mut tls) = acc1.accept(stream).await else {
+                    continue;
+                };
+                let mut len_buf = [0u8; 2];
+                if tls.read_exact(&mut len_buf).await.is_err() {
+                    continue;
+                }
+                let mut qbuf = vec![0u8; u16::from_be_bytes(len_buf) as usize];
+                if tls.read_exact(&mut qbuf).await.is_err() {
+                    continue;
+                }
+                h1.fetch_add(1, Ordering::Relaxed);
+                let req = Message::from_bytes(&qbuf).unwrap();
+                let q = req.queries[0].clone();
+                let rcode = if q.name.to_ascii().contains("dot-missing.example") {
+                    ResponseCode::NXDomain
+                } else {
+                    ResponseCode::ServFail
+                };
+                let resp = build_error_response(req.metadata.id, Some(&q), rcode);
+                let wire = encode_message(&resp).unwrap();
+                let _ = tls.write_all(&(wire.len() as u16).to_be_bytes()).await;
+                let _ = tls.write_all(&wire).await;
+                let _ = tls.flush().await;
+            }
+        });
+
+        let acc2 = acceptor.clone();
+        let h2 = Arc::clone(&hits2);
+        let t2 = tokio::spawn(async move {
+            if let Ok(Ok((stream, _))) = timeout(Duration::from_secs(3), dot2.accept()).await {
+                if let Ok(mut tls) = acc2.accept(stream).await {
+                    let mut len_buf = [0u8; 2];
+                    tls.read_exact(&mut len_buf).await.unwrap();
+                    let mut qbuf = vec![0u8; u16::from_be_bytes(len_buf) as usize];
+                    tls.read_exact(&mut qbuf).await.unwrap();
+                    h2.fetch_add(1, Ordering::Relaxed);
+                    let req = Message::from_bytes(&qbuf).unwrap();
+                    let q = req.queries[0].clone();
+                    let resp = build_rewrite_response(
+                        &req,
+                        &q,
+                        IpAddr::V4(Ipv4Addr::new(192, 0, 2, 88)),
+                        60,
+                    );
+                    let wire = encode_message(&resp).unwrap();
+                    let _ = tls.write_all(&(wire.len() as u16).to_be_bytes()).await;
+                    let _ = tls.write_all(&wire).await;
+                    let _ = tls.flush().await;
+                }
+            }
+        });
+
+        let mut cfg = DnsConfig::loopback(0, vec![addr1, addr2]);
+        cfg.upstream.max_retries = 0;
+        cfg.upstream.tls = Some(UpstreamTlsConfig {
+            server_name: "127.0.0.1".to_owned(),
+            ca_cert_path: ca_path,
+        });
+        let server = DnsServer::bind(cfg, PolicySnapshot::allow_all())
+            .await
+            .unwrap();
+        let handle = server.handle();
+        let srv_addr = handle.local_addr();
+        let srv_task = tokio::spawn(async move { server.serve().await });
+
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut buf = [0u8; 512];
+
+        // 1. SERVFAIL from DoT upstream 1 retries DoT upstream 2 and succeeds.
+        let mut q1 = Message::new(71, MessageType::Query, OpCode::Query);
+        q1.add_query(Query::query(
+            Name::from_ascii("dot-retry.example.").unwrap(),
+            RecordType::A,
+        ));
+        client
+            .send_to(&encode_message(&q1).unwrap(), srv_addr)
+            .await
+            .unwrap();
+        let (n1, _) = timeout(Duration::from_secs(3), client.recv_from(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        let r1 = Message::from_bytes(&buf[..n1]).unwrap();
+        assert_eq!(r1.metadata.response_code, ResponseCode::NoError);
+        assert_eq!(r1.answers.len(), 1);
+        assert_eq!(
+            r1.answers[0].data,
+            RData::A(A(Ipv4Addr::new(192, 0, 2, 88)))
+        );
+        assert_eq!(hits1.load(Ordering::Relaxed), 1);
+        assert_eq!(hits2.load(Ordering::Relaxed), 1);
+
+        // 2. NXDOMAIN from DoT upstream 1 returns immediately without querying upstream 2.
+        let mut q2 = Message::new(72, MessageType::Query, OpCode::Query);
+        q2.add_query(Query::query(
+            Name::from_ascii("dot-missing.example.").unwrap(),
+            RecordType::A,
+        ));
+        client
+            .send_to(&encode_message(&q2).unwrap(), srv_addr)
+            .await
+            .unwrap();
+        let (n2, _) = timeout(Duration::from_secs(3), client.recv_from(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        let r2 = Message::from_bytes(&buf[..n2]).unwrap();
+        assert_eq!(r2.metadata.response_code, ResponseCode::NXDomain);
+        assert_eq!(hits1.load(Ordering::Relaxed), 2);
+        assert_eq!(hits2.load(Ordering::Relaxed), 1);
+
+        handle.shutdown();
+        let _ = srv_task.await;
+        t1.abort();
+        t2.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -59,3 +59,9 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         run: python3 -m unittest tests/test_host_dns.py -v
+      - name: Verify public install script and static site (NK-507, NK-901)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          python3 tests/verify_site.py
+          python3 -m unittest tests/test_install_script.py -v

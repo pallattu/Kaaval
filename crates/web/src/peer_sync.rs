@@ -25,6 +25,7 @@ use crate::{apply_runtime_policy_state, constant_time_eq, load_runtime_policy_st
 
 pub const LAST_PEER_SYNC_REV_SETTING: &str = "last_peer_sync_revision_v1";
 pub const LAST_PEER_SYNC_UNIX_SETTING: &str = "last_peer_sync_unix_v1";
+pub const LAST_PEER_SYNC_SECURITY_HASH_SETTING: &str = "last_peer_sync_security_hash_v1";
 const MAX_PEER_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const PEER_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -51,6 +52,8 @@ pub struct RemotePeerSnapshot {
     pub revision: u64,
     pub default_action: String,
     pub rules: Vec<RemotePeerRule>,
+    pub lists_tsv: Option<String>,
+    pub security_exceptions_tsv: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -226,17 +229,14 @@ async fn pinned_https_request(
     Ok((status, body.to_owned()))
 }
 
-fn parse_json_string(raw: &str, key: &str) -> Option<String> {
-    let needle = format!("\"{key}\"");
-    let idx = raw.find(&needle)? + needle.len();
-    let rest = raw[idx..].trim_start().strip_prefix(':')?.trim_start();
-    let inner = rest.strip_prefix('"')?;
+fn decode_json_string_at(raw: &str) -> Option<(String, usize)> {
+    let inner = raw.strip_prefix('"')?;
     let mut out = String::new();
-    let mut chars = inner.chars();
-    while let Some(ch) = chars.next() {
+    let mut chars = inner.char_indices();
+    while let Some((idx, ch)) = chars.next() {
         match ch {
-            '"' => return Some(out),
-            '\\' => match chars.next()? {
+            '"' => return Some((out, 1 + idx + 1)),
+            '\\' => match chars.next()?.1 {
                 '"' => out.push('"'),
                 '\\' => out.push('\\'),
                 'n' => out.push('\n'),
@@ -245,7 +245,7 @@ fn parse_json_string(raw: &str, key: &str) -> Option<String> {
                 'u' => {
                     let mut hex = String::with_capacity(4);
                     for _ in 0..4 {
-                        hex.push(chars.next()?);
+                        hex.push(chars.next()?.1);
                     }
                     let code = u32::from_str_radix(&hex, 16).ok()?;
                     out.push(char::from_u32(code)?);
@@ -253,6 +253,81 @@ fn parse_json_string(raw: &str, key: &str) -> Option<String> {
                 other => out.push(other),
             },
             c => out.push(c),
+        }
+    }
+    None
+}
+
+fn parse_json_string(raw: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\"");
+    let idx = raw.find(&needle)? + needle.len();
+    let rest = raw[idx..].trim_start().strip_prefix(':')?.trim_start();
+    decode_json_string_at(rest).map(|(val, _)| val)
+}
+
+/// Extract a string value strictly from a top-level JSON object key, tracking
+/// brace/bracket nesting and string escaping so nested fields cannot spoof keys.
+fn parse_top_level_json_string(raw: &str, key: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut pos = 0usize;
+    while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+        pos += 1;
+    }
+    if pos >= bytes.len() || bytes[pos] != b'{' {
+        return None;
+    }
+    pos += 1;
+    let mut obj_depth = 1usize;
+    let mut arr_depth = 0usize;
+
+    while pos < bytes.len() {
+        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        if pos >= bytes.len() {
+            break;
+        }
+        match bytes[pos] {
+            b'"' => {
+                let (decoded, consumed) = decode_json_string_at(&raw[pos..])?;
+                pos += consumed;
+                if obj_depth == 1 && arr_depth == 0 {
+                    while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+                        pos += 1;
+                    }
+                    if pos < bytes.len() && bytes[pos] == b':' {
+                        pos += 1;
+                        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+                            pos += 1;
+                        }
+                        if decoded == key {
+                            return decode_json_string_at(&raw[pos..]).map(|(val, _)| val);
+                        }
+                    }
+                }
+            }
+            b'{' => {
+                obj_depth += 1;
+                pos += 1;
+            }
+            b'}' => {
+                obj_depth -= 1;
+                pos += 1;
+                if obj_depth == 0 {
+                    break;
+                }
+            }
+            b'[' => {
+                arr_depth += 1;
+                pos += 1;
+            }
+            b']' => {
+                arr_depth = arr_depth.saturating_sub(1);
+                pos += 1;
+            }
+            _ => {
+                pos += 1;
+            }
         }
     }
     None
@@ -350,12 +425,17 @@ pub fn parse_peer_snapshot_json(raw: &str) -> Result<RemotePeerSnapshot, String>
         });
     }
 
+    let lists_tsv = parse_top_level_json_string(raw, "lists_tsv");
+    let security_exceptions_tsv = parse_top_level_json_string(raw, "security_exceptions_tsv");
+
     Ok(RemotePeerSnapshot {
         schema_version,
         node_id,
         revision,
         default_action,
         rules,
+        lists_tsv,
+        security_exceptions_tsv,
     })
 }
 
@@ -428,13 +508,50 @@ pub fn apply_remote_snapshot_to_store(
             snapshot.revision
         ));
     }
+    let security_digest =
+        if snapshot.lists_tsv.is_some() || snapshot.security_exceptions_tsv.is_some() {
+            let lists_part = snapshot.lists_tsv.as_deref().unwrap_or("");
+            let exc_part = snapshot.security_exceptions_tsv.as_deref().unwrap_or("");
+            let mut digest_input = Vec::with_capacity(lists_part.len() + exc_part.len() + 1);
+            digest_input.extend_from_slice(lists_part.as_bytes());
+            digest_input.push(0);
+            digest_input.extend_from_slice(exc_part.as_bytes());
+            Some(kaaval_signatures::sha256_hex(&digest_input))
+        } else {
+            None
+        };
+    let last_security_hash = store
+        .get_setting(LAST_PEER_SYNC_SECURITY_HASH_SETTING)
+        .ok()
+        .flatten();
     if snapshot.revision == last_synced && last_synced > 0 {
-        return Ok(PeerSyncOutcome {
-            primary_node_id: snapshot.node_id.clone(),
-            applied_revision: snapshot.revision,
-            rule_count: snapshot.rules.len(),
-            updated: false,
-        });
+        let security_unchanged = match &security_digest {
+            None => true,
+            Some(digest) => last_security_hash.as_deref() == Some(digest.as_str()),
+        };
+        if security_unchanged {
+            return Ok(PeerSyncOutcome {
+                primary_node_id: snapshot.node_id.clone(),
+                applied_revision: snapshot.revision,
+                rule_count: snapshot.rules.len(),
+                updated: false,
+            });
+        }
+    }
+
+    if let Some(ref raw_lists) = snapshot.lists_tsv {
+        if !raw_lists.trim().is_empty()
+            && crate::security_store::deserialize_lists(raw_lists).is_empty()
+        {
+            return Err("Malformed lists_tsv payload in peer snapshot.".to_owned());
+        }
+    }
+    if let Some(ref raw_exc) = snapshot.security_exceptions_tsv {
+        if !raw_exc.trim().is_empty()
+            && crate::security_store::deserialize_security_exceptions(raw_exc).is_empty()
+        {
+            return Err("Malformed security_exceptions_tsv payload in peer snapshot.".to_owned());
+        }
     }
 
     let mut validated = Vec::with_capacity(snapshot.rules.len());
@@ -483,6 +600,21 @@ pub fn apply_remote_snapshot_to_store(
             .upsert_rule(rule)
             .map_err(|e| format!("Failed saving synced rule: {e}"))?;
     }
+    if let Some(ref raw_lists) = snapshot.lists_tsv {
+        store
+            .set_setting(crate::security_store::IMPORTED_LISTS_SETTING, raw_lists)
+            .map_err(|e| format!("Failed saving synced threat lists: {e}"))?;
+    }
+    if let Some(ref raw_exc) = snapshot.security_exceptions_tsv {
+        store
+            .set_setting(crate::security_store::SECURITY_EXCEPTIONS_SETTING, raw_exc)
+            .map_err(|e| format!("Failed saving synced security exceptions: {e}"))?;
+    }
+    if let Some(ref digest) = security_digest {
+        store
+            .set_setting(LAST_PEER_SYNC_SECURITY_HASH_SETTING, digest)
+            .map_err(|e| format!("Failed recording sync security hash: {e}"))?;
+    }
     store
         .set_setting(LAST_PEER_SYNC_REV_SETTING, &snapshot.revision.to_string())
         .map_err(|e| format!("Failed recording sync revision: {e}"))?;
@@ -514,6 +646,7 @@ pub async fn sync_from_primary_once(
         apply_remote_snapshot_to_store(&mut store, &snapshot, now_unix)?
     };
     if outcome.updated {
+        state.reload_lists_from_store();
         if let Some(ref handle) = state.dns_handle {
             let lists_snapshot = state.lists.lock().ok().map(|m| m.clone());
             let runtime = {
@@ -722,6 +855,359 @@ K+ths5OUE2iBcKDCct/8bYGdiMd4QogiVGG4LMb+WIxqqlzMV5AVBMOe
         assert_eq!(out2.rule_count, 2);
 
         primary_srv2.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct ManualWallClock(std::sync::atomic::AtomicI64);
+
+    impl kaaval_dns::WallClock for ManualWallClock {
+        fn unix_secs(&self) -> i64 {
+            self.0.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    fn encode_a_query_wire(id: u16, domain: &str) -> Vec<u8> {
+        let mut out = Vec::with_capacity(64);
+        out.extend_from_slice(&id.to_be_bytes());
+        out.extend_from_slice(&[0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+        for label in domain.trim_end_matches('.').split('.') {
+            out.push(label.len() as u8);
+            out.extend_from_slice(label.as_bytes());
+        }
+        out.push(0);
+        out.extend_from_slice(&1u16.to_be_bytes()); // QTYPE = A
+        out.extend_from_slice(&1u16.to_be_bytes()); // QCLASS = IN
+        out
+    }
+
+    fn build_a_response_wire(query: &[u8], ipv4: [u8; 4]) -> Option<Vec<u8>> {
+        if query.len() < 12 {
+            return None;
+        }
+        let mut pos = 12usize;
+        while pos < query.len() && query[pos] != 0 {
+            let len = query[pos] as usize;
+            pos = pos.checked_add(1 + len)?;
+        }
+        let qend = pos.checked_add(5)?;
+        if qend > query.len() {
+            return None;
+        }
+        let mut resp = Vec::with_capacity(qend + 16);
+        resp.extend_from_slice(&query[0..2]); // tx id
+        resp.extend_from_slice(&[0x81, 0x80]); // QR=1, RD=1, RA=1, NOERROR
+        resp.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT
+        resp.extend_from_slice(&1u16.to_be_bytes()); // ANCOUNT
+        resp.extend_from_slice(&0u16.to_be_bytes()); // NSCOUNT
+        resp.extend_from_slice(&0u16.to_be_bytes()); // ARCOUNT
+        resp.extend_from_slice(&query[12..qend]); // question
+        resp.extend_from_slice(&[0xC0, 0x0C]); // pointer to qname
+        resp.extend_from_slice(&1u16.to_be_bytes()); // TYPE A
+        resp.extend_from_slice(&1u16.to_be_bytes()); // CLASS IN
+        resp.extend_from_slice(&60u32.to_be_bytes()); // TTL 60s
+        resp.extend_from_slice(&4u16.to_be_bytes()); // RDLENGTH
+        resp.extend_from_slice(&ipv4);
+        Some(resp)
+    }
+
+    #[tokio::test]
+    async fn peer_sync_propagates_threat_lists_and_expiring_exceptions_across_outage() {
+        use kaaval_dns::{DnsServer, SystemClock};
+        use kaaval_policy::lists::{ListCategory, ListMetadata, ManagedList, ValidatedList};
+        use kaaval_policy::security::SecurityException;
+        use kaaval_policy::PolicySnapshot;
+
+        let dir = std::env::temp_dir().join(format!(
+            "kaaval-peer-sec-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cert_path = dir.join("cert.pem");
+        let key_path = dir.join("key.pem");
+        std::fs::write(&cert_path, TEST_CERT_PEM).unwrap();
+        std::fs::write(&key_path, TEST_KEY_PEM).unwrap();
+        let fp = tls::cert_sha256_fingerprint(&cert_path).unwrap();
+
+        let base_ts: i64 = 1_800_000_000;
+        let wall = Arc::new(ManualWallClock(std::sync::atomic::AtomicI64::new(
+            base_ts + 60,
+        )));
+
+        // Legacy snapshot JSON without lists_tsv/security_exceptions_tsv stays compatible,
+        // and malformed non-empty lists_tsv is rejected before touching SQLite.
+        let legacy_json = r#"{"schema_version":1,"node_id":"old-node","revision":3,"default_action":"allow","rules":[]}"#;
+        let parsed_legacy = parse_peer_snapshot_json(legacy_json).expect("legacy parses");
+        assert!(parsed_legacy.lists_tsv.is_none());
+        assert!(parsed_legacy.security_exceptions_tsv.is_none());
+
+        let bad_lists_snap = RemotePeerSnapshot {
+            schema_version: 1,
+            node_id: "primary".to_owned(),
+            revision: 4,
+            default_action: "allow".to_owned(),
+            rules: Vec::new(),
+            lists_tsv: Some("corrupted-not-tsv".to_owned()),
+            security_exceptions_tsv: Some(String::new()),
+        };
+        let mut scratch_store = Store::open(&dir.join("scratch.db")).unwrap();
+        assert!(
+            apply_remote_snapshot_to_store(&mut scratch_store, &bad_lists_snap, base_ts).is_err()
+        );
+
+        // Top-level key extractor must ignore spoofed nested keys inside rule fields.
+        let spoof_json = r#"{"schema_version":1,"node_id":"p","revision":1,"default_action":"allow","rules":[{"id":"r1","pattern":"ok.example","action":"allow","scope":"household"}],"lists_tsv":"real-val"}"#;
+        assert_eq!(
+            parse_top_level_json_string(spoof_json, "lists_tsv").as_deref(),
+            Some("real-val")
+        );
+        let spoof_nested = r#"{"schema_version":1,"node_id":"p","revision":1,"default_action":"allow","rules":[{"id":"\"lists_tsv\":\"fake\"","pattern":"ok.example","action":"allow","scope":"household"}]}"#;
+        assert_eq!(parse_top_level_json_string(spoof_nested, "lists_tsv"), None);
+
+        // Configure primary with a threat list (threat.example, botnet.example) and an exception
+        // for threat.example expiring at base_ts + 300, plus a private activity entry.
+        let peer_token = "synthetic-sec-peer-token-5678";
+        let primary_store = Store::open(&dir.join("primary.db")).unwrap();
+        let mut activity_store =
+            kaaval_storage::ActivityStore::open(&dir.join("activity.db")).unwrap();
+        activity_store
+            .record_batch(
+                &[kaaval_storage::StoredActivityEntry {
+                    node_id: "primary".to_owned(),
+                    timestamp_unix: base_ts,
+                    client_ip: "192.0.2.15".to_owned(),
+                    profile_id: None,
+                    domain: "private-lookup.example".to_owned(),
+                    action: "allow".to_owned(),
+                    reason: "Allowed".to_owned(),
+                }],
+                base_ts + 60,
+                86_400,
+                1000,
+            )
+            .unwrap();
+        let primary_state = Arc::new(
+            WebState::new(primary_store, DEFAULT_SESSION_TTL, true)
+                .with_activity_store(activity_store)
+                .with_peer_token(Some(peer_token.to_owned()))
+                .with_wall_clock(wall.clone()),
+        );
+        let meta_v1 = ListMetadata {
+            id: "sec-main".to_owned(),
+            category: ListCategory::Malware,
+            version: 1,
+            updated_at_unix: base_ts as u64,
+            max_age_secs: 86_400,
+            license: "CC0-1.0".to_owned(),
+            source_name: "synthetic".to_owned(),
+        };
+        let mut lists_v1 = std::collections::BTreeMap::new();
+        lists_v1.insert(
+            "sec-main".to_owned(),
+            ManagedList::from_parts(
+                Some(
+                    ValidatedList::parse(meta_v1, "threat.example\nbotnet.example\n", []).unwrap(),
+                ),
+                None,
+            ),
+        );
+        let exc_v1 = vec![SecurityException {
+            domain: kaaval_core::DomainName::parse("threat.example").unwrap(),
+            scope: RuleScope::Household,
+            reason: "Temporary review".to_owned(),
+            expires_at_unix: base_ts + 300,
+        }];
+        {
+            let mut store = primary_state.store.lock().unwrap();
+            store
+                .set_setting(
+                    crate::security_store::IMPORTED_LISTS_SETTING,
+                    &crate::security_store::serialize_lists(&lists_v1),
+                )
+                .unwrap();
+            store
+                .set_setting(
+                    crate::security_store::SECURITY_EXCEPTIONS_SETTING,
+                    &crate::security_store::serialize_security_exceptions(&exc_v1),
+                )
+                .unwrap();
+        }
+        {
+            let mut reg = crate::peer_api::load_enrollment_registry(&primary_state);
+            let now = wall.0.load(std::sync::atomic::Ordering::SeqCst) as u64;
+            reg.issue_token(
+                "SEC-BACKUP-1",
+                kaaval_cluster::enrollment::EnrolledRole::BackupDnsPeer,
+                now + 300,
+            );
+            reg.enroll("SEC-BACKUP-1", "backup-sec-1", "0.0.4", now)
+                .unwrap();
+            crate::peer_api::save_enrollment_registry(&primary_state, &reg);
+        }
+
+        // Start fake loopback upstream returning NOERROR A 192.0.2.99.
+        let upstream = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = upstream.local_addr().unwrap();
+        let up_task = tokio::spawn(async move {
+            let mut buf = [0u8; 512];
+            while let Ok((len, peer)) = upstream.recv_from(&mut buf).await {
+                if let Some(resp) = build_a_response_wire(&buf[..len], [192, 0, 2, 99]) {
+                    let _ = upstream.send_to(&resp, peer).await;
+                }
+            }
+        });
+
+        // Start backup DNS server using the injectable wall clock.
+        let resolver = Arc::new(kaaval_dns::DynamicProfileResolver::new(
+            kaaval_devices::DeviceRegistry::new(
+                kaaval_devices::UnknownDevicePolicy::UseHouseholdDefault,
+            ),
+        ));
+        let dns_cfg = kaaval_dns::DnsConfig::loopback(0, vec![upstream_addr]);
+        let dns_srv = DnsServer::bind_with_clocks(
+            dns_cfg,
+            PolicySnapshot::allow_all(),
+            resolver.clone(),
+            Arc::new(SystemClock),
+            wall.clone(),
+        )
+        .await
+        .unwrap();
+        let dns_handle = dns_srv.handle();
+        let dns_addr = dns_handle.local_addr();
+        let dns_task = tokio::spawn(async move { dns_srv.serve().await });
+
+        let backup_state = WebState::with_dependencies(
+            Store::open(&dir.join("backup.db")).unwrap(),
+            DEFAULT_SESSION_TTL,
+            false,
+            Arc::new(SystemClock),
+            Some(dns_handle),
+        )
+        .with_profile_resolver(resolver)
+        .with_wall_clock(wall.clone());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let cert_c = cert_path.clone();
+        let key_c = key_path.clone();
+        let primary_state_c = Arc::clone(&primary_state);
+        let primary_srv = tokio::spawn(async move {
+            let _ =
+                tls::serve_tls_listener(listener, build_router(primary_state_c), &cert_c, &key_c)
+                    .await;
+        });
+
+        // Confirm snapshot includes threat list & exception, never private activity.
+        let raw_snap = pinned_https_request(
+            &format!("https://{addr}/api/peer/snapshot"),
+            &fp,
+            "GET",
+            peer_token,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(raw_snap.0, 200);
+        assert!(raw_snap.1.contains("botnet.example"));
+        assert!(raw_snap.1.contains("threat.example"));
+        assert!(!raw_snap.1.contains("private-lookup.example"));
+
+        let cfg = PeerSyncConfig {
+            primary_url: format!("https://{addr}"),
+            pinned_fingerprint_hex: fp.clone(),
+            bearer_token: peer_token.to_owned(),
+            device_id: "backup-sec-1".to_owned(),
+        };
+        let out1 = sync_from_primary_once(&backup_state, &cfg).await.unwrap();
+        assert!(out1.updated);
+
+        let query_rcode = |domain: &'static str, id: u16| async move {
+            let client = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let wire = encode_a_query_wire(id, domain);
+            client.send_to(&wire, dns_addr).await.unwrap();
+            let mut buf = [0u8; 512];
+            let (n, _) = tokio::time::timeout(Duration::from_secs(2), client.recv_from(&mut buf))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(n >= 4);
+            buf[3] & 0x0F // RCODE: 0 = NOERROR, 3 = NXDOMAIN
+        };
+
+        // At base_ts + 60: threat.example allowed via synced exception; botnet.example blocked.
+        assert_eq!(query_rcode("threat.example", 1).await, 0);
+        assert_eq!(query_rcode("botnet.example", 2).await, 3);
+
+        // Disconnect primary and advance clock past expiry (base_ts + 600).
+        primary_srv.abort();
+        wall.0
+            .store(base_ts + 600, std::sync::atomic::Ordering::SeqCst);
+        // Without contacting primary, backup re-blocks threat.example automatically!
+        assert_eq!(query_rcode("threat.example", 3).await, 3);
+
+        // Primary publishes v2 threat list (adding phish-v2.example) without adding a policy rule.
+        let meta_v2 = ListMetadata {
+            id: "sec-main".to_owned(),
+            category: ListCategory::Phishing,
+            version: 2,
+            updated_at_unix: (base_ts + 600) as u64,
+            max_age_secs: 86_400,
+            license: "CC0-1.0".to_owned(),
+            source_name: "synthetic".to_owned(),
+        };
+        let mut lists_v2 = std::collections::BTreeMap::new();
+        lists_v2.insert(
+            "sec-main".to_owned(),
+            ManagedList::from_parts(
+                Some(
+                    ValidatedList::parse(
+                        meta_v2,
+                        "threat.example\nbotnet.example\nphish-v2.example\n",
+                        [],
+                    )
+                    .unwrap(),
+                ),
+                None,
+            ),
+        );
+        {
+            let mut store = primary_state.store.lock().unwrap();
+            store
+                .set_setting(
+                    crate::security_store::IMPORTED_LISTS_SETTING,
+                    &crate::security_store::serialize_lists(&lists_v2),
+                )
+                .unwrap();
+            store
+                .set_setting(crate::security_store::SECURITY_EXCEPTIONS_SETTING, "")
+                .unwrap();
+        }
+        let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr2 = listener2.local_addr().unwrap();
+        let primary_srv2 = tokio::spawn(async move {
+            let _ = tls::serve_tls_listener(
+                listener2,
+                build_router(Arc::clone(&primary_state)),
+                &cert_path,
+                &key_path,
+            )
+            .await;
+        });
+        let cfg2 = PeerSyncConfig {
+            primary_url: format!("https://{addr2}"),
+            ..cfg
+        };
+        let out2 = sync_from_primary_once(&backup_state, &cfg2).await.unwrap();
+        assert!(out2.updated);
+        assert_eq!(query_rcode("phish-v2.example", 4).await, 3);
+
+        primary_srv2.abort();
+        backup_state.dns_handle.as_ref().unwrap().shutdown();
+        let _ = dns_task.await;
+        up_task.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

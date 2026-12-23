@@ -1,6 +1,6 @@
 # Security policy
 
-Kaaval is pre-release. There is no supported production version yet. The current scaffold has no active DNS listener or gateway.
+Kaaval is pre-release. There is no supported production version yet. The current workspace includes a UDP/TCP/DoT/DoH DNS resolver, an authenticated local dashboard (with optional LAN HTTPS), a native Rust endpoint scanner and quarantine store, opt-in peer synchronization, and nftables gateway policy tooling.
 
 ## Confidential reports
 

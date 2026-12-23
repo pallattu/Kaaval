@@ -171,10 +171,22 @@ fn peer_snapshot_with_expected(
         kaaval_core::Action::Allow => "allow",
         kaaval_core::Action::Block => "block",
     };
+    let lists_tsv = store
+        .get_setting(crate::security_store::IMPORTED_LISTS_SETTING)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let security_exceptions_tsv = store
+        .get_setting(crate::security_store::SECURITY_EXCEPTIONS_SETTING)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
     let body = format!(
-        "{{\"schema_version\":1,\"node_id\":\"{}\",\"revision\":{},\"default_action\":\"{default_action}\",\"rules\":{rules_json}}}",
+        "{{\"schema_version\":1,\"node_id\":\"{}\",\"revision\":{},\"default_action\":\"{default_action}\",\"rules\":{rules_json},\"lists_tsv\":\"{}\",\"security_exceptions_tsv\":\"{}\"}}",
         json_escape(&state.node_id),
         snapshot.revision(),
+        json_escape(&lists_tsv),
+        json_escape(&security_exceptions_tsv),
     );
     (
         StatusCode::OK,
