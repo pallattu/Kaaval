@@ -5,6 +5,7 @@ mod diagnostics;
 pub mod doh;
 pub mod feed_catalog;
 pub mod https_feed;
+pub mod hygiene_checklist;
 pub mod link_check;
 pub mod mdns;
 pub mod mobile_api;
@@ -952,6 +953,10 @@ pub fn build_router(state: Arc<WebState>) -> Router {
             post(routes_v2::endpoint_quarantine_delete_submit),
         )
         .route("/privacy", get(routes_v2::privacy_page))
+        .route(
+            "/privacy/checklist",
+            post(routes_v2::privacy_checklist_submit),
+        )
         .route("/wizard", get(routes_v2::wizard_page))
         .route("/wizard/role", post(routes_v2::wizard_role_submit))
         .route("/verify", get(routes_v2::verify_page))

@@ -210,6 +210,9 @@ struct PrivacyTemplate {
     diagnostics_enabled: bool,
     enrolled_device_count: usize,
     peer_activity_sharing_enabled: bool,
+    checklist_items: Vec<crate::hygiene_checklist::HygieneChecklistViewItem>,
+    checklist_done: usize,
+    checklist_total: usize,
 }
 
 #[derive(serde::Deserialize)]
@@ -1980,6 +1983,7 @@ pub(crate) async fn privacy_page(
         activity_setting_on,
         enrolled_device_count,
         peer_activity_sharing_enabled,
+        checklist_raw,
     ) = state
         .store
         .lock()
@@ -2015,9 +2019,16 @@ pub(crate) async fn privacy_page(
                 .ok()
                 .flatten()
                 .is_some_and(|v| v == "true");
-            (tracker, act_on, enrolled, peer_act)
+            let checklist = s
+                .get_setting(crate::hygiene_checklist::HYGIENE_CHECKLIST_SETTING)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            (tracker, act_on, enrolled, peer_act, checklist)
         })
-        .unwrap_or((false, true, 0, false));
+        .unwrap_or((false, true, 0, false, String::new()));
+    let (checklist_items, checklist_done, checklist_total) =
+        crate::hygiene_checklist::build_checklist_view(&checklist_raw);
     let activity_log_enabled = state
         .dns_handle
         .as_ref()
@@ -2044,9 +2055,51 @@ pub(crate) async fn privacy_page(
             diagnostics_enabled,
             enrolled_device_count,
             peer_activity_sharing_enabled,
+            checklist_items,
+            checklist_done,
+            checklist_total,
         },
         StatusCode::OK,
     )
+}
+
+pub(crate) async fn privacy_checklist_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(fields): Form<Vec<(String, String)>>,
+) -> Response {
+    let csrf_token = fields
+        .iter()
+        .find(|(k, _)| k == "csrf_token")
+        .map(|(_, v)| v.as_str())
+        .unwrap_or("");
+    if let Err(resp) = validate_mutation(&state, &headers, csrf_token) {
+        return resp;
+    }
+    let action = fields
+        .iter()
+        .find(|(k, _)| k == "action")
+        .map(|(_, v)| v.as_str())
+        .unwrap_or("save");
+    let serialized = if action == "reset" {
+        String::new()
+    } else {
+        let raw_csv = fields
+            .iter()
+            .filter(|(k, _)| k == "item")
+            .map(|(_, v)| v.as_str())
+            .collect::<Vec<_>>()
+            .join(",");
+        let parsed = crate::hygiene_checklist::parse_checked_ids(&raw_csv);
+        crate::hygiene_checklist::serialize_checked_ids(&parsed)
+    };
+    if let Ok(mut s) = state.store.lock() {
+        let _ = s.set_setting(
+            crate::hygiene_checklist::HYGIENE_CHECKLIST_SETTING,
+            &serialized,
+        );
+    }
+    Redirect::to("/privacy#hygiene-checklist").into_response()
 }
 
 pub(crate) async fn wizard_role_submit(
