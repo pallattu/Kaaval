@@ -1700,3 +1700,72 @@ struct KaavalMenuBarApp: App {
         }
     }
 }
+
+/// Optional FSEvents drop-zone watcher feeding coalesced changed paths without
+/// requiring restricted EndpointSecurity entitlements (`NK-1048`).
+final class DropZoneEventMonitor {
+    private var stream: FSEventStreamRef?
+    private let queue = DispatchQueue(label: "dev.pallattu.kaaval.fsevents", qos: .utility)
+    private let onPaths: ([String]) -> Void
+    private(set) var isActive: Bool = false
+
+    init(onPaths: @escaping ([String]) -> Void) {
+        self.onPaths = onPaths
+    }
+
+    func start(directories: [URL]) -> Bool {
+        stop()
+        let paths = directories.map(\.path) as CFArray
+        var context = FSEventStreamContext(
+            version: 0,
+            info: Unmanaged.passUnretained(self).toOpaque(),
+            retain: nil,
+            release: nil,
+            copyDescription: nil
+        )
+        let callback: FSEventStreamCallback = { _, info, numEvents, eventPaths, _, _ in
+            guard let info else { return }
+            let monitor = Unmanaged<DropZoneEventMonitor>.fromOpaque(info).takeUnretainedValue()
+            let cfPaths = unsafeBitCast(eventPaths, to: CFArray.self)
+            var collected: [String] = []
+            collected.reserveCapacity(numEvents)
+            for idx in 0..<numEvents {
+                if let ptr = CFArrayGetValueAtIndex(cfPaths, idx) {
+                    let s = unsafeBitCast(ptr, to: CFString.self) as String
+                    collected.append(s)
+                }
+            }
+            if !collected.isEmpty {
+                monitor.onPaths(collected)
+            }
+        }
+        let flags = FSEventStreamCreateFlags(
+            kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer | kFSEventStreamCreateFlagUseCFTypes
+        )
+        guard let created = FSEventStreamCreate(nil, callback, &context, paths, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.5, flags) else {
+            isActive = false
+            return false
+        }
+        stream = created
+        FSEventStreamSetDispatchQueue(created, queue)
+        isActive = FSEventStreamStart(created)
+        if !isActive {
+            stop()
+        }
+        return isActive
+    }
+
+    func stop() {
+        if let stream {
+            FSEventStreamStop(stream)
+            FSEventStreamInvalidate(stream)
+            FSEventStreamRelease(stream)
+            self.stream = nil
+        }
+        isActive = false
+    }
+
+    deinit {
+        stop()
+    }
+}

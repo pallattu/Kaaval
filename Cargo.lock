@@ -721,6 +721,9 @@ dependencies = [
 [[package]]
 name = "kaaval-monitor"
 version = "0.0.5"
+dependencies = [
+ "kaaval-behavior",
+]
 
 [[package]]
 name = "kaaval-policy"
