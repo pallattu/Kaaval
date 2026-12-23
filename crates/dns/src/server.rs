@@ -786,6 +786,106 @@ impl DnsHandle {
         self.state.metrics.snapshot()
     }
 
+    /// Process a raw DNS wire query through the full policy, security, rebinding, RRL,
+    /// anomaly, cache, and upstream pipeline (used by local DoT and DoH listeners, NK-1046).
+    pub async fn process_wire_query(&self, peer: SocketAddr, packet: &[u8]) -> Option<Vec<u8>> {
+        process_packet(&self.state, peer, packet, true).await
+    }
+
+    /// Serve local DNS-over-TLS (RFC 7858) on an already-bound TCP listener using `ring`.
+    pub async fn serve_dot_listener(
+        &self,
+        listener: TcpListener,
+        cert_path: &Path,
+        key_path: &Path,
+    ) -> Result<(), DnsError> {
+        let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(cert_path)
+            .map_err(|_| DnsError::InvalidConfig("failed to read DoT TLS certificate"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| DnsError::InvalidConfig("invalid PEM in DoT TLS certificate"))?;
+        if certs.is_empty() {
+            return Err(DnsError::InvalidConfig(
+                "DoT TLS certificate file contains no certificates",
+            ));
+        }
+        let key = rustls::pki_types::PrivateKeyDer::from_pem_file(key_path)
+            .map_err(|_| DnsError::InvalidConfig("failed to read DoT TLS private key"))?;
+        #[allow(deprecated)]
+        let provider = rustls::crypto::ring::default_provider();
+        let server_cfg = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .map_err(|_| DnsError::InvalidConfig("failed to configure DoT TLS protocols"))?
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .map_err(|_| DnsError::InvalidConfig("DoT TLS certificate and key do not match"))?;
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_cfg));
+        let mut shutdown_rx = self.shutdown_tx.subscribe();
+
+        loop {
+            tokio::select! {
+                _ = shutdown_rx.changed() => {
+                    if *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+                accepted = listener.accept() => {
+                    let Ok((stream, peer)) = accepted else {
+                        continue;
+                    };
+                    let acceptor = acceptor.clone();
+                    let state = Arc::clone(&self.state);
+                    tokio::spawn(async move {
+                        let Ok(mut tls) = timeout(Duration::from_secs(5), acceptor.accept(stream))
+                            .await
+                            .unwrap_or(Err(std::io::Error::new(
+                                std::io::ErrorKind::TimedOut,
+                                "tls handshake timeout",
+                            )))
+                        else {
+                            return;
+                        };
+                        let mut len_buf = [0u8; 2];
+                        loop {
+                            let read_res = timeout(
+                                Duration::from_secs(15),
+                                tls.read_exact(&mut len_buf),
+                            )
+                            .await;
+                            let Ok(Ok(_)) = read_res else {
+                                break;
+                            };
+                            let qlen = u16::from_be_bytes(len_buf) as usize;
+                            if qlen == 0 || qlen > MAX_DNS_MESSAGE_LEN {
+                                break;
+                            }
+                            let mut qbuf = vec![0u8; qlen];
+                            if timeout(Duration::from_secs(5), tls.read_exact(&mut qbuf))
+                                .await
+                                .map(|r| r.is_err())
+                                .unwrap_or(true)
+                            {
+                                break;
+                            }
+                            if let Some(resp) = process_packet(&state, peer, &qbuf, true).await {
+                                if resp.len() > MAX_DNS_MESSAGE_LEN {
+                                    break;
+                                }
+                                let rlen = (resp.len() as u16).to_be_bytes();
+                                if tls.write_all(&rlen).await.is_err()
+                                    || tls.write_all(&resp).await.is_err()
+                                    || tls.flush().await.is_err()
+                                {
+                                    break;
+                                }
+                            }
+                        }
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Signal the UDP and TCP listeners to stop gracefully.
     pub fn shutdown(&self) {
         let _ = self.shutdown_tx.send(true);
@@ -2773,5 +2873,46 @@ mod tests {
         handle.shutdown();
         let _ = srv_task.await;
         up_task.abort();
+    }
+
+    #[tokio::test]
+    async fn process_wire_query_and_dot_listener_validate_inputs() {
+        let mut cfg = DnsConfig::loopback(0, vec!["127.0.0.1:9".parse().unwrap()]);
+        cfg.per_client_qps_limit = 5;
+        let server = DnsServer::bind(cfg, PolicySnapshot::allow_all())
+            .await
+            .unwrap();
+        let handle = server.handle();
+        let mut rewrites = BTreeMap::new();
+        rewrites.insert(
+            "dot.home".to_owned(),
+            IpAddr::V4(Ipv4Addr::new(192, 0, 2, 53)),
+        );
+        handle.update_local_rewrites(rewrites);
+
+        let mut q = Message::new(42, MessageType::Query, OpCode::Query);
+        q.add_query(Query::query(
+            Name::from_ascii("dot.home.").unwrap(),
+            RecordType::A,
+        ));
+        let wire = encode_message(&q).unwrap();
+        let raw_resp = handle
+            .process_wire_query("127.0.0.1:0".parse().unwrap(), &wire)
+            .await
+            .unwrap();
+        let parsed = Message::from_bytes(&raw_resp).unwrap();
+        assert_eq!(parsed.metadata.response_code, ResponseCode::NoError);
+        assert_eq!(parsed.answers.len(), 1);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let err = handle
+            .serve_dot_listener(
+                listener,
+                Path::new("/nonexistent/cert.pem"),
+                Path::new("/nonexistent/key.pem"),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, DnsError::InvalidConfig(_)));
     }
 }

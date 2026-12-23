@@ -911,6 +911,27 @@ fn run_start(config_path: &Path) -> ExitCode {
             initial_rev
         );
 
+        let mut dot_task: Option<tokio::task::JoinHandle<()>> = None;
+        if let (Some(dot_addr), Some(cert), Some(key)) = (
+            cfg.dot_listen,
+            cfg.web_tls_cert.clone(),
+            cfg.web_tls_key.clone(),
+        ) {
+            let dot_listener = tokio::net::TcpListener::bind(dot_addr)
+                .await
+                .map_err(|e| format!("failed to bind DoT listener {dot_addr}: {e}"))?;
+            let dot_handle = handle.clone();
+            println!("DNS-over-TLS listening on tls://{dot_addr}");
+            dot_task = Some(tokio::spawn(async move {
+                if let Err(err) = dot_handle
+                    .serve_dot_listener(dot_listener, &cert, &key)
+                    .await
+                {
+                    eprintln!("DoT server error: {err}");
+                }
+            }));
+        }
+
         let ctrl_task = tokio::spawn(serve_control(control_listener, control_state));
         let dns_task = tokio::spawn(server.serve());
 
@@ -920,6 +941,9 @@ fn run_start(config_path: &Path) -> ExitCode {
             _ = tokio::signal::ctrl_c() => {
                 stop_handle.shutdown();
             }
+        }
+        if let Some(dt) = dot_task {
+            dt.abort();
         }
         ctrl_task.abort();
         if let Some(wt) = web_task {

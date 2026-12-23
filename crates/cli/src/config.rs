@@ -22,6 +22,7 @@ pub struct AppConfig {
     pub web_allow_lan: bool,
     pub web_tls_cert: Option<PathBuf>,
     pub web_tls_key: Option<PathBuf>,
+    pub dot_listen: Option<SocketAddr>,
     pub upstreams: Vec<SocketAddr>,
     pub upstream_tls_server_name: Option<String>,
     pub upstream_tls_ca: Option<PathBuf>,
@@ -61,6 +62,7 @@ impl AppConfig {
         let mut web_allow_lan = false;
         let mut web_tls_cert: Option<PathBuf> = None;
         let mut web_tls_key: Option<PathBuf> = None;
+        let mut dot_listen: Option<SocketAddr> = None;
         let mut upstreams: Vec<SocketAddr> = Vec::new();
         let mut upstream_tls_server_name: Option<String> = None;
         let mut upstream_tls_ca: Option<PathBuf> = None;
@@ -155,6 +157,14 @@ impl AppConfig {
                         )));
                     }
                     web_tls_key = Some(resolve_path(base_dir, Path::new(value)));
+                }
+                "dot_listen" => {
+                    let addr = value.parse::<SocketAddr>().map_err(|_| {
+                        ConfigError::new(format!(
+                            "line {line_no}: invalid dot_listen address '{value}'"
+                        ))
+                    })?;
+                    dot_listen = Some(addr);
                 }
                 "upstream" => {
                     let mut parsed = Vec::new();
@@ -283,6 +293,11 @@ impl AppConfig {
                 }
             }
         }
+        if dot_listen.is_some() && (web_tls_cert.is_none() || web_tls_key.is_none()) {
+            return Err(ConfigError::new(
+                "dot_listen requires both web_tls_cert and web_tls_key to be configured",
+            ));
+        }
         if upstream_tls_server_name.is_some() != upstream_tls_ca.is_some() {
             return Err(ConfigError::new(
                 "upstream_tls_server_name and upstream_tls_ca must both be set for DNS-over-TLS",
@@ -297,6 +312,7 @@ impl AppConfig {
             web_allow_lan,
             web_tls_cert,
             web_tls_key,
+            dot_listen,
             upstreams,
             upstream_tls_server_name,
             upstream_tls_ca,

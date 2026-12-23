@@ -2,6 +2,7 @@
 
 mod auth;
 mod diagnostics;
+pub mod doh;
 pub mod feed_catalog;
 pub mod https_feed;
 pub mod mdns;
@@ -895,6 +896,14 @@ pub fn build_router(state: Arc<WebState>) -> Router {
             post(routes_v2::delete_schedule_submit),
         )
         .route("/guide", get(routes_v2::guide_page))
+        .route(
+            "/guide/apple-dns.mobileconfig",
+            get(doh::mobileconfig_download_handler),
+        )
+        .route(
+            "/dns-query",
+            get(doh::doh_get_handler).post(doh::doh_post_handler),
+        )
         .route("/endpoint", get(routes_v2::endpoint_page))
         .route("/endpoint/scan", post(routes_v2::endpoint_scan_submit))
         .route(
