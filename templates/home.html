@@ -44,6 +44,33 @@
   </p>
 </section>
 
+<section class="panel" aria-labelledby="link-check-heading">
+  <h2 id="link-check-heading">Is this link safe? (local check)</h2>
+  <p class="hint">Paste a suspicious URL or domain from a text message, email, or QR code. Kaaval checks it strictly against local threat lists and lookalike patterns without fetching or visiting the site.</p>
+  <form class="inline-row" method="get" action="/">
+    <div class="field">
+      <label for="check_link">URL or domain</label>
+      <input id="check_link" name="check_link" type="text" value="{{ check_link_input }}" placeholder="example.com or https://..." maxlength="2048">
+    </div>
+    <button class="btn btn-primary btn-sm" type="submit">Check link</button>
+    {% if !check_link_input.is_empty() %}
+    <a class="btn btn-secondary btn-sm" href="/">Clear</a>
+    {% endif %}
+  </form>
+  {% if let Some(label) = link_check_label %}
+  <div class="notice spacer-top {% if link_check_verdict_kind == "block" %}notice-error{% else %}notice-warn{% endif %}" role="status">
+    <strong>{{ label }}</strong>: {{ link_check_summary }}
+    {% if !link_check_signals.is_empty() %}
+    <ul>
+      {% for sig in link_check_signals %}
+      <li>{{ sig }}</li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </div>
+  {% endif %}
+</section>
+
 <div class="capability-grid" aria-label="Core capabilities">
   <section class="capability-card">
     <div class="capability-card-head">

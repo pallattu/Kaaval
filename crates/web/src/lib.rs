@@ -5,6 +5,7 @@ mod diagnostics;
 pub mod doh;
 pub mod feed_catalog;
 pub mod https_feed;
+pub mod link_check;
 pub mod mdns;
 pub mod mobile_api;
 pub mod passkeys;

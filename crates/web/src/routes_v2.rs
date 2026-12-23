@@ -2341,6 +2341,12 @@ struct HomeTemplate {
     profiles: Vec<HomeProfileCard>,
     // Recommendations (NK-722)
     recommendations: Vec<HomeRecommendation>,
+    // Local link checker (NK-1067)
+    check_link_input: String,
+    link_check_label: Option<&'static str>,
+    link_check_verdict_kind: &'static str,
+    link_check_summary: String,
+    link_check_signals: Vec<String>,
 }
 
 struct GroupToggleRow {
@@ -2618,7 +2624,17 @@ pub(crate) struct TimezoneForm {
     utc_offset_secs: i32,
 }
 
-pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: HeaderMap) -> Response {
+#[derive(serde::Deserialize, Default)]
+pub(crate) struct HomeQuery {
+    #[serde(default)]
+    check_link: Option<String>,
+}
+
+pub(crate) async fn home_page(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Query(query): Query<HomeQuery>,
+) -> Response {
     if !state.is_configured() {
         return Redirect::to("/setup").into_response();
     }
@@ -3021,6 +3037,31 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
             .unwrap_or_default();
         evaluate_tracker_pack_status(&feeds, &lists, now_unix)
     };
+    let check_link_input = query.check_link.unwrap_or_default().trim().to_owned();
+    let (link_check_label, link_check_verdict_kind, link_check_summary, link_check_signals) =
+        if check_link_input.is_empty() {
+            (None, "", String::new(), Vec::new())
+        } else {
+            let active_guard = state.lists.lock().ok();
+            let active_refs: Vec<&kaaval_policy::lists::ValidatedList> = active_guard
+                .as_ref()
+                .map(|m| m.values().filter_map(|ml| ml.active()).collect())
+                .unwrap_or_default();
+            let result =
+                crate::link_check::evaluate_link_locally(&check_link_input, &active_refs, &[]);
+            let kind = match result.verdict {
+                crate::link_check::LinkVerdict::BlockedByLocalList => "block",
+                crate::link_check::LinkVerdict::SuspiciousLookalike => "warn",
+                crate::link_check::LinkVerdict::UnknownNotGuaranteedSafe => "unknown",
+                crate::link_check::LinkVerdict::InvalidInput => "warn",
+            };
+            (
+                Some(result.verdict.display_label()),
+                kind,
+                result.summary,
+                result.signals,
+            )
+        };
     render_html(
         HomeTemplate {
             title: "Home",
@@ -3069,6 +3110,11 @@ pub(crate) async fn home_page(State(state): State<Arc<WebState>>, headers: Heade
             blocked_pct,
             profiles,
             recommendations,
+            check_link_input,
+            link_check_label,
+            link_check_verdict_kind,
+            link_check_summary,
+            link_check_signals,
         },
         StatusCode::OK,
     )
