@@ -21,6 +21,16 @@ Kaaval does not run a required cloud relay or account service. If you want to ma
 
 Once the tunnel is active, the mobile app reaches your home Kaaval host over its pinned TLS fingerprint just like on home Wi-Fi. Never expose the Kaaval dashboard port directly to the public internet via router port forwarding.
 
+### Self-hosted WireGuard split-DNS and Linux gateway enforcement (`NK-1051`)
+
+To keep only DNS queries routed back to your home Kaaval resolver without sending all phone traffic through your home connection, `kaaval-firewall::wireguard::WireGuardSplitDnsConfig` renders a minimal WireGuard client profile:
+
+- Sets `DNS = <kaaval_dns_ip>` and `AllowedIPs = <kaaval_dns_ip>/32` (or `/128` for IPv6).
+- Emits `<CLIENT_PRIVATE_KEY>` when no private key is supplied so secrets never need to be stored or logged.
+- Accepts only private, CGNAT, or ULA tunnel addresses and validates WireGuard base64 keys and endpoint hosts.
+
+On Linux gateway deployments, `kaaval-firewall::gateway::GatewayController` manages a scoped `inet kaaval_gateway` `nftables` table (never running `flush ruleset` and never modifying the `input` chain) with optional port 53 LAN redirection (exempting Kaaval's own LAN IP), optional forwarded port 853 DoT blocking, expiring per-device quarantine sets, and automatic rollback if a post-change health check fails.
+
 ## Optional phone DNS protection away from home
 
 The companion app does not run a local DNS server on your phone. To use encrypted DNS while on cellular or public Wi-Fi:

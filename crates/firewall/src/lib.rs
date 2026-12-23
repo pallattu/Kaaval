@@ -5,8 +5,10 @@
 
 pub mod budgets;
 pub mod detection;
+pub mod gateway;
 pub mod policies;
 pub mod usage;
+pub mod wireguard;
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -158,6 +160,8 @@ impl FirewallTransaction {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FirewallError {
     InvalidInterface(String),
+    InvalidPort(u16),
+    ExecutorFailed(String),
     HealthCheckFailed,
 }
 
@@ -165,6 +169,8 @@ impl fmt::Display for FirewallError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidInterface(msg) => write!(f, "invalid network interface: {msg}"),
+            Self::InvalidPort(port) => write!(f, "invalid port: {port}"),
+            Self::ExecutorFailed(msg) => write!(f, "nftables command failed: {msg}"),
             Self::HealthCheckFailed => {
                 f.write_str("post-change health check failed; previous ruleset restored")
             }
@@ -174,7 +180,7 @@ impl fmt::Display for FirewallError {
 
 impl std::error::Error for FirewallError {}
 
-fn validate_iface(name: &str) -> Result<(), FirewallError> {
+pub(crate) fn validate_iface(name: &str) -> Result<(), FirewallError> {
     if name.is_empty() || name.len() > 15 {
         return Err(FirewallError::InvalidInterface(format!(
             "'{name}' must be 1 to 15 characters"
