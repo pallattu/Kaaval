@@ -6,6 +6,7 @@
 pub mod audit;
 pub mod dep_context;
 pub mod feed_bundle;
+pub mod symbol_index;
 
 use std::fmt::Write as _;
 

@@ -89,3 +89,23 @@ python3 scripts/build_audit_feed.py \
 ```
 
 The builder reads only the specified local snapshot (matching `https://kaaval.pallattu.dev/api/v1/advisories.json`), computes SHA-256 over the generated `advisories.tsv`, and atomically writes `advisories.tsv` and `manifest.json` via temporary files.
+
+## CVE-to-symbol mapping index (`KVSIM1`, `NK-1054`)
+
+Optional offline symbol reachability mappings are stored in a versioned `KVSIM1` file (for example `symbols.kvsim` alongside `symbols.kvsim.sha256`). When function-level data is unavailable for an advisory, consumers fall back explicitly to `module_only` reachability instead of assuming safety.
+
+```text
+KVSIM1
+schema=1.0.0
+generated_at_unix=1800000000
+map	<advisory_id>	<ecosystem>	<package>	<function_symbol|module_only>	<module_path>	<symbols_csv_or_->	<osv_imports|fix_commit_diff|curated_manual>
+```
+
+Build a local index offline from OSV JSON records and/or unified fix diffs:
+
+```sh
+python3 scripts/build_symbol_index.py \
+  --osv ./osv-record.json \
+  --diff CVE-2026-2020:PyPI:util-pkg:./fix.diff \
+  --out ./target/audit-feed-cache/symbols.kvsim
+```
