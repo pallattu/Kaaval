@@ -1726,6 +1726,38 @@ pre code {
   border-color: var(--brand);
 }
 
+.subnav-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-block-end: 1.25rem;
+}
+
+.subnav-tab {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.45rem 0.95rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-muted);
+  color: var(--text-sec);
+  font: inherit;
+  font-size: 0.88rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.subnav-tab:hover {
+  color: var(--text);
+  border-color: var(--brand);
+}
+
+.subnav-tab[aria-current="page"] {
+  background: var(--brand);
+  color: var(--brand-text);
+  border-color: var(--brand);
+}
+
 .empty-state {
   padding: 2rem;
   border: 1px dashed var(--border);

@@ -50,8 +50,7 @@
         <ul id="site-menu" class="site-menu" popover="auto">
           <li><a href="/">Home</a></li>
           <li><a href="/radar/">Threat Radar</a></li>
-          <li><a href="/cve/">Vulnerabilities</a></li>
-          <li><a href="/supply-chain/" aria-current="page">Supply Chain</a></li>
+          <li><a href="/cve/" aria-current="page">Vulnerabilities</a></li>
           <li><a href="/ai-security/">AI Security</a></li>
           <li><a href="/research/">Research</a></li>
           <li><a href="/products/">Products</a></li>
@@ -76,6 +75,10 @@
 
     <section class="section">
       <div class="container">
+        <nav class="subnav-tabs" aria-label="Vulnerabilities sections">
+          <a class="subnav-tab" href="/cve/">Advisories &amp; CVEs</a>
+          <a class="subnav-tab" href="/supply-chain/" aria-current="page">Supply Chain &amp; Packages</a>
+        </nav>
         <form id="pkg-lookup-form" class="watchlist-form" role="search" aria-label="Package version lookup">
           <div class="filter-field">
             <label for="pkg-eco">Ecosystem</label>

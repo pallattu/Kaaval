@@ -19,7 +19,6 @@ REQUIRED_NAV = [
     "Home",
     "Threat Radar",
     "Vulnerabilities",
-    "Supply Chain",
     "AI Security",
     "Research",
     "Products",
@@ -121,6 +120,14 @@ def main() -> None:
                 ok = candidate.is_file()
             if not ok:
                 fail(f"{rel}: broken internal link {href}")
+
+    # Vulnerabilities and Supply Chain share the sub-nav tabs and active primary nav item.
+    for sub_rel in ["cve/index.html", "supply-chain/index.html"]:
+        sub_text = (SITE / sub_rel).read_text(encoding="utf-8")
+        if '<nav class="subnav-tabs"' not in sub_text:
+            fail(f"{sub_rel}: missing Vulnerabilities sub-nav tabs")
+        if 'href="/cve/" aria-current="page"' not in sub_text:
+            fail(f"{sub_rel}: primary nav must highlight Vulnerabilities")
 
     # Watchlist must have noindex.
     wl_text = (SITE / "radar" / "watchlist" / "index.html").read_text(encoding="utf-8")

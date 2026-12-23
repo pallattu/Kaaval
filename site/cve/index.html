@@ -51,7 +51,6 @@
           <li><a href="/">Home</a></li>
           <li><a href="/radar/">Threat Radar</a></li>
           <li><a href="/cve/" aria-current="page">Vulnerabilities</a></li>
-          <li><a href="/supply-chain/">Supply Chain</a></li>
           <li><a href="/ai-security/">AI Security</a></li>
           <li><a href="/research/">Research</a></li>
           <li><a href="/products/">Products</a></li>
@@ -77,6 +76,10 @@
 
     <section class="section" aria-label="Search and results">
       <div class="container">
+        <nav class="subnav-tabs" aria-label="Vulnerabilities sections">
+          <a class="subnav-tab" href="/cve/" aria-current="page">Advisories &amp; CVEs</a>
+          <a class="subnav-tab" href="/supply-chain/">Supply Chain &amp; Packages</a>
+        </nav>
         <form id="cve-search-form" class="filter-bar" role="search">
           <div class="filter-field">
             <label for="f-q">Query (ID, alias, package, version)</label>

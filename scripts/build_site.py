@@ -21,7 +21,6 @@ NAV_ITEMS = [
     ("home_nav", "Home", "/"),
     ("radar", "Threat Radar", "/radar/"),
     ("cve", "Vulnerabilities", "/cve/"),
-    ("supply-chain", "Supply Chain", "/supply-chain/"),
     ("ai-security", "AI Security", "/ai-security/"),
     ("research", "Research", "/research/"),
     ("products", "Products", "/products/"),
@@ -459,6 +458,7 @@ def page_cve_index() -> str:
 
     <section class="section" aria-label="Search and results">
       <div class="container">
+{render_vuln_tabs("cve")}
         <form id="cve-search-form" class="filter-bar" role="search">
           <div class="filter-field">
             <label for="f-q">Query (ID, alias, package, version)</label>
@@ -536,6 +536,17 @@ def page_cve_index() -> str:
         <div class="advisory-list" data-cve-results></div>
       </div>
     </section>"""
+
+
+def render_vuln_tabs(active: str) -> str:
+    cve_current = ' aria-current="page"' if active == "cve" else ""
+    sc_current = ' aria-current="page"' if active == "supply-chain" else ""
+    return (
+        '        <nav class="subnav-tabs" aria-label="Vulnerabilities sections">\n'
+        f'          <a class="subnav-tab" href="/cve/"{cve_current}>Advisories &amp; CVEs</a>\n'
+        f'          <a class="subnav-tab" href="/supply-chain/"{sc_current}>Supply Chain &amp; Packages</a>\n'
+        "        </nav>"
+    )
 
 
 def catalog_notice(catalog: dict) -> str:
@@ -685,6 +696,7 @@ def page_supply_chain() -> str:
 
     <section class="section">
       <div class="container">
+{render_vuln_tabs("supply-chain")}
         <form id="pkg-lookup-form" class="watchlist-form" role="search" aria-label="Package version lookup">
           <div class="filter-field">
             <label for="pkg-eco">Ecosystem</label>
@@ -1125,7 +1137,7 @@ def main() -> None:
         ("radar/index.html", "/radar/", "radar", "Threat Radar | Kaaval", "Public vulnerability overview showing critical CVEs, CISA KEV status, malicious packages, AI alerts, and source freshness.", page_radar(), False, True),
         ("radar/watchlist/index.html", "/radar/watchlist/", "radar", "Local Watchlist | Kaaval Threat Radar", "Follow technologies and versions locally in your browser without an account.", page_watchlist(), True, True),
         ("cve/index.html", "/cve/", "cve", "Vulnerabilities & Advisory Search | Kaaval", "Search deduplicated CVE, GHSA, and OSV advisories by ID, package, version, ecosystem, severity, and fix status.", page_cve_index(), False, True),
-        ("supply-chain/index.html", "/supply-chain/", "supply-chain", "Supply Chain & Package Lookup | Kaaval", "Check npm, PyPI, Maven, and Rust crates for malicious packages and vulnerable releases.", page_supply_chain(), False, True),
+        ("supply-chain/index.html", "/supply-chain/", "cve", "Supply Chain & Package Lookup | Kaaval", "Check npm, PyPI, Maven, and Rust crates for malicious packages and vulnerable releases.", page_supply_chain(), False, True),
         ("ai-security/index.html", "/ai-security/", "ai-security", "AI Agent Security | Kaaval", "Track advisories and safe configuration guidance for coding agents, MCP servers, plugins, and skills.", page_ai_security(), False, True),
         ("research/index.html", "/research/", "research", "Research & Coordinated Disclosure | Kaaval", "Kaaval incident reviews, editorial policy, and private vulnerability reporting guidance.", page_research(), False, False),
         ("products/index.html", "/products/", "products", "Products | Kaaval", "Explore Kaaval Home, Threat Radar, and planned endpoint and mobile capabilities.", page_products(), False, False),
