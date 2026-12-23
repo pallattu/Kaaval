@@ -24,6 +24,10 @@ pub const RECOVERY_MAX_FAILURES: u32 = 5;
 pub const RECOVERY_LOCKOUT_SECS: i64 = 15 * 60;
 pub const LOGIN_MAX_FAILURES: u32 = 5;
 pub const LOGIN_LOCKOUT_SECS: i64 = 15 * 60;
+/// Sliding idle session timeout (2 hours of inactivity).
+pub const DEFAULT_SESSION_IDLE_TTL: Duration = Duration::from_secs(2 * 60 * 60);
+/// Recent authentication window required for high-risk admin actions (15 minutes).
+pub const RECENT_AUTH_WINDOW: Duration = Duration::from_secs(15 * 60);
 
 /// Generate a 256-bit cryptographically random hex token using the OS RNG.
 pub fn random_token_hex() -> String {
@@ -61,6 +65,7 @@ pub struct PersistedSession {
     pub token_hash: String,
     pub csrf_token: String,
     pub expires_at_unix: i64,
+    pub created_at_unix: i64,
 }
 
 /// Compute the SHA-256 hex digest of a session cookie token (raw tokens are never stored).
@@ -68,13 +73,13 @@ pub fn hash_session_token(token: &str) -> String {
     kaaval_signatures::sha256_hex(token.as_bytes())
 }
 
-/// Serialize unexpired persisted sessions as TSV (`<sha256_hex>\t<csrf_token>\t<expires_unix>`).
+/// Serialize unexpired persisted sessions as TSV (`<sha256_hex>\t<csrf_token>\t<expires_unix>\t<created_unix>`).
 pub fn serialize_persisted_sessions(entries: &[PersistedSession]) -> String {
     let mut out = String::new();
     for e in entries {
         out.push_str(&format!(
-            "{}\t{}\t{}\n",
-            e.token_hash, e.csrf_token, e.expires_at_unix
+            "{}\t{}\t{}\t{}\n",
+            e.token_hash, e.csrf_token, e.expires_at_unix, e.created_at_unix
         ));
     }
     out
@@ -85,11 +90,15 @@ pub fn deserialize_persisted_sessions(raw: &str, now_unix: i64) -> Vec<Persisted
     let mut out = Vec::new();
     for line in raw.lines() {
         let mut parts = line.split('\t');
-        let (Some(token_hash), Some(csrf_token), Some(exp_raw), None) =
-            (parts.next(), parts.next(), parts.next(), parts.next())
+        let (Some(token_hash), Some(csrf_token), Some(exp_raw)) =
+            (parts.next(), parts.next(), parts.next())
         else {
             continue;
         };
+        let created_raw = parts.next();
+        if parts.next().is_some() {
+            continue;
+        }
         if token_hash.len() != 64
             || !token_hash.bytes().all(|b| b.is_ascii_hexdigit())
             || csrf_token.is_empty()
@@ -99,11 +108,13 @@ pub fn deserialize_persisted_sessions(raw: &str, now_unix: i64) -> Vec<Persisted
         let Ok(expires_at_unix) = exp_raw.parse::<i64>() else {
             continue;
         };
+        let created_at_unix = created_raw.and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
         if expires_at_unix > now_unix {
             out.push(PersistedSession {
                 token_hash: token_hash.to_owned(),
                 csrf_token: csrf_token.to_owned(),
                 expires_at_unix,
+                created_at_unix,
             });
         }
     }
@@ -115,12 +126,23 @@ pub fn deserialize_persisted_sessions(raw: &str, now_unix: i64) -> Vec<Persisted
 pub struct Session {
     pub id: String,
     pub csrf_token: String,
+    pub created_at: Instant,
+    pub last_seen: Instant,
     pub expires_at: Instant,
+    pub step_up_valid: bool,
+}
+
+impl Session {
+    /// True when the user authenticated within `window` of `now` (step-up check).
+    pub fn is_recently_authenticated(&self, now: Instant, window: Duration) -> bool {
+        self.step_up_valid && now.saturating_duration_since(self.created_at) < window
+    }
 }
 
 /// In-memory expiring session store backed by an injectable [`Clock`].
 pub struct SessionStore {
     ttl: Duration,
+    idle_ttl: Duration,
     sessions: HashMap<String, Session>,
 }
 
@@ -128,8 +150,14 @@ impl SessionStore {
     pub fn new(ttl: Duration) -> Self {
         Self {
             ttl,
+            idle_ttl: DEFAULT_SESSION_IDLE_TTL.min(ttl),
             sessions: HashMap::new(),
         }
+    }
+
+    pub fn with_idle_ttl(mut self, idle_ttl: Duration) -> Self {
+        self.idle_ttl = idle_ttl;
+        self
     }
 
     /// Create a new authenticated session with random 256-bit session and CSRF tokens.
@@ -140,20 +168,28 @@ impl SessionStore {
         let session = Session {
             id: id.clone(),
             csrf_token,
+            created_at: now,
+            last_seen: now,
             expires_at: now + self.ttl,
+            step_up_valid: true,
         };
         self.sessions.insert(id, session.clone());
         session
     }
 
-    /// Return the session if present and unexpired; remove it otherwise.
+    /// Return the session if present and within both absolute and idle TTLs; refresh `last_seen`.
     pub fn get(&mut self, id: &str, now: Instant) -> Option<Session> {
-        let expired = now >= self.sessions.get(id)?.expires_at;
+        let expired = {
+            let s = self.sessions.get(id)?;
+            now >= s.expires_at || now.saturating_duration_since(s.last_seen) >= self.idle_ttl
+        };
         if expired {
             self.sessions.remove(id);
             return None;
         }
-        self.sessions.get(id).cloned()
+        let s = self.sessions.get_mut(id)?;
+        s.last_seen = now;
+        Some(s.clone())
     }
 
     /// Explicitly destroy a session (sign-out).
@@ -167,7 +203,10 @@ impl SessionStore {
     }
 
     pub fn prune_expired(&mut self, now: Instant) {
-        self.sessions.retain(|_, s| now < s.expires_at);
+        let idle_ttl = self.idle_ttl;
+        self.sessions.retain(|_, s| {
+            now < s.expires_at && now.saturating_duration_since(s.last_seen) < idle_ttl
+        });
     }
 
     pub fn len(&self) -> usize {
@@ -183,12 +222,22 @@ impl SessionStore {
     }
 
     /// Re-hydrate a session validated from persistent hashed storage after a restart.
-    pub fn restore(&mut self, id: String, csrf_token: String, now: Instant, remaining: Duration) {
+    pub fn restore(
+        &mut self,
+        id: String,
+        csrf_token: String,
+        now: Instant,
+        remaining: Duration,
+        step_up_valid: bool,
+    ) {
         self.prune_expired(now);
         let session = Session {
             id: id.clone(),
             csrf_token,
+            created_at: now,
+            last_seen: now,
             expires_at: now + remaining,
+            step_up_valid,
         };
         self.sessions.insert(id, session);
     }

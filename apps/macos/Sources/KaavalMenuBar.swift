@@ -35,18 +35,35 @@ enum DeviceAuthHelper {
         SecItemDelete(query as CFDictionary)
         var attrs = query
         attrs[kSecValueData as String] = data
+        var acError: Unmanaged<CFError>?
+        if let access = SecAccessControlCreateWithFlags(
+            kCFAllocatorDefault,
+            kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+            .userPresence,
+            &acError
+        ) {
+            var aclAttrs = attrs
+            aclAttrs[kSecAttrAccessControl as String] = access
+            if SecItemAdd(aclAttrs as CFDictionary, nil) == errSecSuccess {
+                return true
+            }
+        }
+        // Fallback for ad-hoc local builds lacking Keychain access-control entitlements.
         attrs[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         return SecItemAdd(attrs as CFDictionary, nil) == errSecSuccess
     }
 
-    static func loadPassword() -> String? {
-        let query: [String: Any] = [
+    static func loadPassword(context: LAContext? = nil) -> String? {
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
+        if let context {
+            query[kSecUseAuthenticationContext as String] = context
+        }
         var result: AnyObject?
         guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
               let data = result as? Data else {
@@ -64,7 +81,7 @@ enum DeviceAuthHelper {
         SecItemDelete(query as CFDictionary)
     }
 
-    static func authenticate(reason: String, completion: @escaping (Bool) -> Void) {
+    static func authenticateContext(reason: String, completion: @escaping (LAContext?) -> Void) {
         let ctx = LAContext()
         var error: NSError?
         // Prefer Touch ID biometrics first; fall back to Mac login password only if unavailable.
@@ -72,12 +89,12 @@ enum DeviceAuthHelper {
             ? .deviceOwnerAuthenticationWithBiometrics
             : .deviceOwnerAuthentication
         if policy == .deviceOwnerAuthentication && !ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) {
-            DispatchQueue.main.async { completion(false) }
+            DispatchQueue.main.async { completion(nil) }
             return
         }
         ctx.evaluatePolicy(policy, localizedReason: reason) { ok, evalError in
             if ok {
-                DispatchQueue.main.async { completion(true) }
+                DispatchQueue.main.async { completion(ctx) }
                 return
             }
             if policy == .deviceOwnerAuthenticationWithBiometrics,
@@ -85,11 +102,17 @@ enum DeviceAuthHelper {
                laErr.code == .userFallback {
                 let fallbackCtx = LAContext()
                 fallbackCtx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { fOk, _ in
-                    DispatchQueue.main.async { completion(fOk) }
+                    DispatchQueue.main.async { completion(fOk ? fallbackCtx : nil) }
                 }
                 return
             }
-            DispatchQueue.main.async { completion(false) }
+            DispatchQueue.main.async { completion(nil) }
+        }
+    }
+
+    static func authenticate(reason: String, completion: @escaping (Bool) -> Void) {
+        authenticateContext(reason: reason) { ctx in
+            completion(ctx != nil)
         }
     }
 }
@@ -915,8 +938,8 @@ final class DashboardWindowController: NSObject, WKNavigationDelegate {
             }
             return
         }
-        DeviceAuthHelper.authenticate(reason: "Sign in to Kaaval Dashboard") { [weak self] ok in
-            guard ok, let self, let password = DeviceAuthHelper.loadPassword() else { return }
+        DeviceAuthHelper.authenticateContext(reason: "Sign in to Kaaval Dashboard") { [weak self] ctx in
+            guard let ctx, let self, let password = DeviceAuthHelper.loadPassword(context: ctx) else { return }
             self.fillAndSubmitLogin(password: password)
         }
     }

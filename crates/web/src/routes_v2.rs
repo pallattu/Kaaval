@@ -7844,7 +7844,7 @@ pub(crate) async fn backup_restore_submit(
     headers: HeaderMap,
     Form(form): Form<BackupRestoreForm>,
 ) -> Response {
-    let _session = match validate_mutation(&state, &headers, &form.csrf_token) {
+    let _session = match crate::validate_recent_mutation(&state, &headers, &form.csrf_token) {
         Ok(s) => s,
         Err(resp) => return resp,
     };

@@ -39,7 +39,8 @@ pub use auth::{
     clear_session_cookie_header, constant_time_eq, extract_session_cookie, hash_password,
     hash_session_token, is_allowed_host, origin_matches_host, random_token_hex,
     sec_fetch_site_allowed, session_cookie_header, verify_password, Session, SessionStore,
-    ADMIN_HASH_SETTING, MIN_PASSWORD_LEN, SESSION_COOKIE_NAME,
+    ADMIN_HASH_SETTING, DEFAULT_SESSION_IDLE_TTL, MIN_PASSWORD_LEN, RECENT_AUTH_WINDOW,
+    SESSION_COOKIE_NAME,
 };
 pub use diagnostics::{DiagnosticEvent, DiagnosticsStore, MAX_RETENTION_DAYS};
 pub use routes_v2::{
@@ -51,7 +52,7 @@ pub use tls::{load_tls_config, serve_tls_listener};
 /// Embedded stylesheet served without external CDNs, fonts, or JS toolchains.
 const DASHBOARD_CSS: &str = include_str!("../../../assets/dashboard.css");
 
-/// Default session lifetime (2 hours).
+/// Default absolute session lifetime (7 days, paired with a 2-hour sliding idle timeout).
 pub const DEFAULT_SESSION_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// Default loopback bind port for the local admin dashboard.
@@ -598,6 +599,7 @@ impl WebState {
                 token_hash,
                 csrf_token: session.csrf_token.clone(),
                 expires_at_unix: now_unix.saturating_add(ttl_secs),
+                created_at_unix: now_unix,
             });
             // Bound retained sessions to prevent unbounded growth.
             if entries.len() > 20 {
@@ -1072,8 +1074,17 @@ fn current_session(state: &WebState, headers: &HeaderMap) -> Option<Session> {
         return None;
     }
     let remaining = Duration::from_secs(remaining_secs as u64);
+    let step_up_valid = found.created_at_unix > 0
+        && now_unix.saturating_sub(found.created_at_unix)
+            < auth::RECENT_AUTH_WINDOW.as_secs() as i64;
     if let Ok(mut sessions) = state.sessions.lock() {
-        sessions.restore(token.clone(), found.csrf_token.clone(), now, remaining);
+        sessions.restore(
+            token.clone(),
+            found.csrf_token.clone(),
+            now,
+            remaining,
+            step_up_valid,
+        );
         return sessions.get(&token, now);
     }
     None
@@ -1094,6 +1105,23 @@ fn validate_mutation(
     };
     if !constant_time_eq(session.csrf_token.as_bytes(), submitted_csrf.as_bytes()) {
         return Err((StatusCode::FORBIDDEN, "Invalid CSRF token.").into_response());
+    }
+    Ok(session)
+}
+
+/// Validate a high-risk administrative mutation requiring a recent sign-in (step-up window).
+fn validate_recent_mutation(
+    state: &WebState,
+    headers: &HeaderMap,
+    submitted_csrf: &str,
+) -> Result<Session, Response> {
+    let session = validate_mutation(state, headers, submitted_csrf)?;
+    if !session.is_recently_authenticated(state.clock.now(), auth::RECENT_AUTH_WINDOW) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Please sign in again to perform this sensitive action.",
+        )
+            .into_response());
     }
     Ok(session)
 }
@@ -1749,7 +1777,7 @@ async fn recovery_code_generate_submit(
     headers: HeaderMap,
     Form(form): Form<CsrfForm>,
 ) -> Response {
-    if let Err(resp) = validate_mutation(&state, &headers, &form.csrf_token) {
+    if let Err(resp) = validate_recent_mutation(&state, &headers, &form.csrf_token) {
         return resp;
     }
     let code = auth::generate_recovery_code();
@@ -1797,7 +1825,7 @@ async fn recovery_code_revoke_submit(
     headers: HeaderMap,
     Form(form): Form<CsrfForm>,
 ) -> Response {
-    if let Err(resp) = validate_mutation(&state, &headers, &form.csrf_token) {
+    if let Err(resp) = validate_recent_mutation(&state, &headers, &form.csrf_token) {
         return resp;
     }
     if let Ok(mut store) = state.store.lock() {
@@ -2719,7 +2747,7 @@ async fn enroll_revoke_submit(
     headers: HeaderMap,
     Form(form): Form<EnrollRevokeForm>,
 ) -> Response {
-    let session = match validate_mutation(&state, &headers, &form.csrf_token) {
+    let session = match validate_recent_mutation(&state, &headers, &form.csrf_token) {
         Ok(s) => s,
         Err(resp) => return resp,
     };
@@ -2793,7 +2821,7 @@ async fn mobile_pair_revoke_submit(
     headers: HeaderMap,
     Form(form): Form<MobilePairRevokeForm>,
 ) -> Response {
-    let session = match validate_mutation(&state, &headers, &form.csrf_token) {
+    let session = match validate_recent_mutation(&state, &headers, &form.csrf_token) {
         Ok(s) => s,
         Err(resp) => return resp,
     };
@@ -7311,5 +7339,120 @@ mod tests {
             "{lan_ok}"
         );
         s_tls.abort();
+    }
+
+    #[tokio::test]
+    async fn session_idle_timeout_absolute_cap_and_step_up_enforcement() {
+        let clock = Arc::new(ManualClock::new());
+        let store = Store::open_in_memory().unwrap();
+        let state = Arc::new(WebState::with_dependencies(
+            store,
+            DEFAULT_SESSION_TTL,
+            false,
+            clock.clone(),
+            None,
+        ));
+        state.reset_admin_password("valid-admin-pass-123").unwrap();
+        let app = build_router(Arc::clone(&state));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let session = state.sessions.lock().unwrap().create(clock.now());
+        let cookie = format!("{}={}", auth::SESSION_COOKIE_NAME, session.id);
+        let csrf = session.csrf_token;
+
+        // Fresh session: sensitive recovery-code generation succeeds.
+        let body = format!("csrf_token={csrf}");
+        let ok_fresh = raw_http(
+            addr,
+            &format!(
+                "POST /status/recovery-code HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        )
+        .await;
+        assert!(ok_fresh.starts_with("HTTP/1.1 200"), "{ok_fresh}");
+
+        // Advance 16 minutes: session is still valid, but high-risk actions require step-up re-auth.
+        clock.advance(Duration::from_secs(16 * 60));
+        let page_ok = raw_http(
+            addr,
+            &format!(
+                "GET / HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(page_ok.starts_with("HTTP/1.1 200"), "{page_ok}");
+
+        let step_up_denied = raw_http(
+            addr,
+            &format!(
+                "POST /status/recovery-code HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        )
+        .await;
+        assert!(
+            step_up_denied.starts_with("HTTP/1.1 403"),
+            "{step_up_denied}"
+        );
+
+        let restore_body = format!("csrf_token={csrf}&backup_path=/nonexistent.db");
+        let restore_denied = raw_http(
+            addr,
+            &format!(
+                "POST /backup/restore HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{restore_body}",
+                restore_body.len()
+            ),
+        )
+        .await;
+        assert!(
+            restore_denied.starts_with("HTTP/1.1 403"),
+            "{restore_denied}"
+        );
+
+        // Sliding idle refresh keeps session alive across 90-minute intervals.
+        clock.advance(Duration::from_secs(90 * 60));
+        let alive = raw_http(
+            addr,
+            &format!(
+                "GET / HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(alive.starts_with("HTTP/1.1 200"), "{alive}");
+
+        // 2 hours of complete inactivity expires the session.
+        clock.advance(DEFAULT_SESSION_IDLE_TTL);
+        let idle_expired = raw_http(
+            addr,
+            &format!(
+                "GET / HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(
+            idle_expired.starts_with("HTTP/1.1 303") && idle_expired.contains("/login"),
+            "{idle_expired}"
+        );
+
+        // Absolute 7-day cap expires even with continuous activity.
+        let s2 = state.sessions.lock().unwrap().create(clock.now());
+        let mut active_steps = 0usize;
+        while active_steps < 7 * 24 {
+            clock.advance(Duration::from_secs(60 * 60));
+            active_steps += 1;
+            let res = state.sessions.lock().unwrap().get(&s2.id, clock.now());
+            if active_steps < 7 * 24 {
+                assert!(res.is_some(), "should stay active at hour {active_steps}");
+            } else {
+                assert!(res.is_none(), "must expire at 7-day absolute cap");
+            }
+        }
+
+        srv.abort();
     }
 }
