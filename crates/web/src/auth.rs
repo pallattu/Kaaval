@@ -22,6 +22,8 @@ pub const SESSION_EPOCH_SETTING: &str = "dashboard_session_epoch_v1";
 pub const RECOVERY_CODE_HASH_SETTING: &str = "dashboard_recovery_code_hash_v1";
 pub const RECOVERY_MAX_FAILURES: u32 = 5;
 pub const RECOVERY_LOCKOUT_SECS: i64 = 15 * 60;
+pub const LOGIN_MAX_FAILURES: u32 = 5;
+pub const LOGIN_LOCKOUT_SECS: i64 = 15 * 60;
 
 /// Generate a 256-bit cryptographically random hex token using the OS RNG.
 pub fn random_token_hex() -> String {

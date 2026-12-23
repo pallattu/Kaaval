@@ -9,6 +9,9 @@ use std::collections::BTreeMap;
 use crate::qr::MAX_QR_PAYLOAD_BYTES;
 use crate::{constant_time_eq, ClusterError, NodeId};
 
+/// Maximum failed redemption attempts allowed before a pairing invitation is burned.
+pub const MAX_PAIRING_ATTEMPTS: u32 = 5;
+
 /// Parsed fields of a `kaaval://pair?h=<host:port>&f=<fp>&c=<code>` QR URI.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PairingUri {
@@ -33,7 +36,7 @@ fn valid_fingerprint(fp: &str) -> bool {
 
 fn valid_code(code: &str) -> bool {
     !code.is_empty()
-        && code.len() <= 24
+        && code.len() <= 32
         && code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
@@ -119,6 +122,7 @@ pub struct AdminPairingInvite {
     pub host_fingerprint: String,
     pub expires_at_unix: u64,
     pub consumed: bool,
+    pub failed_attempts: u32,
 }
 
 /// Revocable credential bound to one paired administrator device (phone or desktop).
@@ -162,11 +166,12 @@ impl AdminPairingRegistry {
     ) -> AdminPairingInvite {
         self.prune_expired_invites(now_unix);
         let invite = AdminPairingInvite {
-            code: sanitize_field(&code.into(), 24),
+            code: sanitize_field(&code.into(), 32),
             host_id,
             host_fingerprint: sanitize_field(&host_fingerprint.into(), 80),
             expires_at_unix: now_unix.saturating_add(ttl_secs),
             consumed: false,
+            failed_attempts: 0,
         };
         self.invites.push(invite.clone());
         invite
@@ -191,24 +196,37 @@ impl AdminPairingRegistry {
             .iter()
             .position(|i| constant_time_eq(i.code.as_bytes(), supplied_code.as_bytes()))
         else {
+            // Burn active invites after repeated wrong code guesses to block brute force.
+            for inv in &mut self.invites {
+                if !inv.consumed && now_unix < inv.expires_at_unix {
+                    inv.failed_attempts = inv.failed_attempts.saturating_add(1);
+                    if inv.failed_attempts >= MAX_PAIRING_ATTEMPTS {
+                        inv.consumed = true;
+                    }
+                }
+            }
             return Err(ClusterError::InvalidPairingCode);
         };
         let mut invite = self.invites[pos].clone();
-        let res = {
-            if invite.consumed {
-                Err(ClusterError::PairingCodeUsed)
-            } else if now_unix >= invite.expires_at_unix {
-                Err(ClusterError::PairingCodeExpired)
-            } else if !constant_time_eq(
-                invite.host_fingerprint.as_bytes(),
-                expected_host_fingerprint.as_bytes(),
-            ) {
-                Err(ClusterError::UntrustedPeer(invite.host_id.clone()))
-            } else {
-                Ok(())
+        if invite.consumed {
+            return Err(ClusterError::PairingCodeUsed);
+        }
+        if now_unix >= invite.expires_at_unix {
+            return Err(ClusterError::PairingCodeExpired);
+        }
+        if !constant_time_eq(
+            invite.host_fingerprint.as_bytes(),
+            expected_host_fingerprint.as_bytes(),
+        ) {
+            invite.failed_attempts = invite.failed_attempts.saturating_add(1);
+            if invite.failed_attempts >= MAX_PAIRING_ATTEMPTS {
+                invite.consumed = true;
             }
-        };
-        res?;
+            self.invites[pos] = invite;
+            return Err(ClusterError::UntrustedPeer(
+                self.invites[pos].host_id.clone(),
+            ));
+        }
         invite.consumed = true;
         self.invites[pos] = invite;
         let device_id = sanitize_field(&claim.device_id, 64);
@@ -321,12 +339,13 @@ impl AdminPairingRegistry {
         let mut lines = Vec::new();
         for inv in &self.invites {
             lines.push(format!(
-                "I\t{}\t{}\t{}\t{}\t{}",
-                sanitize_field(&inv.code, 24),
+                "I\t{}\t{}\t{}\t{}\t{}\t{}",
+                sanitize_field(&inv.code, 32),
                 sanitize_field(inv.host_id.as_str(), 64),
                 sanitize_field(&inv.host_fingerprint, 80),
                 inv.expires_at_unix,
                 u8::from(inv.consumed),
+                inv.failed_attempts,
             ));
         }
         for dev in self.admins.values() {
@@ -360,6 +379,24 @@ impl AdminPairingRegistry {
                         host_fingerprint: (*host_fp).to_owned(),
                         expires_at_unix,
                         consumed: *consumed == "1",
+                        failed_attempts: 0,
+                    });
+                }
+                ["I", code, host_id, host_fp, expires, consumed, failed] => {
+                    let (Ok(expires_at_unix), Ok(failed_attempts), Some(host)) = (
+                        expires.parse::<u64>(),
+                        failed.parse::<u32>(),
+                        NodeId::new(*host_id),
+                    ) else {
+                        continue;
+                    };
+                    reg.invites.push(AdminPairingInvite {
+                        code: (*code).to_owned(),
+                        host_id: host,
+                        host_fingerprint: (*host_fp).to_owned(),
+                        expires_at_unix,
+                        consumed: *consumed == "1",
+                        failed_attempts,
                     });
                 }
                 ["D", device_id, label, cred_fp, revoked] => {
@@ -398,6 +435,7 @@ mod tests {
             host_fingerprint: "sha256:host-fp-v1".to_owned(),
             expires_at_unix: 2_000,
             consumed: false,
+            failed_attempts: 0,
         };
 
         let phone1 = || PairingClaim {
@@ -499,5 +537,47 @@ mod tests {
         assert!(rev
             .find_authorized_by_credential("sha256:tok-hash-1")
             .is_none());
+    }
+
+    #[test]
+    fn burns_active_invite_after_max_failed_attempts_and_reads_legacy_rows() {
+        let host = NodeId::new("home-mac").unwrap();
+        let fp = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
+        let mut reg = AdminPairingRegistry::new();
+        reg.issue_invite("REALTOKEN2345678", host, fp, 100, 600);
+
+        let claim = || PairingClaim {
+            device_id: "phone-1".to_owned(),
+            label: "Phone".to_owned(),
+            credential_fingerprint: "hash-1".to_owned(),
+        };
+
+        for _ in 0..4 {
+            assert_eq!(
+                reg.redeem_pending_invite("WRONG", fp, claim(), 150),
+                Err(ClusterError::InvalidPairingCode)
+            );
+        }
+        // Round-trip persistence retains failed_attempts counter.
+        let mut reloaded = AdminPairingRegistry::deserialize(&reg.serialize());
+        assert_eq!(reloaded.pending_invites(150).len(), 1);
+        assert_eq!(reloaded.pending_invites(150)[0].failed_attempts, 4);
+
+        // 5th wrong guess burns the invite permanently.
+        assert_eq!(
+            reloaded.redeem_pending_invite("WRONG2", fp, claim(), 150),
+            Err(ClusterError::InvalidPairingCode)
+        );
+        assert!(reloaded.pending_invites(150).is_empty());
+        assert_eq!(
+            reloaded.redeem_pending_invite("REALTOKEN2345678", fp, claim(), 150),
+            Err(ClusterError::PairingCodeUsed)
+        );
+
+        // Legacy 6-column row remains readable with failed_attempts = 0.
+        let legacy = format!("I\tLEGACY-1\thome-mac\t{fp}\t9999\t0\n");
+        let parsed = AdminPairingRegistry::deserialize(&legacy);
+        assert_eq!(parsed.pending_invites(100).len(), 1);
+        assert_eq!(parsed.pending_invites(100)[0].failed_attempts, 0);
     }
 }

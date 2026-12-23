@@ -164,6 +164,8 @@ pub struct WebState {
     pub node_id: String,
     pub sessions: Mutex<SessionStore>,
     session_epoch: std::sync::atomic::AtomicU64,
+    login_failures: Mutex<(u32, i64)>,
+    argon2_semaphore: Arc<tokio::sync::Semaphore>,
     recovery_failures: Mutex<(u32, i64)>,
     pub diagnostics: Mutex<DiagnosticsStore>,
     pub lists: Mutex<std::collections::BTreeMap<String, kaaval_policy::lists::ManagedList>>,
@@ -346,6 +348,8 @@ impl WebState {
                     node_id: generated,
                     sessions: Mutex::new(SessionStore::new(session_ttl)),
                     session_epoch: std::sync::atomic::AtomicU64::new(initial_epoch),
+                    login_failures: Mutex::new((0, 0)),
+                    argon2_semaphore: Arc::new(tokio::sync::Semaphore::new(4)),
                     recovery_failures: Mutex::new((0, 0)),
                     diagnostics: Mutex::new(DiagnosticsStore::default()),
                     lists: Mutex::new(initial_lists),
@@ -374,6 +378,8 @@ impl WebState {
             node_id,
             sessions: Mutex::new(SessionStore::new(session_ttl)),
             session_epoch: std::sync::atomic::AtomicU64::new(initial_epoch),
+            login_failures: Mutex::new((0, 0)),
+            argon2_semaphore: Arc::new(tokio::sync::Semaphore::new(4)),
             recovery_failures: Mutex::new((0, 0)),
             diagnostics: Mutex::new(DiagnosticsStore::default()),
             lists: Mutex::new(initial_lists),
@@ -1583,6 +1589,46 @@ async fn login_submit(
     if !origin_matches_host(origin, host) {
         return (StatusCode::FORBIDDEN, "Cross-origin request rejected.").into_response();
     }
+    let host_val = host.unwrap_or("");
+    let now_unix = state.wall_clock.unix_secs();
+    if let Ok(guard) = state.login_failures.lock() {
+        if guard.1 > now_unix {
+            return render_html(
+                LoginTemplate {
+                    title: "Sign in",
+                    authenticated: false,
+                    active_nav: "",
+                    csrf_token: String::new(),
+                    passkey_host_eligible: passkeys::is_passkey_rp_host_eligible(host_val),
+                    desktop_app: is_desktop_app_request(&headers),
+                    reset_notice: None,
+                    error: Some(
+                        "Too many failed sign-in attempts. Wait 15 minutes and try again."
+                            .to_owned(),
+                    ),
+                },
+                StatusCode::TOO_MANY_REQUESTS,
+            );
+        }
+    }
+    let Ok(_permit) = state.argon2_semaphore.try_acquire() else {
+        return render_html(
+            LoginTemplate {
+                title: "Sign in",
+                authenticated: false,
+                active_nav: "",
+                csrf_token: String::new(),
+                passkey_host_eligible: passkeys::is_passkey_rp_host_eligible(host_val),
+                desktop_app: is_desktop_app_request(&headers),
+                reset_notice: None,
+                error: Some(
+                    "Too many sign-in attempts in progress. Please wait a moment and try again."
+                        .to_owned(),
+                ),
+            },
+            StatusCode::TOO_MANY_REQUESTS,
+        );
+    };
     let stored_hash = state
         .store
         .lock()
@@ -1592,7 +1638,13 @@ async fn login_submit(
         .as_deref()
         .is_some_and(|h| verify_password(&form.password, h));
     if !valid {
-        let host_val = host.unwrap_or("");
+        if let Ok(mut guard) = state.login_failures.lock() {
+            guard.0 = guard.0.saturating_add(1);
+            if guard.0 >= auth::LOGIN_MAX_FAILURES {
+                guard.1 = now_unix.saturating_add(auth::LOGIN_LOCKOUT_SECS);
+                guard.0 = 0;
+            }
+        }
         return render_html(
             LoginTemplate {
                 title: "Sign in",
@@ -1606,6 +1658,9 @@ async fn login_submit(
             },
             StatusCode::UNAUTHORIZED,
         );
+    }
+    if let Ok(mut guard) = state.login_failures.lock() {
+        *guard = (0, 0);
     }
     let now = state.clock.now();
     let session = state.sessions.lock().unwrap().create(now);
@@ -7059,5 +7114,66 @@ mod tests {
 
         srv3.abort();
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[tokio::test]
+    async fn login_locks_out_after_five_failures_and_limits_argon2_concurrency() {
+        use std::sync::atomic::{AtomicI64, Ordering};
+
+        struct ManualWall(AtomicI64);
+        impl WallClock for ManualWall {
+            fn unix_secs(&self) -> i64 {
+                self.0.load(Ordering::SeqCst)
+            }
+        }
+
+        let wall = Arc::new(ManualWall(AtomicI64::new(1_700_000_000)));
+        let store = Store::open_in_memory().unwrap();
+        let state = Arc::new(
+            WebState::new(store, DEFAULT_SESSION_TTL, false).with_wall_clock(wall.clone()),
+        );
+        state.reset_admin_password("valid-admin-pass-123").unwrap();
+        let app = build_router(Arc::clone(&state));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let post_login = |pw: &str| {
+            let body = format!("password={pw}");
+            async move {
+                raw_http(
+                    addr,
+                    &format!(
+                        "POST /login HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    ),
+                )
+                .await
+            }
+        };
+
+        for _ in 0..5 {
+            let resp = post_login("wrong-password-999").await;
+            assert!(resp.starts_with("HTTP/1.1 401"), "{resp}");
+        }
+
+        // Even the correct password is blocked during lockout without running Argon2id.
+        let locked = post_login("valid-admin-pass-123").await;
+        assert!(locked.starts_with("HTTP/1.1 429"), "{locked}");
+
+        // Advance past 15-minute lockout: login succeeds and resets the counter.
+        wall.0
+            .store(1_700_000_000 + auth::LOGIN_LOCKOUT_SECS, Ordering::SeqCst);
+        let ok = post_login("valid-admin-pass-123").await;
+        assert!(ok.starts_with("HTTP/1.1 303"), "{ok}");
+
+        // Saturate Argon2id concurrency permits -> immediate 429.
+        let _permits = state.argon2_semaphore.acquire_many(4).await.unwrap();
+        let busy = post_login("valid-admin-pass-123").await;
+        assert!(busy.starts_with("HTTP/1.1 429"), "{busy}");
+
+        srv.abort();
     }
 }

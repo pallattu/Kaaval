@@ -66,17 +66,32 @@ pub fn active_tls_fingerprint(state: &WebState) -> Option<String> {
     crate::tls::cert_sha256_fingerprint(cert_path).ok()
 }
 
+fn generate_pairing_token(len: usize) -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let mut bytes = vec![0u8; len];
+    use rand_core::RngCore as _;
+    rand_core::OsRng.fill_bytes(&mut bytes);
+    bytes
+        .iter()
+        .map(|b| ALPHABET[usize::from(*b) % ALPHABET.len()] as char)
+        .collect()
+}
+
 /// Issue a single-use pairing code and, when LAN TLS is configured, a pinned SVG QR code.
 pub(crate) fn issue_mobile_pairing_qr(state: &WebState, request_host: &str) -> IssuedPairingQr {
-    use rand_core::RngCore as _;
-    let mut bytes = [0u8; 4];
-    rand_core::OsRng.fill_bytes(&mut bytes);
-    let num = u32::from_be_bytes(bytes) % 1_000_000;
-    let code = format!("{:03}-{:03}", num / 1000, num % 1000);
+    let host_fp = active_tls_fingerprint(state);
+    let trimmed_host = request_host.trim();
+    // Use a 24-char base32 token (~120 bits entropy) when it fits the QR payload limit;
+    // fall back to 16 chars (~80 bits) only for unusually long hostnames.
+    let mut code = generate_pairing_token(24);
+    if let Some(fp) = host_fp.as_deref() {
+        if build_pairing_uri(trimmed_host, fp, &code).is_err() {
+            code = generate_pairing_token(16);
+        }
+    }
 
     let now_unix = state.wall_clock.unix_secs().max(0) as u64;
     let host_id = NodeId::new(&state.node_id).unwrap_or_else(|| NodeId::new("kaaval").unwrap());
-    let host_fp = active_tls_fingerprint(state);
     let stored_fp = host_fp.as_deref().unwrap_or("no-tls");
 
     let mut reg = load_pairing_registry(state);
@@ -84,7 +99,7 @@ pub(crate) fn issue_mobile_pairing_qr(state: &WebState, request_host: &str) -> I
     save_pairing_registry(state, &reg);
 
     let (pairing_uri, qr_svg) = match host_fp.as_deref() {
-        Some(fp) => match build_pairing_uri(request_host.trim(), fp, &code) {
+        Some(fp) => match build_pairing_uri(trimmed_host, fp, &code) {
             Ok(uri) => {
                 let svg = encode_qr(uri.as_bytes()).ok().map(|m| m.to_svg(5));
                 (Some(uri), svg)
@@ -195,6 +210,8 @@ pub(crate) async fn pair_redeem_handler(
             json_response(StatusCode::OK, body)
         }
         Err(err) => {
+            // Persist incremented failed_attempts and any burned invitations.
+            save_pairing_registry(&state, &reg);
             let (status, code) = match err {
                 ClusterError::InvalidPairingCode => (StatusCode::FORBIDDEN, "invalid_code"),
                 ClusterError::PairingCodeExpired => (StatusCode::FORBIDDEN, "expired_code"),
@@ -477,5 +494,60 @@ mod tests {
 
         let after_revoke = http_req(addr, "GET", "/api/mobile/summary", Some(&token), None).await;
         assert!(after_revoke.starts_with("HTTP/1.1 401"), "{after_revoke}");
+    }
+
+    #[tokio::test]
+    async fn pairing_invite_burns_after_five_failed_attempts_and_persists_state() {
+        let store = Store::open_in_memory().unwrap();
+        let state = Arc::new(WebState::new(store, DEFAULT_SESSION_TTL, false));
+        let app = build_router(state.clone());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let issued = issue_mobile_pairing_qr(&state, "192.168.68.51:8443");
+        assert!(issued.code.len() >= 16);
+        let fp = issued.host_fingerprint.as_deref().unwrap_or("no-tls");
+
+        for _ in 0..5 {
+            let bad = http_req(
+                addr,
+                "POST",
+                "/api/admin/pair",
+                None,
+                Some(&format!(
+                    "code=BADTOKEN12345678&device_id=evil&label=Evil&host_fingerprint={fp}"
+                )),
+            )
+            .await;
+            assert!(bad.starts_with("HTTP/1.1 403"), "{bad}");
+        }
+
+        // Real code must now be rejected because failed attempts persisted and burned it.
+        let burned = http_req(
+            addr,
+            "POST",
+            "/api/admin/pair",
+            None,
+            Some(&format!(
+                "code={}&device_id=phone-ok&label=Phone&host_fingerprint={fp}",
+                issued.code
+            )),
+        )
+        .await;
+        assert!(burned.starts_with("HTTP/1.1 403"), "{burned}");
+        assert!(burned.contains("code_already_used"), "{burned}");
+    }
+
+    #[test]
+    fn pairing_uri_with_high_entropy_token_encodes_qr() {
+        let fp = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
+        let token = generate_pairing_token(24);
+        assert_eq!(token.len(), 24);
+        let uri = build_pairing_uri("192.168.68.51:8443", fp, &token).unwrap();
+        let svg = encode_qr(uri.as_bytes()).unwrap().to_svg(5);
+        assert!(svg.contains("<svg"));
     }
 }
