@@ -48,6 +48,7 @@ def build_kvsig(
     max_hashes: int = 50_000,
     reviewed_hashes: set[str] | None = None,
     retired_hashes: set[str] | None = None,
+    expires_days: int | None = None,
 ) -> tuple[bytes, dict]:
     retired_norm = {h.strip().lower() for h in (retired_hashes or set()) if HEX64_RE.match(h.strip().lower())}
     reviewed_norm = (
@@ -93,11 +94,22 @@ def build_kvsig(
         "license": "MIT",
         "url": "https://kaaval.pallattu.dev/data/kaaval.kvsig",
     }
+    if expires_days is not None and expires_days > 0:
+        base_dt = dt.datetime.fromisoformat(updated_iso.replace("Z", "+00:00"))
+        exp_dt = base_dt + dt.timedelta(days=expires_days)
+        manifest["expires"] = exp_dt.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        manifest["expiresUnix"] = int(exp_dt.timestamp())
     return payload, manifest
 
 
 def manifest_signing_payload(manifest: dict) -> bytes:
     """Canonical payload matching kaaval_updater::UpdateManifest::signing_payload."""
+    exp_unix = manifest.get("expiresUnix")
+    if exp_unix is not None:
+        return (
+            f"kaaval-defs-v2\nformat={manifest['format']}\nrevision={manifest['revision']}\n"
+            f"sha256={manifest['sha256'].strip().lower()}\nexpires_unix={int(exp_unix)}\n"
+        ).encode("utf-8")
     return (
         f"kaaval-defs-v1\nformat={manifest['format']}\nrevision={manifest['revision']}\n"
         f"sha256={manifest['sha256'].strip().lower()}\n"
@@ -151,6 +163,7 @@ def main() -> int:
     parser.add_argument("--out-db", type=Path, required=True, help="Output KVSIG1 file path.")
     parser.add_argument("--out-manifest", type=Path, required=True, help="Output JSON manifest path.")
     parser.add_argument("--signing-key", type=Path, help="Optional Ed25519 PEM private key to sign the manifest (NK-952).")
+    parser.add_argument("--expires-days", type=int, default=7, help="Days until signed manifest expires (anti-freeze, NK-1043).")
     parser.add_argument("--now", default=None, help="Explicit UTC ISO-8601 timestamp.")
     args = parser.parse_args()
 
@@ -192,6 +205,7 @@ def main() -> int:
         max_hashes=args.max_hashes,
         reviewed_hashes=reviewed_set,
         retired_hashes=retired_set,
+        expires_days=args.expires_days,
     )
     if args.signing_key:
         pubkey_hex, sig_hex = sign_manifest_ed25519(manifest, args.signing_key)

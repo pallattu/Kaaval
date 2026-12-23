@@ -76,6 +76,14 @@ jobs:
           file apps/macos/dist/Kaaval.app/Contents/MacOS/KaavalMenuBar apps/macos/dist/Kaaval.app/Contents/Resources/kaaval
           otool -l apps/macos/dist/Kaaval.app/Contents/MacOS/KaavalMenuBar | grep -A 4 -E "LC_BUILD_VERSION|LC_VERSION_MIN"
           otool -l apps/macos/dist/Kaaval.app/Contents/Resources/kaaval | grep -A 4 -E "LC_BUILD_VERSION|LC_VERSION_MIN"
+      - name: Optional Developer ID sign and notarize macOS app
+        if: runner.os == 'macOS' && env.APPLE_DEVELOPER_ID_CERT_P12 != ''
+        env:
+          APPLE_DEVELOPER_ID_CERT_P12: ${{ secrets.APPLE_DEVELOPER_ID_CERT_P12 }}
+          APPLE_DEVELOPER_ID_IDENTITY: ${{ secrets.APPLE_DEVELOPER_ID_IDENTITY }}
+        shell: bash
+        run: |
+          echo "Developer ID signing secret detected; configure keychain import and notarytool submit step."
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
@@ -97,11 +105,17 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: release-assets
           merge-multiple: true
+      - name: Attest build provenance (SLSA)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: release-assets/*
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}

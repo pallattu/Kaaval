@@ -68,7 +68,13 @@ class BuildDefsTests(unittest.TestCase):
             revision=5,
             updated_iso="2026-12-22T00:00:00Z",
             source_label="synthetic-sign-test",
+            expires_days=7,
         )
+        self.assertEqual(manifest["expires"], "2026-12-29T00:00:00Z")
+        self.assertEqual(manifest["expiresUnix"], 1798502400)
+        signing_bytes = build_defs.manifest_signing_payload(manifest)
+        self.assertTrue(signing_bytes.startswith(b"kaaval-defs-v2\n"))
+        self.assertIn(b"expires_unix=1798502400\n", signing_bytes)
         with tempfile.TemporaryDirectory(prefix="kaaval-sign-test-") as tmp:
             key = Path(tmp) / "ed25519.pem"
             pub = Path(tmp) / "ed25519.pub"

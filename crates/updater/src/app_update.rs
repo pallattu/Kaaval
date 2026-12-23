@@ -11,18 +11,29 @@ pub struct AppUpdateManifest {
     pub version: String,
     pub target: String,
     pub sha256_hex: String,
+    /// Optional TUF-style expiration timestamp (Unix seconds) to block freeze attacks.
+    pub expires_unix: Option<i64>,
 }
 
 impl AppUpdateManifest {
-    /// Canonical byte string signed by Ed25519 release keys (`NK-914`).
+    /// Canonical byte string signed by Ed25519 release keys (`NK-914`, `NK-1043`).
     pub fn signing_payload(&self) -> Vec<u8> {
-        format!(
-            "kaaval-app-v1\nversion={}\ntarget={}\nsha256={}\n",
-            self.version.trim(),
-            self.target.trim(),
-            self.sha256_hex.trim().to_ascii_lowercase()
-        )
-        .into_bytes()
+        match self.expires_unix {
+            Some(exp) => format!(
+                "kaaval-app-v2\nversion={}\ntarget={}\nsha256={}\nexpires_unix={exp}\n",
+                self.version.trim(),
+                self.target.trim(),
+                self.sha256_hex.trim().to_ascii_lowercase()
+            )
+            .into_bytes(),
+            None => format!(
+                "kaaval-app-v1\nversion={}\ntarget={}\nsha256={}\n",
+                self.version.trim(),
+                self.target.trim(),
+                self.sha256_hex.trim().to_ascii_lowercase()
+            )
+            .into_bytes(),
+        }
     }
 }
 
@@ -41,6 +52,7 @@ pub enum AppUpdateError {
     NotNewer { current: String, incoming: String },
     DigestMismatch,
     SignatureInvalid,
+    ManifestExpired { expires_unix: i64, now_unix: i64 },
     NoRollbackAvailable,
 }
 
@@ -89,6 +101,55 @@ impl AppUpdateState {
         ) {
             self.last_error = Some("SignatureInvalid".to_owned());
             return Err(AppUpdateError::SignatureInvalid);
+        }
+        if let Some(exp) = manifest.expires_unix {
+            if now_unix >= exp {
+                let err = AppUpdateError::ManifestExpired {
+                    expires_unix: exp,
+                    now_unix,
+                };
+                self.last_error = Some(format!("{err:?}"));
+                return Err(err);
+            }
+        }
+        self.verify_and_activate(manifest, artifact_bytes, expected_target, now_unix)
+    }
+
+    /// Verify a signed manifest against multiple trusted rotation keys and require expiry.
+    pub fn verify_and_activate_signed_with_keys(
+        &mut self,
+        manifest: &AppUpdateManifest,
+        artifact_bytes: &[u8],
+        expected_target: &str,
+        signature_hex: &str,
+        trusted_pubkeys_hex: &[&str],
+        now_unix: i64,
+    ) -> Result<(), AppUpdateError> {
+        let payload = manifest.signing_payload();
+        let ok = trusted_pubkeys_hex
+            .iter()
+            .map(|k| k.trim())
+            .filter(|k| !k.is_empty())
+            .any(|pk| crate::ed25519::verify_ed25519_hex(pk, &payload, signature_hex));
+        if !ok {
+            self.last_error = Some("SignatureInvalid".to_owned());
+            return Err(AppUpdateError::SignatureInvalid);
+        }
+        let Some(exp) = manifest.expires_unix else {
+            let err = AppUpdateError::ManifestExpired {
+                expires_unix: 0,
+                now_unix,
+            };
+            self.last_error = Some(format!("{err:?}"));
+            return Err(err);
+        };
+        if now_unix >= exp {
+            let err = AppUpdateError::ManifestExpired {
+                expires_unix: exp,
+                now_unix,
+            };
+            self.last_error = Some(format!("{err:?}"));
+            return Err(err);
         }
         self.verify_and_activate(manifest, artifact_bytes, expected_target, now_unix)
     }
@@ -162,6 +223,7 @@ mod tests {
             version: "0.0.4".to_owned(),
             target: "windows-x86_64".to_owned(),
             sha256_hex: digest.clone(),
+            expires_unix: None,
         };
         assert!(matches!(
             st.verify_and_activate(&wrong_target, payload, "macos-arm64", 100),
@@ -173,6 +235,7 @@ mod tests {
             version: "0.0.2".to_owned(),
             target: "macos-arm64".to_owned(),
             sha256_hex: digest.clone(),
+            expires_unix: None,
         };
         assert!(matches!(
             st.verify_and_activate(&downgrade, payload, "macos-arm64", 100),
@@ -183,6 +246,7 @@ mod tests {
             version: "0.0.4".to_owned(),
             target: "macos-arm64".to_owned(),
             sha256_hex: "0".repeat(64),
+            expires_unix: None,
         };
         assert_eq!(
             st.verify_and_activate(&tampered, payload, "macos-arm64", 100),
@@ -193,6 +257,7 @@ mod tests {
             version: "0.0.4".to_owned(),
             target: "macos-arm64".to_owned(),
             sha256_hex: digest,
+            expires_unix: None,
         };
         st.verify_and_activate(&good, payload, "macos-arm64", 200)
             .unwrap();
@@ -215,6 +280,7 @@ mod tests {
             version: "0.0.4".to_owned(),
             target: "macos-arm64".to_owned(),
             sha256_hex: sha256_hex(payload),
+            expires_unix: None,
         };
         assert_eq!(
             st.verify_and_activate_signed(
@@ -231,5 +297,22 @@ mod tests {
         st.verify_and_activate_signed(&manifest, payload, "macos-arm64", sig, pk, 200)
             .unwrap();
         assert_eq!(st.current_version, "0.0.4");
+
+        // Key-rotation helper requires explicit expires_unix to prevent freeze attacks.
+        let mut st2 = AppUpdateState::new("0.0.3");
+        assert_eq!(
+            st2.verify_and_activate_signed_with_keys(
+                &manifest,
+                payload,
+                "macos-arm64",
+                sig,
+                &["00", pk],
+                200
+            ),
+            Err(AppUpdateError::ManifestExpired {
+                expires_unix: 0,
+                now_unix: 200
+            })
+        );
     }
 }

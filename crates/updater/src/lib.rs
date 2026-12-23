@@ -19,18 +19,29 @@ pub struct UpdateManifest {
     pub revision: u64,
     pub sha256_hex: String,
     pub format: String,
+    /// Optional TUF-style expiration timestamp (Unix seconds) to prevent freeze attacks.
+    pub expires_unix: Option<i64>,
 }
 
 impl UpdateManifest {
-    /// Canonical byte string signed by Ed25519 release keys (`NK-952`, `NK-966`).
+    /// Canonical byte string signed by Ed25519 release keys (`NK-952`, `NK-966`, `NK-1043`).
     pub fn signing_payload(&self) -> Vec<u8> {
-        format!(
-            "kaaval-defs-v1\nformat={}\nrevision={}\nsha256={}\n",
-            self.format.trim(),
-            self.revision,
-            self.sha256_hex.trim().to_ascii_lowercase()
-        )
-        .into_bytes()
+        match self.expires_unix {
+            Some(exp) => format!(
+                "kaaval-defs-v2\nformat={}\nrevision={}\nsha256={}\nexpires_unix={exp}\n",
+                self.format.trim(),
+                self.revision,
+                self.sha256_hex.trim().to_ascii_lowercase()
+            )
+            .into_bytes(),
+            None => format!(
+                "kaaval-defs-v1\nformat={}\nrevision={}\nsha256={}\n",
+                self.format.trim(),
+                self.revision,
+                self.sha256_hex.trim().to_ascii_lowercase()
+            )
+            .into_bytes(),
+        }
     }
 }
 
@@ -50,6 +61,7 @@ pub enum UpdateError {
     Downgrade { current: u64, incoming: u64 },
     SignatureMissing,
     SignatureInvalid,
+    ManifestExpired { expires_unix: i64, now_unix: i64 },
     NoRollbackAvailable,
     Io(String),
 }
@@ -79,6 +91,15 @@ impl fmt::Display for UpdateError {
                 write!(
                     f,
                     "definition manifest Ed25519 signature verification failed"
+                )
+            }
+            Self::ManifestExpired {
+                expires_unix,
+                now_unix,
+            } => {
+                write!(
+                    f,
+                    "definition manifest expired (expires_unix={expires_unix}, now_unix={now_unix})"
                 )
             }
             Self::NoRollbackAvailable => write!(f, "no previous definition database for rollback"),
@@ -135,6 +156,43 @@ impl DefinitionUpdater {
         };
         if !ed25519::verify_ed25519_hex(trusted_pubkey_hex, &manifest.signing_payload(), sig) {
             return Err(UpdateError::SignatureInvalid);
+        }
+        self.apply_update(payload, manifest)
+    }
+
+    /// Verify a signed manifest against any trusted key (key rotation) and enforce
+    /// TUF-style expiration (`expires_unix > now_unix`) to block freeze attacks (`NK-1043`).
+    pub fn apply_signed_update_at(
+        &self,
+        payload: &[u8],
+        manifest: &UpdateManifest,
+        signature_hex: Option<&str>,
+        trusted_pubkeys_hex: &[&str],
+        now_unix: i64,
+    ) -> Result<UpdateOutcome, UpdateError> {
+        let Some(sig) = signature_hex.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Err(UpdateError::SignatureMissing);
+        };
+        let signing_bytes = manifest.signing_payload();
+        let valid_sig = trusted_pubkeys_hex
+            .iter()
+            .map(|k| k.trim())
+            .filter(|k| !k.is_empty())
+            .any(|pk| ed25519::verify_ed25519_hex(pk, &signing_bytes, sig));
+        if !valid_sig {
+            return Err(UpdateError::SignatureInvalid);
+        }
+        let Some(exp) = manifest.expires_unix else {
+            return Err(UpdateError::ManifestExpired {
+                expires_unix: 0,
+                now_unix,
+            });
+        };
+        if now_unix >= exp {
+            return Err(UpdateError::ManifestExpired {
+                expires_unix: exp,
+                now_unix,
+            });
         }
         self.apply_update(payload, manifest)
     }
@@ -270,6 +328,7 @@ mod tests {
             revision: 1,
             sha256_hex: sha256_hex(v1),
             format: "KVSIG1".to_owned(),
+            expires_unix: None,
         };
         let o1 = updater.apply_update(v1, &m1).expect("install v1");
         assert_eq!(o1.active_revision, 1);
@@ -280,6 +339,7 @@ mod tests {
             revision: 2,
             sha256_hex: "00".repeat(32),
             format: "KVSIG1".to_owned(),
+            expires_unix: None,
         };
         assert_eq!(
             updater.apply_update(tampered, &m_bad),
@@ -293,6 +353,7 @@ mod tests {
             revision: 2,
             sha256_hex: sha256_hex(v2),
             format: "KVSIG1".to_owned(),
+            expires_unix: None,
         };
         let o2 = updater.apply_update(v2, &m2).expect("upgrade v2");
         assert_eq!(o2.previous_revision, Some(1));
@@ -327,6 +388,7 @@ mod tests {
             revision: 1,
             sha256_hex: sha256_hex(v1),
             format: "KVSIG1".to_owned(),
+            expires_unix: None,
         };
 
         assert_eq!(
@@ -344,6 +406,25 @@ mod tests {
             .expect("valid signed update");
         assert_eq!(outcome.active_revision, 1);
         assert_eq!(updater.current_revision(), Some(1));
+
+        // TUF-style v2 expiration enforcement and key rotation check.
+        let m_exp = UpdateManifest {
+            revision: 2,
+            sha256_hex: sha256_hex(v1),
+            format: "KVSIG1".to_owned(),
+            expires_unix: Some(1_700_000_000),
+        };
+        assert!(m_exp.signing_payload().starts_with(b"kaaval-defs-v2\n"));
+        assert!(String::from_utf8(m_exp.signing_payload())
+            .unwrap()
+            .contains("expires_unix=1700000000\n"));
+        assert_eq!(
+            updater.apply_signed_update_at(v1, &m1, Some(sig), &["00", pk], 1_700_000_000),
+            Err(UpdateError::ManifestExpired {
+                expires_unix: 0,
+                now_unix: 1_700_000_000
+            })
+        );
 
         if let Some(dir) = active.parent() {
             let _ = fs::remove_dir_all(dir);

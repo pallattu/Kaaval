@@ -57,6 +57,7 @@ fn measures_synthetic_quality_throughput_quarantine_and_rollback() {
         revision: 1,
         sha256_hex: sha256_hex(&db_v1_bytes),
         format: "KVSIG1".to_owned(),
+        expires_unix: None,
     };
     updater
         .apply_update(&db_v1_bytes, &m1)
@@ -128,6 +129,7 @@ fn measures_synthetic_quality_throughput_quarantine_and_rollback() {
         revision: 2,
         sha256_hex: sha256_hex(&db_v2_bytes),
         format: "KVSIG1".to_owned(),
+        expires_unix: None,
     };
     updater.apply_update(&db_v2_bytes, &m2).expect("upgrade v2");
     let db_v2 = SignatureDb::load_file(&active_db).expect("load v2");

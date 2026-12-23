@@ -1478,6 +1478,7 @@ pub(crate) async fn endpoint_defs_update_submit(
         revision: form.revision,
         sha256_hex: form.sha256.trim().to_owned(),
         format: kaaval_signatures::FORMAT_MAGIC.to_owned(),
+        expires_unix: None,
     };
     let updater = kaaval_updater::DefinitionUpdater::new(&active_path);
     match updater.apply_update(&payload, &manifest) {
@@ -1509,6 +1510,7 @@ async fn update_definitions_from_https(
     expected_revision: u64,
     expected_sha256_hex: &str,
     signature_hex: Option<&str>,
+    expires_unix: Option<i64>,
 ) -> Result<kaaval_updater::UpdateOutcome, String> {
     let active_path = endpoint_defs_path(state)
         .ok_or_else(|| "Local definition storage is not configured.".to_owned())?;
@@ -1517,21 +1519,51 @@ async fn update_definitions_from_https(
         revision: expected_revision,
         sha256_hex: expected_sha256_hex.trim().to_owned(),
         format: kaaval_signatures::FORMAT_MAGIC.to_owned(),
+        expires_unix,
     };
     let updater = kaaval_updater::DefinitionUpdater::new(&active_path);
-    let trusted_pubkey = std::env::var("KAAVAL_DEFS_PUBKEY_HEX")
+    let trusted_pubkeys: Vec<String> = std::env::var("KAAVAL_DEFS_PUBKEY_HEX")
         .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty());
-    let outcome = match trusted_pubkey {
-        Some(pubkey) => updater
-            .apply_signed_update(&payload, &manifest, signature_hex, &pubkey)
-            .map_err(|e| format!("Update rejected; previous definitions kept: {e}"))?,
-        None => updater
+        .map(|s| {
+            s.split(',')
+                .map(|p| p.trim().to_owned())
+                .filter(|p| !p.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let now_unix = state.wall_clock.unix_secs();
+    let outcome = if !trusted_pubkeys.is_empty() {
+        let key_refs: Vec<&str> = trusted_pubkeys.iter().map(String::as_str).collect();
+        if expires_unix.is_some() {
+            updater
+                .apply_signed_update_at(&payload, &manifest, signature_hex, &key_refs, now_unix)
+                .map_err(|e| format!("Update rejected; previous definitions kept: {e}"))?
+        } else {
+            let sig = signature_hex.unwrap_or("");
+            let matched = key_refs
+                .iter()
+                .find(|k| {
+                    kaaval_updater::ed25519::verify_ed25519_hex(k, &manifest.signing_payload(), sig)
+                })
+                .copied()
+                .unwrap_or(key_refs[0]);
+            updater
+                .apply_signed_update(&payload, &manifest, signature_hex, matched)
+                .map_err(|e| format!("Update rejected; previous definitions kept: {e}"))?
+        }
+    } else {
+        if let Some(exp) = expires_unix {
+            if now_unix >= exp {
+                return Err(format!(
+                    "Update rejected; previous definitions kept: definition manifest expired (expires_unix={exp}, now_unix={now_unix})"
+                ));
+            }
+        }
+        updater
             .apply_update(&payload, &manifest)
-            .map_err(|e| format!("Update rejected; previous definitions kept: {e}"))?,
+            .map_err(|e| format!("Update rejected; previous definitions kept: {e}"))?
     };
-    let now = state.wall_clock.unix_secs().to_string();
+    let now = now_unix.to_string();
     if let Ok(mut store) = state.store.lock() {
         let _ = store.set_setting(ENDPOINT_DEFS_LAST_UPDATE_SETTING, &now);
     }
@@ -1545,6 +1577,7 @@ pub(crate) struct RemoteDefsManifest {
     pub sha256: String,
     pub url: String,
     pub ed25519_signature: Option<String>,
+    pub expires_unix: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1608,12 +1641,14 @@ pub(crate) fn parse_defs_manifest(raw: &str) -> Result<RemoteDefsManifest, Strin
     let ed25519_signature = json_string_field(raw, "ed25519Signature")
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty());
+    let expires_unix = json_u64_field(raw, "expiresUnix").map(|v| v as i64);
     Ok(RemoteDefsManifest {
         format,
         revision,
         sha256,
         url: url.trim().to_owned(),
         ed25519_signature,
+        expires_unix,
     })
 }
 
@@ -1644,6 +1679,7 @@ pub(crate) async fn sync_definitions_from_manifest(
         remote.revision,
         &remote.sha256,
         remote.ed25519_signature.as_deref(),
+        remote.expires_unix,
     )
     .await?;
     Ok(DefsSyncOutcome::Updated {
@@ -1706,6 +1742,7 @@ pub(crate) async fn endpoint_defs_remote_submit(
         std::path::Path::new(form.ca_path.trim()),
         form.revision,
         form.sha256.trim(),
+        None,
         None,
     )
     .await
@@ -8759,6 +8796,7 @@ mod activity_tests {
             &dir.join("ca.pem"),
             2,
             "deadbeef",
+            None,
             None,
         )
         .await

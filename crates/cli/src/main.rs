@@ -284,6 +284,7 @@ fn run_update_defs(
         revision,
         sha256_hex: sha256.to_owned(),
         format: kaaval_signatures::FORMAT_MAGIC.to_owned(),
+        expires_unix: None,
     };
     match updater.apply_update(&payload, &manifest) {
         Ok(out) => {
