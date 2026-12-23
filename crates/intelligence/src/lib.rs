@@ -6,6 +6,7 @@
 pub mod audit;
 pub mod dep_context;
 pub mod feed_bundle;
+pub mod openvex;
 pub mod reachability;
 pub mod reachability_multi;
 pub mod symbol_index;
