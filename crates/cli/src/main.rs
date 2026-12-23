@@ -719,6 +719,7 @@ fn run_start(config_path: &Path) -> ExitCode {
                     Arc::new(SystemClock),
                     None,
                 )
+                .with_lan_admin(web_allow_lan)
                 .with_tls_cert_path(web_tls_cert.clone())
             .with_endpoint_dir(
                     db_path
@@ -806,6 +807,7 @@ fn run_start(config_path: &Path) -> ExitCode {
                 Some(handle.clone()),
             )
             .with_profile_resolver(profile_resolver.clone())
+            .with_lan_admin(web_allow_lan)
             .with_tls_cert_path(web_tls_cert.clone())
             .with_endpoint_dir(
                 db_path

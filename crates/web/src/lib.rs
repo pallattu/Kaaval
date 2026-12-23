@@ -37,9 +37,9 @@ use kaaval_storage::Store;
 
 pub use auth::{
     clear_session_cookie_header, constant_time_eq, extract_session_cookie, hash_password,
-    hash_session_token, origin_matches_host, random_token_hex, session_cookie_header,
-    verify_password, Session, SessionStore, ADMIN_HASH_SETTING, MIN_PASSWORD_LEN,
-    SESSION_COOKIE_NAME,
+    hash_session_token, is_allowed_host, origin_matches_host, random_token_hex,
+    sec_fetch_site_allowed, session_cookie_header, verify_password, Session, SessionStore,
+    ADMIN_HASH_SETTING, MIN_PASSWORD_LEN, SESSION_COOKIE_NAME,
 };
 pub use diagnostics::{DiagnosticEvent, DiagnosticsStore, MAX_RETENTION_DAYS};
 pub use routes_v2::{
@@ -183,6 +183,8 @@ pub struct WebState {
     pub endpoint_scan_in_progress: Arc<std::sync::atomic::AtomicBool>,
     pub endpoint_scan_cancel: Arc<std::sync::atomic::AtomicBool>,
     pub secure_cookies: bool,
+    pub allow_lan_admin: bool,
+    pub allowed_hosts: BTreeSet<String>,
     pub tls_cert_path: Option<std::path::PathBuf>,
     pub peer_token_override: Option<String>,
 }
@@ -367,6 +369,8 @@ impl WebState {
                     endpoint_scan_in_progress: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                     endpoint_scan_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                     secure_cookies,
+                    allow_lan_admin: false,
+                    allowed_hosts: BTreeSet::new(),
                     tls_cert_path: None,
                     peer_token_override: None,
                 };
@@ -394,9 +398,11 @@ impl WebState {
             last_endpoint_scan: Arc::new(Mutex::new(None)),
             endpoint_scan_progress: Arc::new(Mutex::new(None)),
             endpoint_dir: None,
-            endpoint_scan_in_progress: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            endpoint_scan_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            endpoint_scan_in_progress: std::sync::atomic::AtomicBool::new(false).into(),
+            endpoint_scan_cancel: std::sync::atomic::AtomicBool::new(false).into(),
             secure_cookies,
+            allow_lan_admin: false,
+            allowed_hosts: BTreeSet::new(),
             tls_cert_path: None,
             peer_token_override: None,
         }
@@ -405,6 +411,27 @@ impl WebState {
     /// Record the active LAN TLS certificate path so `/status` can display its SHA-256 fingerprint.
     pub fn with_tls_cert_path(mut self, path: Option<std::path::PathBuf>) -> Self {
         self.tls_cert_path = path;
+        self
+    }
+
+    /// Allow RFC1918/link-local/ULA IPs and `.home`/`.local` Host headers when LAN admin is enabled.
+    pub fn with_lan_admin(mut self, enabled: bool) -> Self {
+        self.allow_lan_admin = enabled;
+        self
+    }
+
+    /// Allow explicit additional Host header names (normalized without ports).
+    pub fn with_allowed_hosts<I, S>(mut self, hosts: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        for h in hosts {
+            let norm = passkeys::strip_host_port(h.as_ref());
+            if !norm.is_empty() {
+                self.allowed_hosts.insert(norm);
+            }
+        }
         self
     }
 
@@ -942,17 +969,32 @@ pub fn build_router(state: Arc<WebState>) -> Router {
         .route("/api/peer/enroll", post(peer_api::peer_enroll_handler))
         .route("/api/peer/checkin", post(peer_api::peer_checkin_handler))
         .route("/api/peer/activity", get(peer_api::peer_activity_handler))
-        .layer(middleware::from_fn(security_headers))
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&state),
+            host_and_security_headers,
+        ))
         .with_state(state)
 }
 
-async fn security_headers(req: Request<axum::body::Body>, next: Next) -> Response {
-    let mut resp = next.run(req).await;
+async fn host_and_security_headers(
+    State(state): State<Arc<WebState>>,
+    req: Request<axum::body::Body>,
+    next: Next,
+) -> Response {
+    let host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok());
+    let mut resp = if !is_allowed_host(host, state.allow_lan_admin, &state.allowed_hosts) {
+        (StatusCode::FORBIDDEN, "Unrecognized Host header rejected.").into_response()
+    } else {
+        next.run(req).await
+    };
     let headers = resp.headers_mut();
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(
-            "default-src 'self'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'",
+            "default-src 'self'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
         ),
     );
     headers.insert(
@@ -966,6 +1008,12 @@ async fn security_headers(req: Request<axum::body::Body>, next: Next) -> Respons
         HeaderValue::from_static("same-origin"),
     );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if state.secure_cookies {
+        headers.insert(
+            header::STRICT_TRANSPORT_SECURITY,
+            HeaderValue::from_static("max-age=31536000; includeSubDomains"),
+        );
+    }
     resp
 }
 
@@ -1468,7 +1516,8 @@ async fn setup_submit(
     }
     let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
     let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
-    if !origin_matches_host(origin, host) {
+    let fetch_site = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok());
+    if !origin_matches_host(origin, host) || !sec_fetch_site_allowed(fetch_site) {
         return (StatusCode::FORBIDDEN, "Cross-origin request rejected.").into_response();
     }
     if form.password != form.confirm_password {
@@ -1586,7 +1635,8 @@ async fn login_submit(
     }
     let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
     let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
-    if !origin_matches_host(origin, host) {
+    let fetch_site = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok());
+    if !origin_matches_host(origin, host) || !sec_fetch_site_allowed(fetch_site) {
         return (StatusCode::FORBIDDEN, "Cross-origin request rejected.").into_response();
     }
     let host_val = host.unwrap_or("");
@@ -1761,12 +1811,13 @@ async fn recovery_code_reset_submit(
     headers: HeaderMap,
     Form(form): Form<RecoveryResetForm>,
 ) -> Response {
-    let host = passkeys::strip_host_port(
-        headers
-            .get(header::HOST)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("localhost"),
-    );
+    let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
+    let raw_host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
+    let fetch_site = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok());
+    if !origin_matches_host(origin, raw_host) || !sec_fetch_site_allowed(fetch_site) {
+        return (StatusCode::FORBIDDEN, "Cross-origin request rejected.").into_response();
+    }
+    let host = passkeys::strip_host_port(raw_host.unwrap_or("localhost"));
     let now_unix = state.wall_clock.unix_secs();
     if let Ok(guard) = state.recovery_failures.lock() {
         if guard.0 >= auth::RECOVERY_MAX_FAILURES && now_unix < guard.1 {
@@ -3309,7 +3360,9 @@ mod tests {
         }
         let store = Store::open_in_memory().unwrap();
         let state = Arc::new(
-            WebState::new(store, DEFAULT_SESSION_TTL, false).with_scanner(Arc::new(FakeScanner)),
+            WebState::new(store, DEFAULT_SESSION_TTL, false)
+                .with_allowed_hosts(["kaaval.home"])
+                .with_scanner(Arc::new(FakeScanner)),
         );
         let app = build_router(state.clone());
 
@@ -7175,5 +7228,88 @@ mod tests {
         assert!(busy.starts_with("HTTP/1.1 429"), "{busy}");
 
         srv.abort();
+    }
+
+    #[tokio::test]
+    async fn enforces_host_allowlist_sec_fetch_site_csp_and_hsts() {
+        let store = Store::open_in_memory().unwrap();
+        let state_http = Arc::new(WebState::new(store, DEFAULT_SESSION_TTL, false));
+        state_http
+            .reset_admin_password("valid-admin-pass-123")
+            .unwrap();
+        let app_http = build_router(state_http);
+        let l_http = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr_http = l_http.local_addr().unwrap();
+        let s_http = tokio::spawn(async move {
+            let _ = axum::serve(l_http, app_http).await;
+        });
+
+        // Spoofed public domain Host (DNS rebinding attempt) is rejected.
+        let evil = raw_http(
+            addr_http,
+            "GET /login HTTP/1.1\r\nHost: rebind.attacker.example:8080\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(evil.starts_with("HTTP/1.1 403"), "{evil}");
+
+        // Loopback Host succeeds with base-uri 'none' and without HSTS on plain HTTP.
+        let ok = raw_http(
+            addr_http,
+            &format!("GET /login HTTP/1.1\r\nHost: {addr_http}\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
+        assert!(ok.to_ascii_lowercase().contains("base-uri 'none'"), "{ok}");
+        assert!(
+            !ok.to_ascii_lowercase()
+                .contains("strict-transport-security:"),
+            "{ok}"
+        );
+
+        // Cross-site Sec-Fetch-Site on POST /login is rejected even with matching Host.
+        let body = "password=valid-admin-pass-123";
+        let cross = raw_http(
+            addr_http,
+            &format!(
+                "POST /login HTTP/1.1\r\nHost: {addr_http}\r\nSec-Fetch-Site: cross-site\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        )
+        .await;
+        assert!(cross.starts_with("HTTP/1.1 403"), "{cross}");
+
+        // LAN IP rejected when allow_lan_admin=false.
+        let lan_denied = raw_http(
+            addr_http,
+            "GET /login HTTP/1.1\r\nHost: 192.168.1.50:8080\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(lan_denied.starts_with("HTTP/1.1 403"), "{lan_denied}");
+        s_http.abort();
+
+        // With allow_lan_admin=true and secure_cookies=true (TLS), LAN IP passes and HSTS is emitted.
+        let store_tls = Store::open_in_memory().unwrap();
+        let state_tls =
+            Arc::new(WebState::new(store_tls, DEFAULT_SESSION_TTL, true).with_lan_admin(true));
+        let app_tls = build_router(state_tls);
+        let l_tls = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr_tls = l_tls.local_addr().unwrap();
+        let s_tls = tokio::spawn(async move {
+            let _ = axum::serve(l_tls, app_tls).await;
+        });
+
+        let lan_ok = raw_http(
+            addr_tls,
+            "GET /setup HTTP/1.1\r\nHost: 192.168.1.50:8443\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(lan_ok.starts_with("HTTP/1.1 200"), "{lan_ok}");
+        assert!(
+            lan_ok
+                .to_ascii_lowercase()
+                .contains("strict-transport-security: max-age=31536000; includesubdomains"),
+            "{lan_ok}"
+        );
+        s_tls.abort();
     }
 }

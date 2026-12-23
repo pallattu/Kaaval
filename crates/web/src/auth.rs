@@ -274,6 +274,62 @@ pub fn origin_matches_host(origin: Option<&str>, host: Option<&str>) -> bool {
     !origin_host.is_empty() && origin_host.eq_ignore_ascii_case(host)
 }
 
+/// Reject browser cross-site or same-site requests on unauthenticated auth mutations.
+pub fn sec_fetch_site_allowed(val: Option<&str>) -> bool {
+    matches!(
+        val.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        None | Some("") | Some("same-origin") | Some("none")
+    )
+}
+
+/// Return true when `ip` is a private, loopback, link-local, or ULA LAN address.
+fn is_local_or_lan_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        std::net::IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return mapped.is_loopback() || mapped.is_private() || mapped.is_link_local();
+            }
+            let seg0 = v6.segments()[0];
+            v6.is_loopback() || (seg0 & 0xfe00) == 0xfc00 || (seg0 & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// Explicit `Host` header allowlist to block DNS rebinding attacks against the dashboard.
+pub fn is_allowed_host(
+    host_header: Option<&str>,
+    allow_lan: bool,
+    extra_hosts: &std::collections::BTreeSet<String>,
+) -> bool {
+    let Some(raw) = host_header else {
+        return false;
+    };
+    let host = crate::passkeys::strip_host_port(raw);
+    if host.is_empty()
+        || host.contains('/')
+        || host.contains('@')
+        || host.chars().any(char::is_whitespace)
+    {
+        return false;
+    }
+    if matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1") {
+        return true;
+    }
+    if extra_hosts.contains(&host) {
+        return true;
+    }
+    if allow_lan {
+        if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+            return is_local_or_lan_ip(ip);
+        }
+        if host.ends_with(".home") || host.ends_with(".local") {
+            return true;
+        }
+    }
+    false
+}
+
 fn random_hex_token() -> String {
     let mut bytes = [0u8; 32];
     OsRng.fill_bytes(&mut bytes);

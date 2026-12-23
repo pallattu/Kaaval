@@ -334,6 +334,7 @@ impl AppConfig {
                 },
             },
             block_mode: self.block_mode,
+            block_dns_rebinding: true,
             cache_max_entries: self.cache_max_entries,
             cache_max_ttl: Duration::from_secs(self.cache_max_ttl_secs),
             max_in_flight: 128,

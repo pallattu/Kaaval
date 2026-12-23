@@ -161,6 +161,7 @@ pub struct DnsConfig {
     pub allowed_clients: Vec<ClientCidr>,
     pub upstream: UpstreamConfig,
     pub block_mode: BlockResponseMode,
+    pub block_dns_rebinding: bool,
     pub cache_max_entries: usize,
     pub cache_max_ttl: Duration,
     pub max_in_flight: usize,
@@ -176,6 +177,7 @@ impl DnsConfig {
             allowed_clients: Vec::new(),
             upstream: UpstreamConfig::new(upstream_servers),
             block_mode: BlockResponseMode::NxDomain,
+            block_dns_rebinding: true,
             cache_max_entries: 1024,
             cache_max_ttl: Duration::from_secs(3600),
             max_in_flight: 128,
@@ -389,6 +391,7 @@ struct SharedState {
     upstream_servers: RwLock<Vec<SocketAddr>>,
     upstream_tls: Option<(TlsConnector, ServerName<'static>)>,
     block_mode: BlockResponseMode,
+    block_dns_rebinding: bool,
     security: RwLock<Arc<SecuritySnapshot>>,
     policy: RwLock<Arc<PolicySnapshot>>,
     schedules: RwLock<Arc<ScheduleState>>,
@@ -851,6 +854,7 @@ impl DnsServer {
             upstream: config.upstream,
             upstream_tls,
             block_mode: config.block_mode,
+            block_dns_rebinding: config.block_dns_rebinding,
             security: RwLock::new(Arc::new(SecuritySnapshot::empty())),
             policy: RwLock::new(Arc::new(policy)),
             schedules: RwLock::new(Arc::new(ScheduleState::default())),
@@ -1330,6 +1334,30 @@ async fn process_packet(
                 state.metrics.record_upstream_outcome(true, now_unix);
                 // NK-1011: Record Allow only after upstream returns a successful non-empty answer.
                 if msg.metadata.response_code == ResponseCode::NoError && !msg.answers.is_empty() {
+                    // NK-1037: Block DNS rebinding answers pointing public domains at local/private IPs.
+                    if state.block_dns_rebinding
+                        && !is_local_domain_exempt(&domain_for_log)
+                        && response_contains_rebinding_ip(&msg)
+                    {
+                        state
+                            .metrics
+                            .blocked_queries
+                            .fetch_add(1, Ordering::Relaxed);
+                        state
+                            .metrics
+                            .security_blocks
+                            .fetch_add(1, Ordering::Relaxed);
+                        maybe_record_activity(
+                            state,
+                            client_ip,
+                            profile_id.as_ref(),
+                            &domain_for_log,
+                            Action::Block,
+                            "Blocked (DNS rebinding protection)",
+                        );
+                        let resp = build_blocked_response(&request, &query, state.block_mode);
+                        return finalize_response(resp, is_tcp);
+                    }
                     maybe_record_activity(
                         state,
                         client_ip,
@@ -1760,6 +1788,49 @@ fn encode_message(msg: &Message) -> Option<Vec<u8>> {
     let mut encoder = BinEncoder::new(&mut buf);
     msg.emit(&mut encoder).ok()?;
     Some(buf)
+}
+
+/// Return true if `ip` is a loopback, private RFC1918, link-local, unspecified, or ULA address.
+///
+/// RFC 5737 documentation ranges (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`)
+/// are intentionally excluded so synthetic test fixtures remain unaffected.
+fn is_rebinding_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.octets()[0] == 0
+        }
+        IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_rebinding_ip(IpAddr::V4(mapped));
+            }
+            let seg0 = v6.segments()[0];
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || (seg0 & 0xfe00) == 0xfc00
+                || (seg0 & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// Local domain suffixes exempt from upstream DNS rebinding protection.
+fn is_local_domain_exempt(domain: &str) -> bool {
+    let d = domain.trim_end_matches('.').to_ascii_lowercase();
+    d == "localhost"
+        || d.ends_with(".localhost")
+        || d.ends_with(".local")
+        || d.ends_with(".home")
+        || d.ends_with(".lan")
+        || d.ends_with(".internal")
+        || d.ends_with(".arpa")
+}
+
+/// True when any A/AAAA answer record in `msg` resolves to a local/private rebinding IP.
+fn response_contains_rebinding_ip(msg: &Message) -> bool {
+    msg.answers.iter().any(|rec| match &rec.data {
+        RData::A(a) => is_rebinding_ip(IpAddr::V4(a.0)),
+        RData::AAAA(aaaa) => is_rebinding_ip(IpAddr::V6(aaaa.0)),
+        _ => false,
+    })
 }
 
 #[cfg(test)]
@@ -2245,6 +2316,110 @@ mod tests {
         assert!(log
             .iter()
             .any(|e| e.domain == "ok.example" && e.action == Action::Allow));
+
+        handle.shutdown();
+        let _ = srv_task.await;
+        up_task.abort();
+    }
+
+    #[test]
+    fn rebinding_classifier_flags_private_ips_and_exempts_local_domains_and_testnet() {
+        assert!(is_rebinding_ip("127.0.0.1".parse().unwrap()));
+        assert!(is_rebinding_ip("10.0.0.1".parse().unwrap()));
+        assert!(is_rebinding_ip("172.16.0.5".parse().unwrap()));
+        assert!(is_rebinding_ip("192.168.1.1".parse().unwrap()));
+        assert!(is_rebinding_ip("169.254.1.1".parse().unwrap()));
+        assert!(is_rebinding_ip("0.0.0.0".parse().unwrap()));
+        assert!(is_rebinding_ip("::1".parse().unwrap()));
+        assert!(is_rebinding_ip("fe80::1".parse().unwrap()));
+        assert!(is_rebinding_ip("fc00::1".parse().unwrap()));
+        assert!(is_rebinding_ip("::ffff:127.0.0.1".parse().unwrap()));
+        // RFC 5737 test-net and public IPs are allowed.
+        assert!(!is_rebinding_ip("192.0.2.50".parse().unwrap()));
+        assert!(!is_rebinding_ip("198.51.100.10".parse().unwrap()));
+        assert!(!is_rebinding_ip("93.184.216.34".parse().unwrap()));
+
+        assert!(is_local_domain_exempt("printer.local"));
+        assert!(is_local_domain_exempt("nas.home"));
+        assert!(is_local_domain_exempt("router.lan"));
+        assert!(is_local_domain_exempt("svc.internal"));
+        assert!(is_local_domain_exempt("1.0.0.127.in-addr.arpa"));
+        assert!(is_local_domain_exempt("localhost"));
+        assert!(!is_local_domain_exempt("rebind.attacker.example"));
+    }
+
+    #[tokio::test]
+    async fn blocks_upstream_dns_rebinding_answers_without_caching() {
+        let up_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let up_addr = up_sock.local_addr().unwrap();
+        let up_task = tokio::spawn(async move {
+            let mut buf = [0u8; 4096];
+            loop {
+                let Ok((n, peer)) = up_sock.recv_from(&mut buf).await else {
+                    break;
+                };
+                let req = Message::from_bytes(&buf[..n]).unwrap();
+                let q = req.queries[0].clone();
+                let name = q.name.to_ascii().to_ascii_lowercase();
+                let mut resp = Message::response(req.metadata.id, OpCode::Query);
+                resp.metadata.response_code = ResponseCode::NoError;
+                resp.add_query(q.clone());
+                let ip = if name.starts_with("rebind.") {
+                    Ipv4Addr::new(192, 168, 1, 10)
+                } else if name.starts_with("loopback.") {
+                    Ipv4Addr::new(127, 0, 0, 1)
+                } else {
+                    Ipv4Addr::new(192, 0, 2, 50)
+                };
+                resp.add_answer(Record::from_rdata(q.name, 60, RData::A(A(ip))));
+                let _ = up_sock.send_to(&encode_message(&resp).unwrap(), peer).await;
+            }
+        });
+
+        let cfg = DnsConfig::loopback(0, vec![up_addr]);
+        let server = DnsServer::bind(cfg, PolicySnapshot::allow_all())
+            .await
+            .unwrap();
+        let handle = server.handle();
+        let srv_addr = handle.local_addr();
+        let srv_task = tokio::spawn(async move { server.serve().await });
+
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut buf = [0u8; 4096];
+
+        let query_domain = |id: u16, dom: &'static str| async move {
+            let mut q = Message::new(id, MessageType::Query, OpCode::Query);
+            q.add_query(Query::query(Name::from_ascii(dom).unwrap(), RecordType::A));
+            q
+        };
+
+        for (id, dom, expect_rcode) in [
+            (1, "rebind.example.", ResponseCode::NXDomain),
+            (2, "rebind.example.", ResponseCode::NXDomain),
+            (3, "loopback.example.", ResponseCode::NXDomain),
+            (4, "public.example.", ResponseCode::NoError),
+            (5, "rebind.home.", ResponseCode::NoError),
+        ] {
+            let q = query_domain(id, dom).await;
+            client
+                .send_to(&encode_message(&q).unwrap(), srv_addr)
+                .await
+                .unwrap();
+            let (n, _) = timeout(Duration::from_secs(2), client.recv_from(&mut buf))
+                .await
+                .unwrap()
+                .unwrap();
+            let ans = Message::from_bytes(&buf[..n]).unwrap();
+            assert_eq!(ans.metadata.response_code, expect_rcode, "domain={dom}");
+        }
+
+        let metrics = handle.metrics();
+        assert_eq!(metrics.cache_hits, 0);
+        assert!(metrics.security_blocks >= 3);
+        let log = handle.activity_log();
+        assert!(log
+            .iter()
+            .any(|e| e.domain == "rebind.example" && e.reason.contains("DNS rebinding")));
 
         handle.shutdown();
         let _ = srv_task.await;
