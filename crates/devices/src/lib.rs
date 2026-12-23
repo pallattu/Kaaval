@@ -1,5 +1,6 @@
 //! Map network observations to devices and profiles, including unknown clients.
 
+pub mod hygiene;
 mod scanner;
 mod wifi;
 
@@ -8,6 +9,12 @@ use std::fmt;
 use std::net::IpAddr;
 
 use kaaval_core::ProfileId;
+
+pub use hygiene::{
+    detect_rogue_network_services, is_allowed_scan_ip, probe_target_with_roles, scan_lan_hygiene,
+    HygieneError, HygieneFinding, HygieneFindingKind, HygieneSeverity, HygieneTarget,
+    LanHygieneConfig, PortProbe, ProbeRole,
+};
 
 pub use scanner::{
     detect_primary_lan_ipv4, lookup_vendor, parse_dns_ptr_name, parse_linux_neigh, parse_macos_arp,
