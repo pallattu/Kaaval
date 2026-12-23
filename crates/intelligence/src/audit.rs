@@ -29,7 +29,16 @@ pub enum AdvisoryKind {
 }
 
 impl AdvisoryKind {
-    fn parse(raw: &str) -> Self {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::MaliciousPackage => "malicious_package",
+            Self::KnownExploited => "known_exploited",
+            Self::Vulnerability => "vulnerability",
+            Self::AiSecurity => "ai_security",
+        }
+    }
+
+    pub(crate) fn parse(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
             "malicious_package" | "malicious" | "mal" => Self::MaliciousPackage,
             "known_exploited" | "kev" => Self::KnownExploited,
@@ -49,7 +58,17 @@ pub enum AdvisorySeverity {
 }
 
 impl AdvisorySeverity {
-    fn parse(raw: &str) -> Self {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Critical => "critical",
+            Self::High => "high",
+            Self::Medium => "medium",
+            Self::Low => "low",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    pub(crate) fn parse(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
             "critical" => Self::Critical,
             "high" => Self::High,

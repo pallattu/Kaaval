@@ -16,6 +16,7 @@
 - Website content and Threat Radar deploys are completely decoupled from `kaaval` desktop and server releases (`v0.0.x`).
 - Updating `site/` never pushes binary updates, policy changes, or DNS rules to household installations.
 - Endpoint hash definitions (`kaaval.kvsig`) update on their own daily workflow and are verified by SHA-256 checksum before activation, with automatic rollback if verification fails.
+- Developer supply-chain reachability tooling (`NK-1052` through `NK-1061`, [ADR 0008](../specs/adr/0008-supply-chain-reachability-triage.md)) consumes the versioned offline bundle documented in [supply-chain-feed-contract.md](supply-chain-feed-contract.md) and stays excluded from `Kaaval Home` household binaries (`crates/cli`).
 
 ## Live intelligence sources, licenses, and republished fields
 
