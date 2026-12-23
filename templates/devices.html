@@ -253,6 +253,10 @@
             {% else %}
             <a class="badge badge-warn" href="/verify?device={{ d.ip }}">Needs verification</a>
             {% endif %}
+            {% if d.dns_bypassing %}
+            <span class="badge badge-block">Bypassing local DNS</span>
+            <div class="hint">Bypass target(s): {% for t in d.dns_bypass_targets %}<code>{{ t }}</code>{% if !loop.last %}, {% endif %}{% endfor %}</div>
+            {% endif %}
             <div class="hint">Seen: {{ d.last_seen_label }}</div>
             {% if d.confidence_uncertain %}
             <div class="hint">Identity: <strong>{{ d.confidence_label }}</strong> ({{ d.uncertainty_reason }})</div>

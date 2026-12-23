@@ -1,5 +1,6 @@
 //! Map network observations to devices and profiles, including unknown clients.
 
+pub mod dns_bypass;
 pub mod fingerprint;
 pub mod firmware_audit;
 pub mod hygiene;
@@ -11,6 +12,11 @@ use std::fmt;
 use std::net::IpAddr;
 
 use kaaval_core::ProfileId;
+
+pub use dns_bypass::{
+    detect_device_dns_bypass, BypassAttempt, BypassDetectionKind, DeviceBypassReport,
+    KNOWN_DOH_DOT_BYPASS_DOMAINS, KNOWN_PUBLIC_DNS_IPS,
+};
 
 pub use fingerprint::{
     fingerprint_device, lookup_iot_vendor, parse_mdns_service_line, parse_ssdp_headers,

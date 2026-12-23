@@ -2401,6 +2401,8 @@ struct DeviceRow {
     confidence_uncertain: bool,
     uncertainty_reason: String,
     verified: bool,
+    dns_bypassing: bool,
+    dns_bypass_targets: Vec<String>,
 }
 
 struct WifiRow {
@@ -3940,6 +3942,13 @@ fn render_devices_page_with_filter(
                 VERIFY_FRESH_WINDOW_SECS,
             )
             .verified;
+            let queried_domains: Vec<String> = activity_entries
+                .iter()
+                .filter(|e| e.client_ip == d.ip)
+                .map(|e| e.domain.clone())
+                .collect();
+            let bypass = kaaval_devices::detect_device_dns_bypass(&queried_domains, &[]);
+            let dns_bypass_targets = bypass.doh_dot_domains;
             DeviceRow {
                 id: d.id.to_string(),
                 display_name: d.display_name,
@@ -3960,6 +3969,8 @@ fn render_devices_page_with_filter(
                 confidence_uncertain: cov.uncertain,
                 uncertainty_reason: cov.uncertainty_reason.unwrap_or_default(),
                 verified,
+                dns_bypassing: bypass.bypassing,
+                dns_bypass_targets,
             }
         })
         .collect();
@@ -4061,6 +4072,8 @@ fn render_devices_page_with_filter(
                 confidence_uncertain: r.confidence_uncertain,
                 uncertainty_reason: r.uncertainty_reason.clone(),
                 verified: r.verified,
+                dns_bypassing: r.dns_bypassing,
+                dns_bypass_targets: r.dns_bypass_targets.clone(),
             });
     }
     let device_groups: Vec<DeviceGroup> = grouped_map
@@ -4248,6 +4261,8 @@ struct DeviceDetailTemplate {
     confidence_label: &'static str,
     confidence_uncertain: bool,
     uncertainty_reason: String,
+    dns_bypassing: bool,
+    dns_bypass_targets: Vec<String>,
     allowed_count: usize,
     blocked_count: usize,
     total_count: usize,
@@ -4358,6 +4373,9 @@ fn render_device_detail(
 
     let observed_list: Vec<String> = raw_entries.iter().map(|e| e.domain.clone()).collect();
     let telemetry = kaaval_devices::summarize_iot_telemetry(&observed_list);
+    let bypass = kaaval_devices::detect_device_dns_bypass(&observed_list, &[]);
+    let dns_bypassing = bypass.bypassing;
+    let dns_bypass_targets = bypass.doh_dot_domains;
     let telemetry_hits = telemetry.telemetry_hits;
     let telemetry_domains: Vec<DomainCount> = telemetry
         .matched_domains
@@ -4460,6 +4478,8 @@ fn render_device_detail(
             confidence_label: cov.confidence_label,
             confidence_uncertain: cov.uncertain,
             uncertainty_reason: cov.uncertainty_reason.unwrap_or_default(),
+            dns_bypassing,
+            dns_bypass_targets,
             mac: dev.mac.map(|m| m.to_string()).unwrap_or_default(),
             profile_id,
             profile_label,

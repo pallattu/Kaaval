@@ -50,6 +50,14 @@
   {% if !uncertainty_reason.is_empty() %}
   <p class="hint">Attribution note: {{ uncertainty_reason }}</p>
   {% endif %}
+  {% if dns_bypassing %}
+  <div class="notice notice-warn spacer-top" role="status">
+    <strong><span class="badge badge-block">Bypassing local DNS</span></strong>
+    This device queried known DoH/DoT or hardcoded public DNS endpoint(s):
+    {% for t in dns_bypass_targets %}<code>{{ t }}</code>{% if !loop.last %}, {% endif %}{% endfor %}.
+    Block external port 853 or enable transparent DNS redirection in gateway mode to enforce local filtering.
+  </div>
+  {% endif %}
 </section>
 
 <section class="panel">
