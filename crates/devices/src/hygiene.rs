@@ -113,6 +113,12 @@ pub enum ProbeRole {
     Rtsp,
     Onvif,
     Mqtt,
+    Ollama,
+    OpenWebUi,
+    ComfyUi,
+    LmStudio,
+    HomeAssistant,
+    DockerApi,
 }
 
 impl ProbeRole {
@@ -122,9 +128,15 @@ impl ProbeRole {
             80 => Some(Self::HttpAdmin),
             445 => Some(Self::Smb),
             554 => Some(Self::Rtsp),
+            1234 => Some(Self::LmStudio),
             1883 => Some(Self::Mqtt),
-            8000 => Some(Self::Onvif),
+            2375 => Some(Self::DockerApi),
+            3000 => Some(Self::OpenWebUi),
             5000 | 49152 => Some(Self::UpnpIgd),
+            8000 => Some(Self::Onvif),
+            8123 => Some(Self::HomeAssistant),
+            8188 => Some(Self::ComfyUi),
+            11434 => Some(Self::Ollama),
             _ => None,
         }
     }
@@ -164,6 +176,7 @@ pub enum HygieneFindingKind {
     ExposedRtsp,
     ExposedOnvif,
     ExposedMqtt,
+    ExposedLocalAiOrHomelab,
     RogueDhcpServer,
     RogueDnsServer,
 }
@@ -422,6 +435,65 @@ pub fn probe_target_with_roles(
                     });
                 }
             }
+            ProbeRole::Ollama
+            | ProbeRole::OpenWebUi
+            | ProbeRole::ComfyUi
+            | ProbeRole::LmStudio
+            | ProbeRole::HomeAssistant
+            | ProbeRole::DockerApi => {
+                let (service_name, path, severity, remediation) = match probe.role {
+                    ProbeRole::Ollama => (
+                        "Ollama",
+                        "/api/tags",
+                        HygieneSeverity::High,
+                        "Set OLLAMA_HOST=127.0.0.1:11434 or place it behind an authenticated reverse proxy.",
+                    ),
+                    ProbeRole::OpenWebUi => (
+                        "Open WebUI",
+                        "/api/v1/auths",
+                        HygieneSeverity::High,
+                        "Bind Open WebUI to 127.0.0.1 or require authentication before LAN exposure.",
+                    ),
+                    ProbeRole::ComfyUi => (
+                        "ComfyUI",
+                        "/system_stats",
+                        HygieneSeverity::High,
+                        "Start ComfyUI with --listen 127.0.0.1 unless LAN access is protected.",
+                    ),
+                    ProbeRole::LmStudio => (
+                        "LM Studio",
+                        "/v1/models",
+                        HygieneSeverity::Medium,
+                        "Restrict the LM Studio local server to loopback (127.0.0.1).",
+                    ),
+                    ProbeRole::HomeAssistant => (
+                        "Home Assistant",
+                        "/api/",
+                        HygieneSeverity::High,
+                        "Require Home Assistant authentication and avoid exposing unauthenticated API endpoints.",
+                    ),
+                    ProbeRole::DockerApi => (
+                        "Docker API",
+                        "/_ping",
+                        HygieneSeverity::High,
+                        "Disable unauthenticated TCP port 2375 immediately; use the local Unix socket or mutual TLS.",
+                    ),
+                    _ => unreachable!(),
+                };
+                if probe_http_unauth_ok(addr, ip, path, connect_timeout, read_timeout) {
+                    findings.push(HygieneFinding {
+                        target_ip: ip,
+                        kind: HygieneFindingKind::ExposedLocalAiOrHomelab,
+                        severity,
+                        port: Some(probe.port),
+                        detail: format!(
+                            "{label} exposes unauthenticated {service_name} ({path}) on port {}.",
+                            probe.port
+                        ),
+                        remediation: remediation.to_owned(),
+                    });
+                }
+            }
         }
     }
 
@@ -612,6 +684,32 @@ fn probe_mqtt_unauth(addr: SocketAddr, connect_timeout: Duration, read_timeout: 
     let n = stream.read(&mut resp).unwrap_or(0);
     // CONNACK packet with Return Code 0x00 means anonymous connection accepted.
     n >= 4 && resp[0] == 0x20 && resp[1] == 0x02 && resp[3] == 0x00
+}
+
+fn probe_http_unauth_ok(
+    addr: SocketAddr,
+    ip: IpAddr,
+    path: &str,
+    connect_timeout: Duration,
+    read_timeout: Duration,
+) -> bool {
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, connect_timeout) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(read_timeout));
+    let _ = stream.set_write_timeout(Some(read_timeout));
+    let req = format!("GET {path} HTTP/1.0\r\nHost: {ip}\r\nConnection: close\r\n\r\n");
+    if stream.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+    // Read status line only; never inspect private prompts or payloads (NK-1068).
+    let mut buf = [0u8; 128];
+    let n = stream.read(&mut buf).unwrap_or(0);
+    if n == 0 {
+        return false;
+    }
+    let head = String::from_utf8_lossy(&buf[..n]);
+    matches!(parse_http_status(&head), Some(200))
 }
 
 fn read_bounded(stream: &mut TcpStream, buf: &mut [u8]) -> usize {
@@ -878,5 +976,65 @@ mod tests {
             summary.matched_domains[1],
             ("sub.samsungacr.com".to_owned(), 1)
         );
+    }
+
+    #[test]
+    fn detects_unauthenticated_local_ai_and_homelab_services_and_ignores_401() {
+        let ollama_open = spawn_one_shot_responder(b"HTTP/1.0 200 OK\r\n\r\n", true);
+        let docker_open = spawn_one_shot_responder(b"HTTP/1.0 200 OK\r\n\r\nOK", true);
+        let ha_auth = spawn_one_shot_responder(b"HTTP/1.0 401 Unauthorized\r\n\r\n", true);
+        let comfy_open = spawn_one_shot_responder(b"HTTP/1.0 200 OK\r\n\r\n", true);
+
+        let cfg = LanHygieneConfig {
+            opt_in: true,
+            allow_loopback: true,
+            connect_timeout: Duration::from_millis(500),
+            read_timeout: Duration::from_millis(500),
+            ..LanHygieneConfig::default()
+        };
+        let probes = [
+            PortProbe {
+                port: ollama_open,
+                role: ProbeRole::Ollama,
+            },
+            PortProbe {
+                port: docker_open,
+                role: ProbeRole::DockerApi,
+            },
+            PortProbe {
+                port: ha_auth,
+                role: ProbeRole::HomeAssistant,
+            },
+            PortProbe {
+                port: comfy_open,
+                role: ProbeRole::ComfyUi,
+            },
+        ];
+
+        let findings = probe_target_with_roles(
+            &cfg,
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            "homelab-host",
+            false,
+            &probes,
+        )
+        .expect("probe homelab");
+
+        assert!(findings.iter().any(|f| {
+            f.kind == HygieneFindingKind::ExposedLocalAiOrHomelab
+                && f.port == Some(ollama_open)
+                && f.detail.contains("Ollama")
+        }));
+        assert!(findings.iter().any(|f| {
+            f.kind == HygieneFindingKind::ExposedLocalAiOrHomelab
+                && f.port == Some(docker_open)
+                && f.detail.contains("Docker API")
+        }));
+        assert!(findings.iter().any(|f| {
+            f.kind == HygieneFindingKind::ExposedLocalAiOrHomelab
+                && f.port == Some(comfy_open)
+                && f.detail.contains("ComfyUI")
+        }));
+        assert!(!findings.iter().any(|f| f.port == Some(ha_auth)));
     }
 }
