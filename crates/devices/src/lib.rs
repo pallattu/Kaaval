@@ -1,5 +1,6 @@
 //! Map network observations to devices and profiles, including unknown clients.
 
+pub mod fingerprint;
 pub mod hygiene;
 mod scanner;
 mod wifi;
@@ -9,6 +10,12 @@ use std::fmt;
 use std::net::IpAddr;
 
 use kaaval_core::ProfileId;
+
+pub use fingerprint::{
+    fingerprint_device, lookup_iot_vendor, parse_mdns_service_line, parse_ssdp_headers,
+    DeviceFingerprint, FingerprintConfidence, IoTDeviceCategory, MdnsServiceRecord, OuiMatch,
+    SsdpAnnouncement,
+};
 
 pub use hygiene::{
     detect_rogue_network_services, is_allowed_scan_ip, probe_target_with_roles, scan_lan_hygiene,
