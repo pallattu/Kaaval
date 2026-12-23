@@ -67,3 +67,4 @@ jobs:
           python3 -m unittest tests/test_install_script.py -v
           python3 -m unittest tests/test_audit_feed.py -v
           python3 -m unittest tests/test_symbol_index.py -v
+          python3 -m unittest tests/test_python_reachability.py -v

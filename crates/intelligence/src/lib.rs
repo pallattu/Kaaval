@@ -7,6 +7,7 @@ pub mod audit;
 pub mod dep_context;
 pub mod feed_bundle;
 pub mod reachability;
+pub mod reachability_multi;
 pub mod symbol_index;
 
 use std::fmt::Write as _;
