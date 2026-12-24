@@ -111,6 +111,20 @@ fn measures_synthetic_quality_throughput_quarantine_and_rollback() {
         .count();
     assert_eq!(fp, 0);
     assert!(elapsed_ms < 5_000.0, "scan took {elapsed_ms:.2} ms");
+    let throughput_fps = if elapsed_ms > 0.0 {
+        (report.files_scanned as f64) / (elapsed_ms / 1000.0)
+    } else {
+        0.0
+    };
+    eprintln!(
+        "NK971_SUITE files_scanned={} matches={} false_positives={} skipped={} elapsed_ms={:.2} throughput_files_per_sec={:.1}",
+        report.files_scanned,
+        report.matches.len(),
+        fp,
+        report.skipped.len(),
+        elapsed_ms,
+        throughput_fps
+    );
 
     // 4. Quarantine one match and restore cleanly after verifying removal.
     let qstore = QuarantineStore::open(&base.join("quarantine")).expect("open qstore");
@@ -279,14 +293,17 @@ async fn dns_latency_stays_responsive_during_synthetic_endpoint_scan() {
             max_depth: 8,
         };
         let cancel = AtomicBool::new(false);
-        scan_path(&target_clone, &db, &limits, &cancel, |_| {})
+        let started = Instant::now();
+        let report = scan_path(&target_clone, &db, &limits, &cancel, |_| {});
+        let scan_elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+        (report, scan_elapsed_ms)
     });
 
     let mut during = Vec::with_capacity(40);
     for i in 0..40u16 {
         during.push(measure_query(100 + i, format!("scan-{i}")).await);
     }
-    let report = scan_task.await.expect("scan join");
+    let (report, scan_elapsed_ms) = scan_task.await.expect("scan join");
 
     assert_eq!(report.files_scanned, 255);
     assert_eq!(report.matches.len(), 5);
@@ -306,8 +323,29 @@ async fn dns_latency_stays_responsive_during_synthetic_endpoint_scan() {
 
     baseline.sort();
     during.sort();
+    let baseline_p50_ms = baseline[baseline.len() / 2].as_secs_f64() * 1000.0;
+    let baseline_p99_ms = baseline[(baseline.len() - 1) * 99 / 100].as_secs_f64() * 1000.0;
     let max_during = *during.last().expect("non-empty");
     let p50_during = during[during.len() / 2];
+    let p99_during = during[(during.len() - 1) * 99 / 100];
+    let scan_throughput_fps = if scan_elapsed_ms > 0.0 {
+        (report.files_scanned as f64) / (scan_elapsed_ms / 1000.0)
+    } else {
+        0.0
+    };
+    eprintln!(
+        "NK971_DNS_LATENCY files_scanned={} matches={} false_positives={} scan_elapsed_ms={:.2} throughput_files_per_sec={:.1} baseline_p50_ms={:.3} baseline_p99_ms={:.3} scan_p50_ms={:.3} scan_p99_ms={:.3} scan_max_ms={:.3}",
+        report.files_scanned,
+        report.matches.len(),
+        fp,
+        scan_elapsed_ms,
+        scan_throughput_fps,
+        baseline_p50_ms,
+        baseline_p99_ms,
+        p50_during.as_secs_f64() * 1000.0,
+        p99_during.as_secs_f64() * 1000.0,
+        max_during.as_secs_f64() * 1000.0
+    );
     assert!(
         max_during < Duration::from_millis(1000),
         "max DNS latency during scan too high: {max_during:?}"
