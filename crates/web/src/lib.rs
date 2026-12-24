@@ -1322,6 +1322,9 @@ struct EnrolledDeviceRow {
     role_label: &'static str,
     software_version: String,
     applied_revision: u64,
+    last_check_in_label: String,
+    health_label: &'static str,
+    health_badge_class: &'static str,
     revoked: bool,
 }
 
@@ -2666,19 +2669,49 @@ fn render_status_page_with_qr(
         })
         .collect();
 
+    let now_unix_status = state.wall_clock.unix_secs();
+    let now_u64_status = now_unix_status.max(0) as u64;
     let enrolled_devices: Vec<EnrolledDeviceRow> = peer_api::load_enrollment_registry(state)
         .devices()
-        .map(|d| EnrolledDeviceRow {
-            device_id: d.device_id.clone(),
-            role_label: match d.role {
-                kaaval_cluster::enrollment::EnrolledRole::EndpointOnly => "Managed computer",
-                kaaval_cluster::enrollment::EnrolledRole::ConsoleOnly => "Console only",
-                kaaval_cluster::enrollment::EnrolledRole::HouseholdAdmin => "Household admin",
-                kaaval_cluster::enrollment::EnrolledRole::BackupDnsPeer => "Backup DNS peer",
-            },
-            software_version: d.software_version.clone(),
-            applied_revision: d.applied_revision,
-            revoked: d.revoked,
+        .map(|d| {
+            let (health_label, health_badge_class) = if d.revoked {
+                ("Revoked", "badge-block")
+            } else {
+                let peer_id = kaaval_cluster::NodeId::new(&d.device_id)
+                    .unwrap_or_else(|| kaaval_cluster::NodeId::new("peer").unwrap());
+                let status = kaaval_cluster::PeerStatus {
+                    id: peer_id,
+                    last_heartbeat_unix: d.last_check_in_unix,
+                    applied_revision: d.applied_revision,
+                    dns_healthy: true,
+                };
+                match status.classify(now_u64_status, 300, revision) {
+                    kaaval_cluster::PeerHealth::Healthy => ("Healthy", "badge-allow"),
+                    kaaval_cluster::PeerHealth::Stale => ("Stale revision", "badge-warn"),
+                    kaaval_cluster::PeerHealth::DegradedDns => ("Degraded DNS", "badge-block"),
+                    kaaval_cluster::PeerHealth::Unreachable => ("Unreachable", "badge-block"),
+                }
+            };
+            let last_check_in_label = if d.last_check_in_unix == 0 {
+                "Never".to_owned()
+            } else {
+                routes_v2::format_relative_age(d.last_check_in_unix as i64, now_unix_status)
+            };
+            EnrolledDeviceRow {
+                device_id: d.device_id.clone(),
+                role_label: match d.role {
+                    kaaval_cluster::enrollment::EnrolledRole::EndpointOnly => "Managed computer",
+                    kaaval_cluster::enrollment::EnrolledRole::ConsoleOnly => "Console only",
+                    kaaval_cluster::enrollment::EnrolledRole::HouseholdAdmin => "Household admin",
+                    kaaval_cluster::enrollment::EnrolledRole::BackupDnsPeer => "Backup DNS peer",
+                },
+                software_version: d.software_version.clone(),
+                applied_revision: d.applied_revision,
+                last_check_in_label,
+                health_label,
+                health_badge_class,
+                revoked: d.revoked,
+            }
         })
         .collect();
     let paired_phones: Vec<PairedPhoneRow> = mobile_api::load_pairing_registry(state)
@@ -7903,6 +7936,75 @@ mod tests {
         .await;
         assert!(opt_resp.starts_with("HTTP/1.1 200"), "{opt_resp}");
         assert!(opt_resp.contains("no private LAN targets were available"));
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn status_peer_health_badges_reflect_healthy_stale_unreachable_and_revoked() {
+        struct FixedWall(i64);
+        impl WallClock for FixedWall {
+            fn unix_secs(&self) -> i64 {
+                self.0
+            }
+        }
+        let now_unix = 1_798_000_000i64;
+        let wall = Arc::new(FixedWall(now_unix));
+        let mut store = Store::open_in_memory().unwrap();
+        // Bump active revision to at least 2 so stale peer (rev - 1) is strictly behind.
+        store
+            .upsert_rule(Rule {
+                id: kaaval_core::RuleId::new("nk305-seed").unwrap(),
+                pattern: kaaval_core::DomainPattern::parse("seed.example").unwrap(),
+                action: Action::Block,
+                scope: RuleScope::Household,
+                note: None,
+            })
+            .unwrap();
+        let active_rev = store.active_revision().unwrap();
+        assert!(active_rev >= 1);
+        let stale_rev = active_rev.saturating_sub(1);
+
+        let serialized = format!(
+            "REV\t{active_rev}\n\
+DEV\tpeer-healthy\tbackup_dns\t0.0.5\t{active_rev}\t{}\tfalse\t\n\
+DEV\tpeer-stale\tbackup_dns\t0.0.5\t{stale_rev}\t{}\tfalse\t\n\
+DEV\tpeer-unreachable\tbackup_dns\t0.0.5\t{active_rev}\t{}\tfalse\t\n\
+DEV\tpeer-revoked\tbackup_dns\t0.0.5\t{active_rev}\t{}\ttrue\t\n",
+            now_unix - 30,
+            now_unix - 60,
+            now_unix - 600,
+            now_unix - 10,
+        );
+        store
+            .set_setting(peer_api::ENROLLMENT_SETTING, &serialized)
+            .unwrap();
+
+        let state =
+            Arc::new(WebState::new(store, DEFAULT_SESSION_TTL, false).with_wall_clock(wall));
+        state.reset_admin_password("valid-admin-pass-123").unwrap();
+        let session = state.sessions.lock().unwrap().create(state.clock.now());
+        let cookie = format!("{}={}", auth::SESSION_COOKIE_NAME, session.id);
+        let app = build_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let html = raw_http(
+            addr,
+            &format!(
+                "GET /status HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(html.starts_with("HTTP/1.1 200"));
+        assert!(html.contains("Last check-in"));
+        assert!(html.contains(">Healthy</span>"));
+        assert!(html.contains(">Stale revision</span>"));
+        assert!(html.contains(">Unreachable</span>"));
+        assert!(html.contains(">Revoked</span>"));
 
         srv.abort();
     }

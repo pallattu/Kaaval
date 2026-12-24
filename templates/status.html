@@ -268,7 +268,7 @@
   <div class="table-wrap spacer-top">
     <table>
       <thead>
-        <tr><th>Device ID</th><th>Role</th><th>Version</th><th>Policy rev</th><th>Status</th><th>Action</th></tr>
+        <tr><th>Device ID</th><th>Role</th><th>Version</th><th>Policy rev</th><th>Last check-in</th><th>Health</th><th>Action</th></tr>
       </thead>
       <tbody>
         {% for dev in enrolled_devices %}
@@ -277,7 +277,8 @@
           <td>{{ dev.role_label }}</td>
           <td>{{ dev.software_version }}</td>
           <td>{{ dev.applied_revision }}</td>
-          <td>{% if dev.revoked %}<span class="badge badge-block">Revoked</span>{% else %}<span class="badge badge-allow">Active</span>{% endif %}</td>
+          <td>{{ dev.last_check_in_label }}</td>
+          <td><span class="badge {{ dev.health_badge_class }}">{{ dev.health_label }}</span></td>
           <td>
             {% if !dev.revoked %}
             <form method="post" action="/enroll/revoke">

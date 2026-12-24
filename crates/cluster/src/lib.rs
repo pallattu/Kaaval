@@ -560,4 +560,122 @@ mod tests {
         );
         assert_eq!(peer.active_revision(), 1);
     }
+
+    #[test]
+    fn multi_node_partition_handover_and_stale_rejoin_cannot_overwrite_newer_revision() {
+        let ctrl_a = nid("ctrl-a");
+        let ctrl_b = nid("ctrl-b");
+
+        let mut node_1 = PeerReplica::new(nid("dns-node-1"), NodeRole::DnsPeer, 2, snap(1));
+        let mut node_2 = PeerReplica::new(nid("dns-node-2"), NodeRole::DnsPeer, 2, snap(1));
+        for peer in [&mut node_1, &mut node_2] {
+            peer.add_trusted_peer(TrustedPeer {
+                id: ctrl_a.clone(),
+                role: NodeRole::Controller,
+                key_fingerprint: "fp-ctrl-a".to_owned(),
+                key_version: 1,
+                revoked: false,
+            });
+            peer.add_trusted_peer(TrustedPeer {
+                id: ctrl_b.clone(),
+                role: NodeRole::Controller,
+                key_fingerprint: "fp-ctrl-b".to_owned(),
+                key_version: 1,
+                revoked: false,
+            });
+        }
+
+        // Baseline upgrade: both nodes reach epoch 1, revision 2.
+        let env_r2 = SnapshotEnvelope {
+            schema_version: 2,
+            writer_id: ctrl_a.clone(),
+            writer_epoch: 1,
+            revision: 2,
+            snapshot: snap(2),
+            threat_revision: 10,
+            security_exceptions: vec![],
+        };
+        assert_eq!(node_1.apply_envelope(env_r2.clone()).unwrap(), 2);
+        assert_eq!(node_2.apply_envelope(env_r2).unwrap(), 2);
+
+        // Incompatible schema upgrade is rejected and preserves last-known-good rev 2.
+        let bad_schema = SnapshotEnvelope {
+            schema_version: 3,
+            writer_id: ctrl_a.clone(),
+            writer_epoch: 1,
+            revision: 3,
+            snapshot: snap(3),
+            threat_revision: 11,
+            security_exceptions: vec![],
+        };
+        assert!(matches!(
+            node_1.apply_envelope(bad_schema),
+            Err(ClusterError::IncompatibleSchema {
+                found: 3,
+                supported: 2
+            })
+        ));
+        assert_eq!(node_1.active_revision(), 2);
+
+        // Simulate partition: node_1 stays at epoch 1 rev 2 while writer hands over to ctrl_b (epoch 2).
+        let env_r3_handover = SnapshotEnvelope {
+            schema_version: 2,
+            writer_id: ctrl_b.clone(),
+            writer_epoch: 2,
+            revision: 3,
+            snapshot: snap(3),
+            threat_revision: 12,
+            security_exceptions: vec![],
+        };
+        assert_eq!(node_2.apply_envelope(env_r3_handover.clone()).unwrap(), 3);
+
+        // Conflicting write from isolated old controller ctrl_a (epoch 1) claiming a higher revision fails on node_2.
+        let conflicting_old_writer = SnapshotEnvelope {
+            schema_version: 2,
+            writer_id: ctrl_a.clone(),
+            writer_epoch: 1,
+            revision: 9,
+            snapshot: snap(9),
+            threat_revision: 99,
+            security_exceptions: vec![],
+        };
+        assert!(matches!(
+            node_2.apply_envelope(conflicting_old_writer.clone()),
+            Err(ClusterError::StaleWriterEpoch {
+                found: 1,
+                current: 2
+            })
+        ));
+        assert_eq!(node_2.active_revision(), 3);
+
+        // Partition heals: node_1 receives epoch 2 rev 3 and converges.
+        assert_eq!(node_1.apply_envelope(env_r3_handover).unwrap(), 3);
+
+        // Once healed, node_1 also rejects stale epoch 1 writes and stale revision replays from epoch 2.
+        assert!(matches!(
+            node_1.apply_envelope(conflicting_old_writer),
+            Err(ClusterError::StaleWriterEpoch {
+                found: 1,
+                current: 2
+            })
+        ));
+        let stale_rev = SnapshotEnvelope {
+            schema_version: 2,
+            writer_id: ctrl_b,
+            writer_epoch: 2,
+            revision: 2,
+            snapshot: snap(2),
+            threat_revision: 12,
+            security_exceptions: vec![],
+        };
+        assert!(matches!(
+            node_1.apply_envelope(stale_rev),
+            Err(ClusterError::StaleRevision {
+                found: 2,
+                current: 3
+            })
+        ));
+        assert_eq!(node_1.active_revision(), 3);
+        assert_eq!(node_2.active_revision(), 3);
+    }
 }
