@@ -164,6 +164,8 @@ pub struct EndpointScanSummary {
     pub status_label: String,
 }
 
+pub type HygieneScanCache = Arc<Mutex<Option<(i64, Vec<kaaval_devices::HygieneFinding>)>>>;
+
 pub struct WebState {
     pub store: Mutex<Store>,
     pub activity_store: Option<Mutex<kaaval_storage::ActivityStore>>,
@@ -188,6 +190,7 @@ pub struct WebState {
     pub endpoint_dir: Option<std::path::PathBuf>,
     pub endpoint_scan_in_progress: Arc<std::sync::atomic::AtomicBool>,
     pub endpoint_scan_cancel: Arc<std::sync::atomic::AtomicBool>,
+    pub last_hygiene_findings: HygieneScanCache,
     pub secure_cookies: bool,
     pub allow_lan_admin: bool,
     pub allowed_hosts: BTreeSet<String>,
@@ -374,6 +377,7 @@ impl WebState {
                     endpoint_dir: None,
                     endpoint_scan_in_progress: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                     endpoint_scan_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    last_hygiene_findings: Arc::new(Mutex::new(None)),
                     secure_cookies,
                     allow_lan_admin: false,
                     allowed_hosts: BTreeSet::new(),
@@ -406,6 +410,7 @@ impl WebState {
             endpoint_dir: None,
             endpoint_scan_in_progress: std::sync::atomic::AtomicBool::new(false).into(),
             endpoint_scan_cancel: std::sync::atomic::AtomicBool::new(false).into(),
+            last_hygiene_findings: Arc::new(Mutex::new(None)),
             secure_cookies,
             allow_lan_admin: false,
             allowed_hosts: BTreeSet::new(),
@@ -870,6 +875,10 @@ pub fn build_router(state: Arc<WebState>) -> Router {
         )
         .route("/devices/scan", post(routes_v2::scan_devices_submit))
         .route(
+            "/devices/hygiene",
+            post(routes_v2::devices_hygiene_scan_submit),
+        )
+        .route(
             "/devices/unknown-policy",
             post(routes_v2::unknown_policy_submit),
         )
@@ -899,6 +908,10 @@ pub fn build_router(state: Arc<WebState>) -> Router {
         .route(
             "/devices/{id}/firmware-window",
             post(routes_v2::device_firmware_window_submit),
+        )
+        .route(
+            "/devices/{id}/hardware",
+            post(routes_v2::update_device_hardware_submit),
         )
         .route(
             "/schedules",
@@ -7776,6 +7789,120 @@ mod tests {
                 assert!(res.is_none(), "must expire at 7-day absolute cap");
             }
         }
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn device_hardware_eol_audit_and_hygiene_opt_in_work() {
+        let clock = Arc::new(ManualClock::new());
+        let store = Store::open_in_memory().unwrap();
+        let state = Arc::new(WebState::with_dependencies(
+            store,
+            DEFAULT_SESSION_TTL,
+            false,
+            clock.clone(),
+            None,
+        ));
+        state.reset_admin_password("valid-admin-pass-123").unwrap();
+        let app = build_router(Arc::clone(&state));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let session = state.sessions.lock().unwrap().create(clock.now());
+        let cookie = format!("{}={}", auth::SESSION_COOKIE_NAME, session.id);
+        let csrf = session.csrf_token;
+
+        // Add a synthetic router device (192.0.2.x documentation range is not RFC1918 so
+        // an opted-in scan also remains 100% offline with zero sockets opened).
+        let add_body = format!(
+            "csrf_token={csrf}&display_name=Old+Router&ip=192.0.2.5&mac=00:11:32:aa:bb:cc&profile_id="
+        );
+        let add_resp = raw_http(
+            addr,
+            &format!(
+                "POST /devices HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{add_body}",
+                add_body.len()
+            ),
+        )
+        .await;
+        assert!(add_resp.starts_with("HTTP/1.1 303"), "{add_resp}");
+
+        let dev_list = raw_http(
+            addr,
+            &format!(
+                "GET /devices HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(dev_list.contains("Opt-in LAN hygiene scan"));
+        let dev_href = dev_list
+            .split("href=\"")
+            .find(|s| {
+                s.starts_with("/devices/")
+                    && !s.starts_with("/devices/scan")
+                    && !s.starts_with("/devices/hygiene")
+            })
+            .and_then(|s| s.split('"').next())
+            .expect("expected device detail link")
+            .to_owned();
+
+        // Save hardware metadata matching a retired model in default_hardware_eol_catalog().
+        let hw_body = format!("csrf_token={csrf}&vendor=TP-Link&model=TL-WR841N&firmware=3.16.9");
+        let hw_resp = raw_http(
+            addr,
+            &format!(
+                "POST {dev_href}/hardware HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{hw_body}",
+                hw_body.len()
+            ),
+        )
+        .await;
+        assert!(hw_resp.starts_with("HTTP/1.1 200"), "{hw_resp}");
+        assert!(hw_resp.contains("End-of-Life"));
+        assert!(hw_resp.contains("TL-WR841N"));
+        assert!(hw_resp.contains("Passive fingerprint:"));
+        assert!(hw_resp.contains("NAS"));
+
+        // Confirm persistence across a fresh GET.
+        let detail_get = raw_http(
+            addr,
+            &format!(
+                "GET {dev_href} HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(detail_get.starts_with("HTTP/1.1 200"));
+        assert!(detail_get.contains("reached end of security updates on 2020-12-31"));
+        assert!(detail_get.contains("value=\"TP-Link\""));
+
+        // Reject LAN hygiene scan without explicit opt-in confirmation.
+        let no_opt_body = format!("csrf_token={csrf}");
+        let no_opt_resp = raw_http(
+            addr,
+            &format!(
+                "POST /devices/hygiene HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{no_opt_body}",
+                no_opt_body.len()
+            ),
+        )
+        .await;
+        assert!(no_opt_resp.starts_with("HTTP/1.1 400"), "{no_opt_resp}");
+        assert!(no_opt_resp.contains("opt-in"));
+
+        // With explicit opt-in and only non-RFC1918 synthetic IP, scan finishes cleanly with 0 targets.
+        let opt_body = format!("csrf_token={csrf}&confirm_opt_in=yes");
+        let opt_resp = raw_http(
+            addr,
+            &format!(
+                "POST /devices/hygiene HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{opt_body}",
+                opt_body.len()
+            ),
+        )
+        .await;
+        assert!(opt_resp.starts_with("HTTP/1.1 200"), "{opt_resp}");
+        assert!(opt_resp.contains("no private LAN targets were available"));
 
         srv.abort();
     }

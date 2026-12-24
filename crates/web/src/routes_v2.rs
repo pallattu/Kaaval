@@ -796,6 +796,14 @@ struct DeviceGroup {
     devices: Vec<DeviceRow>,
 }
 
+struct HygieneFindingRow {
+    target_ip: String,
+    port: String,
+    severity: &'static str,
+    detail: String,
+    remediation: String,
+}
+
 #[derive(Template)]
 #[template(path = "devices.html")]
 struct DevicesTemplate {
@@ -817,6 +825,9 @@ struct DevicesTemplate {
     wifi_networks: Vec<WifiRow>,
     wifi_note: Option<String>,
     discovered: Vec<DiscoveredRow>,
+    hygiene_scanned: bool,
+    hygiene_age_label: Option<String>,
+    hygiene_findings: Vec<HygieneFindingRow>,
     active_filter: String,
     flash: Option<String>,
     error: Option<String>,
@@ -2504,6 +2515,33 @@ fn render_devices_page_with_filter(
         .and_then(|s| s.get_setting(UNKNOWN_DEVICE_POLICY_SETTING).ok().flatten())
         .is_some_and(|v| v.trim() == "block_all");
 
+    let (hygiene_scanned, hygiene_age_label, hygiene_findings) = state
+        .last_hygiene_findings
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .map(|(ts, items)| {
+            let rows = items
+                .into_iter()
+                .map(|f| HygieneFindingRow {
+                    target_ip: f.target_ip.to_string(),
+                    port: f
+                        .port
+                        .map(|p| p.to_string())
+                        .unwrap_or_else(|| "-".to_owned()),
+                    severity: match f.severity {
+                        kaaval_devices::HygieneSeverity::High => "High",
+                        kaaval_devices::HygieneSeverity::Medium => "Medium",
+                        kaaval_devices::HygieneSeverity::Low => "Low",
+                    },
+                    detail: f.detail,
+                    remediation: f.remediation,
+                })
+                .collect();
+            (true, Some(format_relative_age(ts, now_unix)), rows)
+        })
+        .unwrap_or((false, None, Vec::new()));
+
     render_html(
         DevicesTemplate {
             title: "Devices",
@@ -2524,6 +2562,9 @@ fn render_devices_page_with_filter(
             wifi_networks,
             wifi_note,
             discovered,
+            hygiene_scanned,
+            hygiene_age_label,
+            hygiene_findings,
             active_filter: active_filter.to_owned(),
             flash,
             error,
@@ -2647,6 +2688,13 @@ pub(crate) async fn delete_device_submit(
     }
 }
 
+struct HardwareFindingRow {
+    kind_label: &'static str,
+    confidence_label: &'static str,
+    summary: String,
+    advice: String,
+}
+
 #[derive(Template)]
 #[template(path = "device_detail.html")]
 struct DeviceDetailTemplate {
@@ -2669,6 +2717,13 @@ struct DeviceDetailTemplate {
     confidence_label: &'static str,
     confidence_uncertain: bool,
     uncertainty_reason: String,
+    fingerprint_category: &'static str,
+    fingerprint_confidence: &'static str,
+    fingerprint_note: String,
+    hardware_vendor: String,
+    hardware_model: String,
+    hardware_firmware: String,
+    hardware_findings: Vec<HardwareFindingRow>,
     dns_bypassing: bool,
     dns_bypass_targets: Vec<String>,
     allowed_count: usize,
@@ -2869,6 +2924,45 @@ fn render_device_detail(
         })
         .collect();
 
+    let fp = kaaval_devices::fingerprint_device(dev.mac, Some(&dev.display_name), &[], &[]);
+    let (saved_vendor, saved_model, saved_firmware) =
+        load_device_hardware_meta_for(state, dev.id.as_str());
+    let hardware_vendor = if saved_vendor.is_empty() {
+        fp.vendor.unwrap_or("").to_owned()
+    } else {
+        saved_vendor.clone()
+    };
+    let hardware_findings: Vec<HardwareFindingRow> =
+        if !hardware_vendor.is_empty() && !saved_model.is_empty() {
+            let asset = kaaval_devices::HardwareAsset {
+                vendor: hardware_vendor.clone(),
+                model: saved_model.clone(),
+                firmware_version: (!saved_firmware.is_empty()).then_some(saved_firmware.clone()),
+                category: fp.category,
+                user_confirmed: true,
+            };
+            let today_ymd = format_unix_ymd(now_unix);
+            kaaval_devices::correlate_hardware_assets(
+                &[asset],
+                &[],
+                &kaaval_devices::default_hardware_eol_catalog(),
+                &today_ymd,
+            )
+            .into_iter()
+            .map(|f| HardwareFindingRow {
+                kind_label: match f.kind {
+                    kaaval_devices::HardwareFindingKind::EndOfLife => "End-of-Life",
+                    kaaval_devices::HardwareFindingKind::FirmwareAdvisory => "Firmware advisory",
+                },
+                confidence_label: f.confidence.display_label(),
+                summary: f.summary,
+                advice: f.advice,
+            })
+            .collect()
+        } else {
+            Vec::new()
+        };
+
     render_html(
         DeviceDetailTemplate {
             title: "Device details",
@@ -2886,6 +2980,13 @@ fn render_device_detail(
             confidence_label: cov.confidence_label,
             confidence_uncertain: cov.uncertain,
             uncertainty_reason: cov.uncertainty_reason.unwrap_or_default(),
+            fingerprint_category: fp.category.display_label(),
+            fingerprint_confidence: fp.confidence.as_str(),
+            fingerprint_note: fp.note,
+            hardware_vendor,
+            hardware_model: saved_model,
+            hardware_firmware: saved_firmware,
+            hardware_findings,
             dns_bypassing,
             dns_bypass_targets,
             mac: dev.mac.map(|m| m.to_string()).unwrap_or_default(),
@@ -2913,8 +3014,272 @@ fn render_device_detail(
 }
 
 const IOT_LAN_ONLY_LOCKS_SETTING: &str = "iot_lan_only_locks_v1";
+const DEVICE_HARDWARE_META_SETTING: &str = "device_hardware_meta_v1";
 const DEFAULT_IOT_FIRMWARE_WINDOW_SECS: u64 = 1_800;
 const DNS_ONLY_LAN_LOCK_NOTE: &str = "DNS-only mode cannot block direct IP connections to the internet. Full LAN-Only isolation requires Kaaval Linux gateway mode (nftables).";
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct StoredDeviceHardwareMeta {
+    device_id: String,
+    vendor: String,
+    model: String,
+    firmware: String,
+}
+
+fn sanitize_tsv_cell(raw: &str) -> String {
+    raw.trim().replace(['\t', '\n', '\r'], " ")
+}
+
+fn parse_device_hardware_meta(raw: &str) -> Vec<StoredDeviceHardwareMeta> {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim_end_matches('\r');
+        if trimmed.is_empty() {
+            continue;
+        }
+        let cols: Vec<&str> = trimmed.split('\t').collect();
+        if cols.len() != 4 {
+            continue;
+        }
+        out.push(StoredDeviceHardwareMeta {
+            device_id: cols[0].to_owned(),
+            vendor: cols[1].to_owned(),
+            model: cols[2].to_owned(),
+            firmware: cols[3].to_owned(),
+        });
+    }
+    out
+}
+
+fn serialize_device_hardware_meta(items: &[StoredDeviceHardwareMeta]) -> String {
+    let mut out = String::new();
+    for item in items {
+        out.push_str(&format!(
+            "{}\t{}\t{}\t{}\n",
+            sanitize_tsv_cell(&item.device_id),
+            sanitize_tsv_cell(&item.vendor),
+            sanitize_tsv_cell(&item.model),
+            sanitize_tsv_cell(&item.firmware),
+        ));
+    }
+    out
+}
+
+fn load_device_hardware_meta_for(state: &WebState, device_id: &str) -> (String, String, String) {
+    let raw = state
+        .store
+        .lock()
+        .ok()
+        .and_then(|s| s.get_setting(DEVICE_HARDWARE_META_SETTING).ok().flatten())
+        .unwrap_or_default();
+    parse_device_hardware_meta(&raw)
+        .into_iter()
+        .find(|m| m.device_id == device_id)
+        .map(|m| (m.vendor, m.model, m.firmware))
+        .unwrap_or_default()
+}
+
+fn format_unix_ymd(unix_secs: i64) -> String {
+    // Pure UTC civil-from-days conversion (Howard Hinnant's algorithm).
+    let z = unix_secs.div_euclid(86_400) + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(m <= 2);
+    format!("{year:04}-{m:02}-{d:02}")
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct DeviceHardwareForm {
+    csrf_token: String,
+    #[serde(default)]
+    vendor: String,
+    #[serde(default)]
+    model: String,
+    #[serde(default)]
+    firmware: String,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct DevicesHygieneForm {
+    csrf_token: String,
+    #[serde(default)]
+    confirm_opt_in: String,
+}
+
+pub(crate) async fn update_device_hardware_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Form(form): Form<DeviceHardwareForm>,
+) -> Response {
+    let session = match validate_mutation(&state, &headers, &form.csrf_token) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let vendor = sanitize_tsv_cell(&form.vendor);
+    let model = sanitize_tsv_cell(&form.model);
+    let firmware = sanitize_tsv_cell(&form.firmware);
+
+    let res = state
+        .store
+        .lock()
+        .map_err(|_| "Store lock poisoned.".to_owned())
+        .and_then(|mut s| {
+            let exists = s
+                .load_devices()
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .any(|d| d.id.as_str() == id);
+            if !exists {
+                return Err("Device not found.".to_owned());
+            }
+            let raw = s
+                .get_setting(DEVICE_HARDWARE_META_SETTING)
+                .map_err(|e| e.to_string())?
+                .unwrap_or_default();
+            let mut items = parse_device_hardware_meta(&raw);
+            items.retain(|m| m.device_id != id);
+            if !vendor.is_empty() || !model.is_empty() || !firmware.is_empty() {
+                items.push(StoredDeviceHardwareMeta {
+                    device_id: id.clone(),
+                    vendor,
+                    model,
+                    firmware,
+                });
+            }
+            s.set_setting(
+                DEVICE_HARDWARE_META_SETTING,
+                &serialize_device_hardware_meta(&items),
+            )
+            .map_err(|e| e.to_string())
+        });
+
+    match res {
+        Ok(()) => render_device_detail(
+            &state,
+            &session,
+            &id,
+            Some("Hardware metadata saved and checked against offline EOL catalog.".to_owned()),
+            None,
+            StatusCode::OK,
+        ),
+        Err(err) => render_device_detail(
+            &state,
+            &session,
+            &id,
+            None,
+            Some(err),
+            StatusCode::BAD_REQUEST,
+        ),
+    }
+}
+
+pub(crate) async fn devices_hygiene_scan_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<DevicesHygieneForm>,
+) -> Response {
+    let session = match validate_mutation(&state, &headers, &form.csrf_token) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    if form.confirm_opt_in.trim() != "yes" {
+        return render_devices_page(
+            &state,
+            &session,
+            None,
+            Some(
+                "LAN hygiene scanning is opt-in and disabled by default. Check the confirmation box to scan private LAN devices."
+                    .to_owned(),
+            ),
+            StatusCode::BAD_REQUEST,
+        );
+    }
+
+    let mut targets_map: std::collections::BTreeMap<IpAddr, kaaval_devices::HygieneTarget> =
+        std::collections::BTreeMap::new();
+    let gateway_ip: Option<IpAddr> = state
+        .last_scan
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .and_then(|r| r.overview.gateway_ip.map(IpAddr::V4));
+
+    if let Ok(store) = state.store.lock() {
+        for dev in store.load_devices().unwrap_or_default() {
+            if kaaval_devices::is_allowed_scan_ip(dev.ip, false) {
+                let is_router = gateway_ip == Some(dev.ip);
+                targets_map.entry(dev.ip).or_insert_with(|| {
+                    kaaval_devices::HygieneTarget::new(dev.ip, dev.display_name, is_router)
+                });
+            }
+        }
+    }
+    if let Ok(guard) = state.last_scan.lock() {
+        if let Some(ref report) = *guard {
+            for d in &report.devices {
+                if kaaval_devices::is_allowed_scan_ip(d.ip, false) {
+                    let is_router = gateway_ip == Some(d.ip);
+                    targets_map.entry(d.ip).or_insert_with(|| {
+                        kaaval_devices::HygieneTarget::new(
+                            d.ip,
+                            d.suggested_name.clone(),
+                            is_router,
+                        )
+                    });
+                }
+            }
+        }
+    }
+    let targets: Vec<kaaval_devices::HygieneTarget> = targets_map.into_values().take(64).collect();
+    let target_count = targets.len();
+    let cfg = kaaval_devices::LanHygieneConfig {
+        opt_in: true,
+        allow_loopback: false,
+        ..kaaval_devices::LanHygieneConfig::default()
+    };
+
+    let scan_res =
+        tokio::task::spawn_blocking(move || kaaval_devices::scan_lan_hygiene(&cfg, &targets)).await;
+    let now_unix = state.wall_clock.unix_secs();
+    match scan_res {
+        Ok(Ok(findings)) => {
+            let finding_count = findings.len();
+            if let Ok(mut guard) = state.last_hygiene_findings.lock() {
+                *guard = Some((now_unix, findings));
+            }
+            let msg = if target_count == 0 {
+                "Opt-in LAN hygiene scan finished: no private LAN targets were available to scan."
+                    .to_owned()
+            } else {
+                format!(
+                    "Opt-in LAN hygiene scan checked {target_count} target(s) and found {finding_count} item(s)."
+                )
+            };
+            render_devices_page(&state, &session, Some(msg), None, StatusCode::OK)
+        }
+        Ok(Err(err)) => render_devices_page(
+            &state,
+            &session,
+            None,
+            Some(format!("LAN hygiene scan did not run: {err}")),
+            StatusCode::BAD_REQUEST,
+        ),
+        Err(_) => render_devices_page(
+            &state,
+            &session,
+            None,
+            Some("LAN hygiene scan task failed unexpectedly.".to_owned()),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct StoredIotLock {

@@ -50,6 +50,9 @@
   {% if !uncertainty_reason.is_empty() %}
   <p class="hint">Attribution note: {{ uncertainty_reason }}</p>
   {% endif %}
+  <p class="hint">
+    Passive fingerprint: <strong>{{ fingerprint_category }}</strong> (confidence: <code>{{ fingerprint_confidence }}</code>). {{ fingerprint_note }}
+  </p>
   {% if dns_bypassing %}
   <div class="notice notice-warn spacer-top" role="status">
     <strong><span class="badge badge-block">Bypassing local DNS</span></strong>
@@ -80,6 +83,53 @@
     <button class="btn btn-primary" type="submit">Save changes</button>
     <a class="btn btn-secondary" href="/activity?device={{ ip }}">Full activity log</a>
   </form>
+</section>
+
+<section class="panel">
+  <h2 id="hardware-audit-heading">Hardware &amp; firmware audit (offline)</h2>
+  <p class="hint">Confirm vendor, model, and optional firmware version to check this device against the bundled offline End-of-Life catalog. No cloud lookups are performed.</p>
+  <form class="inline-row" method="post" action="/devices/{{ id }}/hardware" aria-labelledby="hardware-audit-heading">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="field">
+      <label for="hw_vendor">Vendor</label>
+      <input id="hw_vendor" name="vendor" type="text" maxlength="80" value="{{ hardware_vendor }}" placeholder="Example: TP-Link">
+    </div>
+    <div class="field">
+      <label for="hw_model">Model</label>
+      <input id="hw_model" name="model" type="text" maxlength="80" value="{{ hardware_model }}" placeholder="Example: TL-WR841N">
+    </div>
+    <div class="field">
+      <label for="hw_firmware">Firmware (optional)</label>
+      <input id="hw_firmware" name="firmware" type="text" maxlength="64" value="{{ hardware_firmware }}" placeholder="Example: 3.16.9">
+    </div>
+    <button class="btn btn-primary btn-sm" type="submit">Save &amp; check</button>
+  </form>
+  {% if !hardware_findings.is_empty() %}
+  <div tabindex="0" role="region" aria-label="Hardware audit findings" class="table-wrapper spacer-top">
+    <table>
+      <thead>
+        <tr>
+          <th scope="col">Type</th>
+          <th scope="col">Match</th>
+          <th scope="col">Summary</th>
+          <th scope="col">Advice</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for f in hardware_findings %}
+        <tr>
+          <td data-label="Type"><span class="badge badge-warn">{{ f.kind_label }}</span></td>
+          <td data-label="Match">{{ f.confidence_label }}</td>
+          <td data-label="Summary">{{ f.summary }}</td>
+          <td data-label="Advice">{{ f.advice }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else if !hardware_model.is_empty() %}
+  <p class="hint spacer-top">No End-of-Life matches found in the offline catalog for {{ hardware_vendor }} {{ hardware_model }}.</p>
+  {% endif %}
 </section>
 
 <section class="panel">

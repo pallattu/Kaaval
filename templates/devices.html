@@ -298,6 +298,61 @@
   {% endif %}
 </section>
 
+<section class="panel">
+  <h2 id="lan-hygiene-heading">Opt-in LAN hygiene scan</h2>
+  <p class="hint">Disabled by default. When you opt in, Kaaval probes saved and recently discovered private LAN addresses for exposed Telnet, plaintext HTTP admin, SMB, UPnP IGD, RTSP, ONVIF, MQTT, and local AI/homelab ports. Public internet addresses are always skipped.</p>
+  <form class="spacer-top" method="post" action="/devices/hygiene" aria-labelledby="lan-hygiene-heading">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="checkbox-row" for="confirm_opt_in">
+      <input id="confirm_opt_in" name="confirm_opt_in" type="checkbox" value="yes">
+      <span>I opt in to scanning only my private LAN devices right now.</span>
+    </label>
+    <div class="btn-row spacer-top">
+      <button class="btn btn-secondary btn-sm" type="submit">Run LAN hygiene scan</button>
+      {% if let Some(age) = hygiene_age_label %}
+      <span class="meta-muted">Last scanned: {{ age }}</span>
+      {% endif %}
+    </div>
+  </form>
+
+  {% if hygiene_scanned %}
+    {% if hygiene_findings.is_empty() %}
+    <p class="hint spacer-top">No exposed hygiene issues were found on the checked private LAN targets.</p>
+    {% else %}
+    <div tabindex="0" role="region" aria-label="LAN hygiene findings" class="table-wrapper spacer-top">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Target</th>
+            <th scope="col">Port</th>
+            <th scope="col">Severity</th>
+            <th scope="col">Finding</th>
+            <th scope="col">Remediation</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for f in hygiene_findings %}
+          <tr>
+            <td data-label="Target"><code>{{ f.target_ip }}</code></td>
+            <td data-label="Port"><code>{{ f.port }}</code></td>
+            <td data-label="Severity">
+              {% if f.severity == "High" %}
+              <span class="badge badge-block">{{ f.severity }}</span>
+              {% else %}
+              <span class="badge badge-warn">{{ f.severity }}</span>
+              {% endif %}
+            </td>
+            <td data-label="Finding">{{ f.detail }}</td>
+            <td data-label="Remediation">{{ f.remediation }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  {% endif %}
+</section>
+
 <details class="panel">
   <summary>Add a device manually (advanced)</summary>
   <form class="spacer-top" method="post" action="/devices">
