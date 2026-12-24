@@ -640,7 +640,7 @@ dependencies = [
 
 [[package]]
 name = "kaaval"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "hickory-proto",
  "kaaval-cluster",
@@ -661,11 +661,11 @@ dependencies = [
 
 [[package]]
 name = "kaaval-behavior"
-version = "0.0.5"
+version = "0.0.6"
 
 [[package]]
 name = "kaaval-cluster"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "kaaval-core",
  "kaaval-policy",
@@ -673,21 +673,21 @@ dependencies = [
 
 [[package]]
 name = "kaaval-core"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "idna",
 ]
 
 [[package]]
 name = "kaaval-devices"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "kaaval-core",
 ]
 
 [[package]]
 name = "kaaval-dns"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "hickory-proto",
  "kaaval-core",
@@ -702,67 +702,67 @@ dependencies = [
 
 [[package]]
 name = "kaaval-firewall"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "kaaval-core",
 ]
 
 [[package]]
 name = "kaaval-heuristics"
-version = "0.0.5"
+version = "0.0.6"
 
 [[package]]
 name = "kaaval-intelligence"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "kaaval-signatures",
 ]
 
 [[package]]
 name = "kaaval-monitor"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "kaaval-behavior",
 ]
 
 [[package]]
 name = "kaaval-policy"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "kaaval-core",
 ]
 
 [[package]]
 name = "kaaval-quarantine"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "kaaval-signatures",
 ]
 
 [[package]]
 name = "kaaval-scanner"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "kaaval-signatures",
 ]
 
 [[package]]
 name = "kaaval-scheduler"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "kaaval-core",
 ]
 
 [[package]]
 name = "kaaval-signatures"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "ring",
 ]
 
 [[package]]
 name = "kaaval-storage"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "kaaval-core",
  "kaaval-devices",
@@ -773,7 +773,7 @@ dependencies = [
 
 [[package]]
 name = "kaaval-updater"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "kaaval-signatures",
  "ring",
@@ -781,7 +781,7 @@ dependencies = [
 
 [[package]]
 name = "kaaval-web"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "argon2",
  "askama",

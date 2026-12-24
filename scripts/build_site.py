@@ -852,7 +852,7 @@ def page_products() -> str:
         <article class="cap-card">
           <div class="cap-head"><h3><a href="/home/">Kaaval Home</a></h3></div>
           <p>Open-source household DNS filtering, parental controls, device discovery, alerts, and local privacy controls for macOS, Windows, Ubuntu, and Raspberry Pi.</p>
-          <p class="cap-status"><span class="badge badge-live">Pre-release (v0.0.5)</span></p>
+          <p class="cap-status"><span class="badge badge-live">Pre-release (v0.0.6)</span></p>
         </article>
         <article class="cap-card">
           <div class="cap-head"><h3><a href="/radar/">Threat Radar</a></h3></div>
@@ -871,8 +871,8 @@ def page_products() -> str:
         </article>
         <article class="cap-card">
           <div class="cap-head"><h3><a href="/downloads/#windows">Windows</a></h3></div>
-          <p>Standalone <code>kaaval.exe</code> CLI, web dashboard, and PowerShell startup task in <code>v0.0.5</code>. Native desktop GUI and code-signed installer are planned.</p>
-          <p class="cap-status"><span class="badge badge-live">Pre-release (v0.0.5)</span></p>
+          <p>Standalone <code>kaaval.exe</code> CLI, web dashboard, and PowerShell startup task in <code>v0.0.6</code>. Native desktop GUI and code-signed installer are planned.</p>
+          <p class="cap-status"><span class="badge badge-live">Pre-release (v0.0.6)</span></p>
         </article>
         <article class="cap-card">
           <div class="cap-head"><h3><a href="/supply-chain/">kaaval-audit CLI &amp; Action</a></h3></div>
@@ -1016,7 +1016,7 @@ def page_downloads() -> str:
       <div class="container">
         <p class="section-eyebrow">One install page · Checksums included</p>
         <h1>Install Kaaval</h1>
-        <p>Choose your platform below. Prebuilt packages and SHA-256 checksums are published on GitHub Releases (current tag: <code>v0.0.5</code> pre-release). All installers preserve existing settings and leave DNS unchanged until you choose to switch.</p>
+        <p>Choose your platform below. Prebuilt packages and SHA-256 checksums are published on GitHub Releases (current tag: <code>v0.0.6</code> pre-release). All installers preserve existing settings and leave DNS unchanged until you choose to switch.</p>
       </div>
     </section>
 
@@ -1045,12 +1045,12 @@ def page_downloads() -> str:
                 <p class="download-meta">Apple Silicon (arm64) &amp; Intel (x86-64) · <code>.dmg</code> desktop app</p>
                 <p>Open the <code>.dmg</code>, drag <strong>Kaaval.app</strong> to <strong>Applications</strong>, and launch it. Use the menu-bar shield to install the background service and protect Wi-Fi DNS through standard macOS password prompts.</p>
                 <div class="install-action-row">
-                  <a class="btn btn-primary" href="https://github.com/pallattu/Kaaval/releases/download/v0.0.5/Kaaval-0.0.5-macos-arm64.dmg">Download Apple Silicon (.dmg)</a>
-                  <a class="btn btn-secondary" href="https://github.com/pallattu/Kaaval/releases/download/v0.0.5/Kaaval-0.0.5-macos-x86_64.dmg">Download Intel Mac (.dmg)</a>
+                  <a class="btn btn-primary" href="https://github.com/pallattu/Kaaval/releases/download/v0.0.6/Kaaval-0.0.6-macos-arm64.dmg">Download Apple Silicon (.dmg)</a>
+                  <a class="btn btn-secondary" href="https://github.com/pallattu/Kaaval/releases/download/v0.0.6/Kaaval-0.0.6-macos-x86_64.dmg">Download Intel Mac (.dmg)</a>
                 </div>
                 <p class="download-submeta">
-                  <a href="https://github.com/pallattu/Kaaval/releases/download/v0.0.5/kaaval-macos-x86_64.tar.gz">Intel CLI (.tar.gz)</a> ·
-                  <a href="https://github.com/pallattu/Kaaval/releases/tag/v0.0.5">SHA-256 &amp; all assets</a> ·
+                  <a href="https://github.com/pallattu/Kaaval/releases/download/v0.0.6/kaaval-macos-x86_64.tar.gz">Intel CLI (.tar.gz)</a> ·
+                  <a href="https://github.com/pallattu/Kaaval/releases/tag/v0.0.6">SHA-256 &amp; all assets</a> ·
                   <a href="https://github.com/pallattu/Kaaval/blob/main/docs/packaging.md">Packaging guide</a>
                 </p>
               </div>
@@ -1062,13 +1062,12 @@ def page_downloads() -> str:
                 <p class="download-meta">x86-64 · Pre-release bundle (code-signed single-file installer planned)</p>
                 <p>Download and extract the bundle, then double-click <code>Install-Kaaval.cmd</code> to approve the standard Windows prompt and start the background service. Dashboard opens at <code>http://127.0.0.1:8080</code>. DNS settings are not modified automatically.</p>
                 <div class="install-action-row">
-                  <a class="btn btn-primary" href="https://github.com/pallattu/Kaaval/releases/download/v0.0.5/kaaval-windows-x86_64.zip">Download Windows x86-64 (.zip)</a>
+                  <a class="btn btn-primary" href="https://github.com/pallattu/Kaaval/releases/download/v0.0.6/kaaval-windows-x86_64.zip">Download Windows x86-64 (.zip)</a>
                 </div>
                 <p class="download-submeta">
-                  <a href="https://github.com/pallattu/Kaaval/releases/download/v0.0.5/kaaval-windows-x86_64.zip.sha256">SHA-256 checksum</a> ·
+                  <a href="https://github.com/pallattu/Kaaval/releases/download/v0.0.6/kaaval-windows-x86_64.zip.sha256">SHA-256 checksum</a> ·
                   <a href="https://github.com/pallattu/Kaaval/blob/main/docs/packaging.md#windows-powershell--scheduled-task">Setup &amp; uninstall guide</a>
                 </p>
-                <p class="install-note">Note: Published <code>v0.0.5</code> archives use <code>install-windows.ps1</code> directly; the double-click <code>Install-Kaaval.cmd</code> launcher ships with the next release.</p>
               </div>
             </div>
 
@@ -1078,11 +1077,11 @@ def page_downloads() -> str:
                 <p class="download-meta">x86-64 (amd64) &amp; ARM64 · Upgrade-safe <code>.deb</code></p>
                 <p>Install the Debian package to preserve existing configs and rules across upgrades, run the <code>systemd</code> service, and open the thin <code>WebKitGTK</code> window from your application menu.</p>
                 <div class="install-action-row">
-                  <a class="btn btn-primary" href="https://github.com/pallattu/Kaaval/releases/download/v0.0.5/kaaval_0.0.5_amd64.deb">Download x86-64 (.deb)</a>
-                  <a class="btn btn-secondary" href="https://github.com/pallattu/Kaaval/releases/download/v0.0.5/kaaval_0.0.5_arm64.deb">Download ARM64 (.deb)</a>
+                  <a class="btn btn-primary" href="https://github.com/pallattu/Kaaval/releases/download/v0.0.6/kaaval_0.0.6_amd64.deb">Download x86-64 (.deb)</a>
+                  <a class="btn btn-secondary" href="https://github.com/pallattu/Kaaval/releases/download/v0.0.6/kaaval_0.0.6_arm64.deb">Download ARM64 (.deb)</a>
                 </div>
                 <p class="download-submeta">
-                  <a href="https://github.com/pallattu/Kaaval/releases/tag/v0.0.5">SHA-256 &amp; all assets</a> ·
+                  <a href="https://github.com/pallattu/Kaaval/releases/tag/v0.0.6">SHA-256 &amp; all assets</a> ·
                   <a href="https://github.com/pallattu/Kaaval/blob/main/docs/packaging.md">Setup guide</a>
                 </p>
               </div>
@@ -1115,8 +1114,8 @@ bash install-kaaval.sh --platform rpi</code></pre>
                 </figure>
                 <p class="download-submeta">
                   <a href="/install.sh">View install.sh</a> ·
-                  <a href="https://github.com/pallattu/Kaaval/releases/download/v0.0.5/kaaval-rpi-0.0.5-arm64.tar.gz">Direct ARM64 bundle (.tar.gz)</a> ·
-                  <a href="https://github.com/pallattu/Kaaval/releases/download/v0.0.5/kaaval-rpi-0.0.5-arm64.tar.gz.sha256">SHA-256 checksum</a> ·
+                  <a href="https://github.com/pallattu/Kaaval/releases/download/v0.0.6/kaaval-rpi-0.0.6-arm64.tar.gz">Direct ARM64 bundle (.tar.gz)</a> ·
+                  <a href="https://github.com/pallattu/Kaaval/releases/download/v0.0.6/kaaval-rpi-0.0.6-arm64.tar.gz.sha256">SHA-256 checksum</a> ·
                   <a href="https://github.com/pallattu/Kaaval/blob/main/docs/raspberry-pi.md">Raspberry Pi guide</a>
                 </p>
                 <p class="install-note">After install: dashboard listens on <code>http://127.0.0.1:8080</code> (use <code>ssh -L 8080:127.0.0.1:8080 &lt;user&gt;@&lt;pi-ip&gt;</code> from a laptop). Uninstall anytime with <code>sudo /usr/local/share/kaaval/uninstall-kaaval.sh</code>.</p>
@@ -1139,10 +1138,9 @@ bash install-kaaval.sh --platform rpi</code></pre>
                 </figure>
                 <p class="download-submeta">
                   <a href="/install.sh">View install.sh</a> ·
-                  <a href="https://github.com/pallattu/Kaaval/releases/tag/v0.0.5">All Linux archives &amp; SHA-256</a> ·
+                  <a href="https://github.com/pallattu/Kaaval/releases/tag/v0.0.6">All Linux archives &amp; SHA-256</a> ·
                   <a href="https://github.com/pallattu/Kaaval/blob/main/docs/packaging.md">Packaging guide</a>
                 </p>
-                <p class="install-note">Note: Published <code>v0.0.5</code> generic Linux tarballs contain the CLI binary only; bundled <code>install-pi.sh</code> support ships with the next release.</p>
               </div>
             </div>
           </div>

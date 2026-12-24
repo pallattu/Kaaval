@@ -2,6 +2,22 @@
 
 All notable changes to Kaaval are documented here.
 
+## `0.0.6` (Pre-release)
+
+- Completed security hardening (`NK-1036` through `NK-1051`): Argon2id concurrency and brute-force limits, DNS rebinding and Host header guards, quarantine symlink and manifest hardening, LaunchDaemon ownership checks, Touch ID Keychain access control with session idle/step-up limits, WebAuthn ES256 and `ring`-backed crypto, per-device revocable peer credentials, TUF-style manifest expiration and key rotation, deterministic parser fuzz suite, per-client DNS rate limiting and anomaly alerts, local DoT/DoH and Apple `.mobileconfig` export, streaming Aho-Corasick scanning, drop-zone filesystem watcher, offline attack-surface auditing, opt-in LAN hygiene scanning, and Linux `nftables` gateway / WireGuard split-DNS profiles.
+- Added offline supply-chain reachability and triage (`NK-1052` through `NK-1061`): feed bundle contract, prod vs dev dependency filtering, CVE-to-symbol index, static reachability for JS/TS, Python, and Rust, Threat Radar urgency triage, OpenVEX v0.2.0 export, `kaaval-audit` CLI and GitHub Action, minimal safe upgrade planner, MCP checks, and the local MIT VS Code extension under `packages/vscode/` (tested in CI).
+- Added IoT and smart-home protection (`NK-1062` through `NK-1069`): passive offline fingerprinting, offline hardware EOL and firmware audit correlation, opt-in LAN hygiene checks (including RTSP, ONVIF, MQTT, and local AI/homelab ports), Smart-TV telemetry summaries, LAN-Only IoT mode with expiring firmware-update windows, DoH/DoT bypass badges, zero-cloud family link safety checker, and the guided household hygiene checklist.
+- Unified `/downloads/` with verified `install.sh` (SHA-256 and SLSA provenance check before `sudo`), double-click Windows `Install-Kaaval.cmd`, and bundled `install-pi.sh` in Linux release archives.
+- Surfaced enrolled peer **Last check-in** and **Health** badges (`Healthy`, `Stale revision`, `Degraded DNS`, `Unreachable`, `Revoked`) on `/status#backup-peer` (`NK-305`) and added multi-node partition, writer-handover, and stale-rejoin rejection tests (`NK-308`).
+- Expanded `docs/migration-kaaval.md` with offline macOS/Ubuntu backup-before-migration and rollback tests (`NK-942`), split endpoint/verification dashboard handlers (`NK-1022`), added a synthetic household journey test (`NK-724`), documented household feed redistribution (`NK-997`), and published `docs/endpoint-quality-report.md` (`NK-971`).
+
+## `0.0.5` (Pre-release)
+
+- Added zero-dependency iOS and Android companion app scaffolds with QR pairing (Versions 5-6), `kaaval://` deep links, quick-pause widgets, and a mobile CI workflow for iOS simulator and Android debug builds.
+- Added host mDNS advertiser, mobile pairing API, and inline macOS Touch ID login prompt.
+- Added local OS-verified password recovery (`NK-1024`, `NK-1026`), `NK-821` pause controls, `NK-903` network preflight checks, Ed25519 update verification, and pinned-TLS peer sync.
+- Moved Supply Chain into a tab inside Vulnerabilities on the public site and updated download links for `v0.0.4`.
+
 ## `0.0.4` (Pre-release)
 
 - Added Windows (`x86_64-pc-windows-msvc`) build support with a token-authenticated loopback-only control endpoint (`crates/cli/src/control.rs`) and `USERPROFILE` home-folder fallback for endpoint quick scans.
