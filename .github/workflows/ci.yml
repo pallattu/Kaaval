@@ -69,3 +69,4 @@ jobs:
           python3 -m unittest tests/test_symbol_index.py -v
           python3 -m unittest tests/test_python_reachability.py -v
           python3 -m unittest tests/test_ci_summary.py -v
+          node --test packages/vscode/test/core.test.js
