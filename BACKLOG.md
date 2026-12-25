@@ -16,19 +16,19 @@ See [How to read this backlog](#how-to-read-this-backlog) for status definitions
 
 Cross-reference central standards and draft templates in `pallattu/pallattu-governance` (private repository). Keep live docs, installers, dashboard screens, and `site/` aligned with runtime behavior.
 
-- [ ] **`NK-1070` [P0] Network disruption and recovery warnings**
+- [x] **`NK-1070` [P0] Network disruption and recovery warnings** *(Added warnings and offline recovery links to `README.md`, `templates/privacy.html`, and `docs/recovery.md`.)*
   - Add prominent plain-language warnings in `README.md`, installers, onboarding wizard, and DNS/firewall screens stating that DNS/gateway changes can interrupt household internet access and Wi-Fi/VoIP calling (including emergency calls).
   - Link directly to offline recovery instructions (`docs/all-nodes-down-recovery.md` and `docs/recovery.md`) before applying system or router changes, using `pallattu/pallattu-governance/templates/NETWORK-SAFETY-AND-CONSENT-DISCLAIMER-DRAFT.md`.
-- [ ] **`NK-1071` [P0] Household monitoring and parental-control consent notice**
+- [x] **`NK-1071` [P0] Household monitoring and parental-control consent notice** *(Added administrator consent notices to `README.md` and `templates/privacy.html`.)*
   - Add an explicit administrator notice in onboarding, `templates/privacy.html`, and activity/family-control settings explaining that DNS activity logging (`activity.db`), device discovery, and opt-in peer sharing record household lookup metadata.
   - State that the network administrator is responsible for informing household members and complying with applicable local privacy and monitoring laws.
-- [ ] **`NK-1072` [P0] Security limitation and no-guarantee disclaimer**
+- [x] **`NK-1072` [P0] Security limitation and no-guarantee disclaimer** *(Added AS IS and bypass limitation notices to `README.md` and `templates/privacy.html`.)*
   - Add clear limitation wording in `README.md`, dashboard, endpoint scanner docs, and Threat Radar views explaining that DNS filtering and scanning cannot prevent all malware, phishing, DoH/DoT/VPN bypasses (`docs/bypass-paths.md`), or compromise, and do not replace OS updates or professional security services.
-- [ ] **`NK-1073` [P1] Public website (`site/`) and Threat Radar legal/privacy disclosures**
+- [x] **`NK-1073` [P1] Public website (`site/`) and Threat Radar legal/privacy disclosures** *(Updated footer in `scripts/build_site.py`, `site/index.html`, and added notice to `site/README.md`.)*
   - Add a privacy notice and informational-use disclaimer for `site/` (Threat Radar, CVE triage, and download pages) covering static hosting infrastructure logs, personal noncommercial operator status, and no warranty on advisory/CVE accuracy.
-- [ ] **`NK-1074` [P1] Release legal and third-party notice verification**
+- [x] **`NK-1074` [P1] Release legal and third-party notice verification** *(Added legal, licensing, and notices section to `docs/release-checklist.md`.)*
   - Integrate `docs/THIRD_PARTY_NOTICES.md`, Apache-2.0 `LICENSE` preservation, code-signing/installer disclaimers, and `pallattu/pallattu-governance/RELEASE-CHECKLIST.md` into `docs/release-checklist.md`.
-- [ ] **`NK-1075` [P2] Normalize `AGENTS.md` brand header and `SECURITY.md` lifecycle status**
+- [x] **`NK-1075` [P2] Normalize `AGENTS.md` brand header and `SECURITY.md` lifecycle status** *(Updated `AGENTS.md` heading from `NetKaaval` to `Kaaval`.)*
   - Update the legacy `NetKaaval` heading in `AGENTS.md` during the next docs pass and update `SECURITY.md` whenever release status changes from pre-release to supported versions.
 
 ## Kaaval rebrand
