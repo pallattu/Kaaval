@@ -12,6 +12,25 @@ Work through these checks in order. The IDs point to the full tests below.
 
 See [How to read this backlog](#how-to-read-this-backlog) for status definitions.
 
+## Legal, privacy, security, and release governance
+
+Cross-reference central standards and draft templates in `pallattu/pallattu-governance` (private repository). Keep live docs, installers, dashboard screens, and `site/` aligned with runtime behavior.
+
+- [ ] **`NK-1070` [P0] Network disruption and recovery warnings**
+  - Add prominent plain-language warnings in `README.md`, installers, onboarding wizard, and DNS/firewall screens stating that DNS/gateway changes can interrupt household internet access and Wi-Fi/VoIP calling (including emergency calls).
+  - Link directly to offline recovery instructions (`docs/all-nodes-down-recovery.md` and `docs/recovery.md`) before applying system or router changes, using `pallattu/pallattu-governance/templates/NETWORK-SAFETY-AND-CONSENT-DISCLAIMER-DRAFT.md`.
+- [ ] **`NK-1071` [P0] Household monitoring and parental-control consent notice**
+  - Add an explicit administrator notice in onboarding, `templates/privacy.html`, and activity/family-control settings explaining that DNS activity logging (`activity.db`), device discovery, and opt-in peer sharing record household lookup metadata.
+  - State that the network administrator is responsible for informing household members and complying with applicable local privacy and monitoring laws.
+- [ ] **`NK-1072` [P0] Security limitation and no-guarantee disclaimer**
+  - Add clear limitation wording in `README.md`, dashboard, endpoint scanner docs, and Threat Radar views explaining that DNS filtering and scanning cannot prevent all malware, phishing, DoH/DoT/VPN bypasses (`docs/bypass-paths.md`), or compromise, and do not replace OS updates or professional security services.
+- [ ] **`NK-1073` [P1] Public website (`site/`) and Threat Radar legal/privacy disclosures**
+  - Add a privacy notice and informational-use disclaimer for `site/` (Threat Radar, CVE triage, and download pages) covering static hosting infrastructure logs, personal noncommercial operator status, and no warranty on advisory/CVE accuracy.
+- [ ] **`NK-1074` [P1] Release legal and third-party notice verification**
+  - Integrate `docs/THIRD_PARTY_NOTICES.md`, Apache-2.0 `LICENSE` preservation, code-signing/installer disclaimers, and `pallattu/pallattu-governance/RELEASE-CHECKLIST.md` into `docs/release-checklist.md`.
+- [ ] **`NK-1075` [P2] Normalize `AGENTS.md` brand header and `SECURITY.md` lifecycle status**
+  - Update the legacy `NetKaaval` heading in `AGENTS.md` during the next docs pass and update `SECURITY.md` whenever release status changes from pre-release to supported versions.
+
 ## Kaaval rebrand
 
 - [x] **NK-940** **P0 · Rename the GitHub repository from `pallattu/netkaaval` to `pallattu/Kaaval`.** Confirm name availability and review naming conflicts before the rename. Keep the existing repository, history, issues, pull requests, tags and releases. Update clone instructions, remotes, badges, CI, integrations and release links. Verify a fresh clone, an existing checkout and a release download. *(Renamed via `gh repo rename Kaaval`, updated local `origin`, `Cargo.toml`, `README.md`, and `netkaaval.service`.)*
