@@ -39,3 +39,7 @@ python3 -m http.server 8081 --bind 127.0.0.1 --directory site
 See [docs/radar-architecture.md](../docs/radar-architecture.md) for how this static site shares `https://kaaval.pallattu.dev` with the planned `pallattu/kaaval-radar` `/api/v1` service, how website publishing stays separate from household software updates, and external source attribution/licensing notes (`NK-983`).
 
 `site/data/advisories.json` currently runs in `live` mode with automated snapshots from CISA KEV, FIRST EPSS, and OSV.dev, while retaining `synthetic-demo` support for offline testing.
+
+## Privacy and informational notice
+
+This static site is operated by Jacob George as a personal, noncommercial initiative under Apache-2.0. It uses no accounts, tracking cookies, or third-party analytics scripts. Cloudflare hosts the site and processes standard network metadata (IP address, time, path, status) for delivery and security. Threat Radar and CVE summaries are informational only and provided as-is without warranty.

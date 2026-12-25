@@ -27,3 +27,9 @@ cargo build --release --locked --bin kaaval
 - Keep `unsafe_code = "forbid"` enabled in the workspace root `Cargo.toml`.
 - Review any license change in `docs/THIRD_PARTY_NOTICES.md` and `specs/adr/0002-runtime-dependencies.md`.
 - Before stable release: enable artifact signing/notarization on macOS (`NK-901`) and publish checksums alongside release notes (`NK-506`).
+
+## Legal, licensing, and notices
+
+- Verify Apache-2.0 `LICENSE` and `docs/THIRD_PARTY_NOTICES.md` are included and current in release packages.
+- Confirm network-disruption, offline recovery, household monitoring consent, and security limitation notices remain accurate in `README.md`, `templates/privacy.html`, and `docs/recovery.md`.
+- Run through `RELEASE-CHECKLIST.md` in `pallattu/pallattu-governance` before publishing stable releases.

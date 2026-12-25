@@ -2,6 +2,8 @@
 
 These steps restore household internet access without needing the Kaaval dashboard, SSH access to a failed node, or any cloud service.
 
+**Emergency-calling note:** A DNS or gateway outage can interrupt Wi-Fi Calling and VoIP services, including emergency calls. Keep these offline instructions accessible on a device that does not rely solely on Kaaval.
+
 ## Warning about unfiltered fallback DNS
 
 Setting a public resolver (such as an ISP resolver) as your router's Secondary DNS provides an always-on bypass: devices frequently query Secondary DNS even while Kaaval is healthy. Only configure an unfiltered fallback temporarily during an outage, and remove it once your Kaaval nodes are healthy again.

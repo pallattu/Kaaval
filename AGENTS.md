@@ -1,4 +1,4 @@
-# NetKaaval contributor instructions
+# Kaaval contributor instructions
 
 - Read README.md, BACKLOG.md and the relevant specifications before editing. Keep work scoped to the selected backlog IDs.
 - Keep policy decisions pure and test clock-dependent behavior with an explicit time source. Keep privileged networking outside the dashboard.
