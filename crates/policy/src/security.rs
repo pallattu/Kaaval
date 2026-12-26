@@ -146,9 +146,14 @@ impl SecuritySnapshot {
         now_unix: i64,
     ) -> Option<SecurityMatch> {
         let key = domain.as_str();
-        let exempted = self.exceptions.values().any(|exc| {
-            exc.domain.as_str() == key && exc.is_active(now_unix) && exc.applies_to(profile_id)
+        let household_key = (key.to_owned(), "household".to_owned());
+        let household_exempted = self.exceptions.get(&household_key)
+            .is_some_and(|exc| exc.is_active(now_unix));
+        let profile_exempted = profile_id.is_some_and(|id| {
+            self.exceptions.get(&(key.to_owned(), format!("profile:{id}")))
+                .is_some_and(|exc| exc.is_active(now_unix))
         });
+        let exempted = household_exempted || profile_exempted;
         if exempted {
             return None;
         }
