@@ -208,7 +208,14 @@ impl<E: NftExecutor> GatewayController<E> {
                 .active_script
                 .as_deref()
                 .unwrap_or("delete table inet kaaval_gateway\n");
-            let _ = self.executor.apply_ruleset(rollback_script);
+            if let Err(err) = self.executor.apply_ruleset(rollback_script) {
+                // The kernel state can no longer be represented by our previous snapshot.
+                self.active_script = None;
+                self.active_policy = None;
+                return Err(FirewallError::ExecutorFailed(format!(
+                    "gateway health check failed and rollback failed: {err:?}"
+                )));
+            }
             return Err(FirewallError::HealthCheckFailed);
         }
 
