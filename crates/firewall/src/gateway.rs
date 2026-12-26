@@ -129,6 +129,15 @@ impl GatewayEnforcementPolicy {
                     "        iifname \"{}\" ip6 saddr != {self_v6} tcp dport 53 redirect to :{port}\n",
                     self.lan_interface
                 ));
+            } else {
+                out.push_str(&format!(
+                    "        iifname \"{}\" meta nfproto ipv6 udp dport 53 redirect to :{port}\n",
+                    self.lan_interface
+                ));
+                out.push_str(&format!(
+                    "        iifname \"{}\" meta nfproto ipv6 tcp dport 53 redirect to :{port}\n",
+                    self.lan_interface
+                ));
             }
             out.push_str("    }\n");
         }
@@ -345,6 +354,15 @@ mod tests {
         assert!(script.contains("192.0.2.50"));
         assert!(!script.contains("192.0.2.51"));
         assert!(script.contains("fd00::50"));
+    }
+
+    #[test]
+    fn renders_ipv6_dns_redirect_without_explicit_host_address() {
+        let mut policy = base_policy();
+        policy.kaaval_lan_ipv6 = None;
+        let script = policy.render_nft_script(1000).unwrap();
+        assert!(script.contains("meta nfproto ipv6 udp dport 53 redirect to :53"));
+        assert!(script.contains("meta nfproto ipv6 tcp dport 53 redirect to :53"));
     }
 
     #[test]
