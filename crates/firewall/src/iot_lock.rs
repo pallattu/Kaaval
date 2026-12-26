@@ -102,7 +102,8 @@ impl LanOnlyDeviceLock {
             let Ok(ip) = cols[1].parse::<IpAddr>() else {
                 continue;
             };
-            let enabled = cols[2] == "1" || cols[2].eq_ignore_ascii_case("true");
+            // Unknown persisted states must not silently disable an existing lock.
+            let enabled = !(cols[2] == "0" || cols[2].eq_ignore_ascii_case("false"));
             let until_raw = cols[3].parse::<u64>().unwrap_or(0);
             out.push(LanOnlyDeviceLock {
                 device_id: cols[0].to_owned(),
@@ -223,6 +224,13 @@ mod tests {
         assert!(!lock.is_internet_blocked(t_exp + 10));
         lock.revoke_firmware_window();
         assert!(lock.is_internet_blocked(t_exp + 10));
+    }
+
+    #[test]
+    fn malformed_enabled_state_does_not_unlock_device() {
+        let locks = LanOnlyDeviceLock::deserialize_all("cam-1\t192.0.2.42\tinvalid\t0\n");
+        assert_eq!(locks.len(), 1);
+        assert!(locks[0].is_internet_blocked(1000));
     }
 
     #[test]
