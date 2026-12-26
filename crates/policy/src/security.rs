@@ -224,6 +224,28 @@ mod tests {
     }
 
     #[test]
+    fn indexed_exceptions_preserve_household_and_profile_precedence() {
+        let threat = DomainName::parse("threat.example").unwrap();
+        let other = DomainName::parse("other.example").unwrap();
+        let adult = ProfileId::new("adult").unwrap();
+        let mut snap = SecuritySnapshot::empty();
+        snap.insert_threat(&threat, ThreatCategory::Malware, "feed", 1);
+        for (domain, scope, expires) in [
+            (threat.clone(), RuleScope::Household, 100),
+            (threat.clone(), RuleScope::Profile(adult.clone()), 200),
+            (other, RuleScope::Household, 300),
+        ] {
+            snap.insert_exception(SecurityException {
+                domain, scope, reason: "test".to_owned(), expires_at_unix: expires,
+            });
+        }
+        assert!(snap.evaluate(&threat, 99).is_none());
+        assert!(snap.evaluate(&threat, 100).is_some());
+        assert!(snap.evaluate_for(&threat, Some(&adult), 199).is_none());
+        assert!(snap.evaluate_for(&threat, Some(&adult), 200).is_some());
+    }
+
+    #[test]
     fn profile_scoped_exception_does_not_relax_other_profiles() {
         let threat = DomainName::parse("phish.example").unwrap();
         let adult = ProfileId::new("adult").unwrap();
