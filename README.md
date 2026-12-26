@@ -121,3 +121,7 @@ Kaaval is a personal, noncommercial open-source project operated by Jacob George
 - **Network disruption and emergency-calling warning:** Changing DNS, DHCP, firewall rules, or gateway routing can interrupt household internet access if Kaaval stops, sleeps, or fails to start. Connectivity loss can disrupt Wi-Fi Calling, VoIP phones, and smart-home alerts, including emergency calling. Save or print the offline recovery steps ([`docs/all-nodes-down-recovery.md`](docs/all-nodes-down-recovery.md) and [`docs/recovery.md`](docs/recovery.md)) before enabling household-wide filtering.
 - **Household monitoring and consent notice:** Enabling local DNS activity logging (`activity.db`), device discovery, family/parental controls, or opt-in peer sharing records domain lookup metadata for connected devices. Network administrators are responsible for informing household members and complying with local privacy and monitoring laws.
 - **Security limitations:** DNS filtering and endpoint scanning cannot block all malware, phishing, trackers, or bypass paths such as hardcoded DNS, encrypted DNS (DoH/DoT/DoQ), VPNs, or cellular data ([`docs/bypass-paths.md`](docs/bypass-paths.md)). Kaaval does not replace OS updates or professional security services. Use only on networks you own or have permission to administer.
+
+## Accessibility
+
+See the [accessibility statement](ACCESSIBILITY.md) for our accessibility target and how to report barriers.
