@@ -21,6 +21,14 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
       - run: cargo +stable fmt --all -- --check
       - run: cargo +stable clippy --workspace --all-targets --locked -- -D warnings
+      - name: Compile all workspace targets
+        run: cargo +stable check --workspace --all-targets --locked
+      - name: Validate security policy regression tests (NK-1090)
+        run: cargo +stable test --locked --manifest-path crates/policy/Cargo.toml
+      - name: Validate firewall and configuration regression tests (NK-1084, NK-1085, NK-1089)
+        run: cargo +stable test --locked --manifest-path crates/firewall/Cargo.toml
+      - name: Validate device discovery and DNS bypass tests
+        run: cargo +stable test --locked --manifest-path crates/devices/Cargo.toml
       - run: cargo +stable test --workspace --locked
       - name: Run deterministic parser fuzz suite (NK-1044)
         run: cargo +stable test --locked -p kaaval --test parser_fuzz
