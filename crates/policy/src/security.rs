@@ -147,10 +147,13 @@ impl SecuritySnapshot {
     ) -> Option<SecurityMatch> {
         let key = domain.as_str();
         let household_key = (key.to_owned(), "household".to_owned());
-        let household_exempted = self.exceptions.get(&household_key)
+        let household_exempted = self
+            .exceptions
+            .get(&household_key)
             .is_some_and(|exc| exc.is_active(now_unix));
         let profile_exempted = profile_id.is_some_and(|id| {
-            self.exceptions.get(&(key.to_owned(), format!("profile:{id}")))
+            self.exceptions
+                .get(&(key.to_owned(), format!("profile:{id}")))
                 .is_some_and(|exc| exc.is_active(now_unix))
         });
         let exempted = household_exempted || profile_exempted;
@@ -236,7 +239,10 @@ mod tests {
             (other, RuleScope::Household, 300),
         ] {
             snap.insert_exception(SecurityException {
-                domain, scope, reason: "test".to_owned(), expires_at_unix: expires,
+                domain,
+                scope,
+                reason: "test".to_owned(),
+                expires_at_unix: expires,
             });
         }
         assert!(snap.evaluate(&threat, 99).is_none());
