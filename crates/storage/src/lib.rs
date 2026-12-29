@@ -341,6 +341,16 @@ impl Store {
 
     /// Validate a backup file completely before restoring it atomically into this store.
     pub fn restore_from(&mut self, backup_path: &Path) -> Result<PolicySnapshot, StorageError> {
+        self.restore_from_with_settings(backup_path, &[])
+    }
+
+    /// Like [`Self::restore_from`], but `settings` replace the backup's values. They are applied
+    /// to a staged copy first, so live data never holds the backup's own values.
+    pub fn restore_from_with_settings(
+        &mut self,
+        backup_path: &Path,
+        settings: &[(&str, String)],
+    ) -> Result<PolicySnapshot, StorageError> {
         let src = Connection::open_with_flags(backup_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         verify_integrity(&src)?;
         let version = read_schema_version(&src)?;
@@ -353,12 +363,20 @@ impl Store {
         // Validate the snapshot inside the backup before replacing live data.
         let _ = load_snapshot_from_conn(&src)?;
 
+        let mut staged = Connection::open_in_memory()?;
         {
-            let backup = Backup::new(&src, &mut self.conn)?;
+            let backup = Backup::new(&src, &mut staged)?;
+            backup.step(-1)?;
+        }
+        let mut staged = Self::init(staged)?;
+        for (key, value) in settings {
+            staged.set_setting(key, value)?;
+        }
+        {
+            let backup = Backup::new(&staged.conn, &mut self.conn)?;
             backup.step(-1)?;
         }
         self.conn.pragma_update(None, "foreign_keys", "ON")?;
-        run_migrations(&mut self.conn)?;
         self.load_active_snapshot()
     }
 }
@@ -688,6 +706,18 @@ mod tests {
         assert_eq!(
             store.get_setting("mode").unwrap().as_deref(),
             Some("loopback")
+        );
+
+        // Supplied settings replace the backup's values and survive reopening the file.
+        store
+            .restore_from_with_settings(&backup_path, &[("mode", "kept".to_owned())])
+            .unwrap();
+        drop(store);
+        let reopened = Store::open(&live_path).unwrap();
+        assert_eq!(reopened.active_revision().unwrap(), 1);
+        assert_eq!(
+            reopened.get_setting("mode").unwrap().as_deref(),
+            Some("kept")
         );
 
         let _ = std::fs::remove_dir_all(&dir);

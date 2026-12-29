@@ -612,6 +612,8 @@ impl WebState {
                 csrf_token: session.csrf_token.clone(),
                 expires_at_unix: now_unix.saturating_add(ttl_secs),
                 created_at_unix: now_unix,
+                last_seen_unix: now_unix,
+                phone_credential: session.phone_credential.clone(),
             });
             // Bound retained sessions to prevent unbounded growth.
             if entries.len() > 20 {
@@ -623,6 +625,43 @@ impl WebState {
                 &auth::serialize_persisted_sessions(&entries),
             );
         }
+    }
+
+    /// Record activity on a persisted session (at most once per
+    /// [`auth::SESSION_TOUCH_INTERVAL_SECS`]). Returns `false` when it was idle for `idle_ttl`
+    /// by wall-clock time, which also covers time the host spent asleep or stopped.
+    fn touch_persisted_session(&self, session_id: &str, idle_ttl: Duration) -> bool {
+        let now_unix = self.wall_clock.unix_secs();
+        let token_hash = auth::hash_session_token(session_id);
+        let Ok(mut store) = self.store.lock() else {
+            return false;
+        };
+        let Some(raw) = store.get_setting(auth::SESSIONS_SETTING).ok().flatten() else {
+            return true;
+        };
+        let mut entries = auth::deserialize_persisted_sessions(&raw, now_unix);
+        let Some(entry) = entries.iter_mut().find(|e| e.token_hash == token_hash) else {
+            return true;
+        };
+        if entry.is_idle_expired(now_unix, idle_ttl) {
+            return false;
+        }
+        if now_unix.abs_diff(entry.last_seen_unix) >= auth::SESSION_TOUCH_INTERVAL_SECS as u64 {
+            entry.last_seen_unix = now_unix;
+            let _ = store.set_setting(
+                auth::SESSIONS_SETTING,
+                &auth::serialize_persisted_sessions(&entries),
+            );
+        }
+        true
+    }
+
+    /// End one session in memory and in persistent storage.
+    fn end_session(&self, session_id: &str) {
+        if let Ok(mut sessions) = self.sessions.lock() {
+            sessions.remove(session_id);
+        }
+        self.remove_persisted_session(session_id);
     }
 
     /// Remove a single persisted session hash on explicit sign-out.
@@ -789,6 +828,37 @@ impl WebState {
             .map(DnsHandle::metrics)
             .unwrap_or_default()
     }
+}
+
+/// Restore a policy backup without undoing security decisions made since it was taken.
+///
+/// Paired phones, enrolled computers and passkeys already recorded on this host are kept as
+/// they are, so an older backup cannot bring back a revoked credential. A host with no such
+/// records takes them from the backup. Sessions and the recovery code are always cleared.
+pub fn restore_backup(
+    store: &mut Store,
+    backup_path: &std::path::Path,
+) -> Result<kaaval_policy::PolicySnapshot, kaaval_storage::StorageError> {
+    let mut settings = Vec::new();
+    for key in [
+        mobile_api::PAIRED_ADMINS_SETTING,
+        peer_api::ENROLLMENT_SETTING,
+        passkeys::PASSKEYS_SETTING,
+    ] {
+        if let Some(value) = store.get_setting(key)? {
+            settings.push((key, value));
+        }
+    }
+    // Move past this host's epoch so a running service drops its in-memory sessions too.
+    let next_epoch = store
+        .get_setting(auth::SESSION_EPOCH_SETTING)?
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0)
+        .saturating_add(1);
+    settings.push((auth::SESSION_EPOCH_SETTING, next_epoch.to_string()));
+    settings.push((auth::SESSIONS_SETTING, String::new()));
+    settings.push((auth::RECOVERY_CODE_HASH_SETTING, String::new()));
+    store.restore_from_with_settings(backup_path, &settings)
 }
 
 /// Serve the dashboard router on an already-bound TCP listener.
@@ -1094,43 +1164,64 @@ fn current_session(state: &WebState, headers: &HeaderMap) -> Option<Session> {
             sessions.clear();
         }
     }
-    if let Some(sess) = state.sessions.lock().ok()?.get(&token, now) {
+    let (expired, live, idle_ttl) = {
+        let mut sessions = state.sessions.lock().ok()?;
+        let expired = sessions.evict_if_expired(&token, now);
+        (expired, sessions.get(&token, now), sessions.idle_ttl())
+    };
+    if expired {
+        // Never fall through to the persisted copy of a session that just timed out.
+        state.remove_persisted_session(&token);
+        return None;
+    }
+    if let Some(sess) = live {
+        if !phone_session_authorized(state, sess.phone_credential.as_deref())
+            || !state.touch_persisted_session(&token, idle_ttl)
+        {
+            state.end_session(&token);
+            return None;
+        }
         return Some(sess);
     }
     // Check SHA-256-hashed persisted sessions so restarts keep the user signed in.
     let now_unix = state.wall_clock.unix_secs();
     let token_hash = auth::hash_session_token(&token);
     let found = {
-        let mut store = state.store.lock().ok()?;
+        let store = state.store.lock().ok()?;
         let raw = store.get_setting(auth::SESSIONS_SETTING).ok().flatten()?;
-        let entries = auth::deserialize_persisted_sessions(&raw, now_unix);
-        let serialized = auth::serialize_persisted_sessions(&entries);
-        if serialized != raw {
-            let _ = store.set_setting(auth::SESSIONS_SETTING, &serialized);
-        }
-        entries
+        auth::deserialize_persisted_sessions(&raw, now_unix)
             .into_iter()
             .find(|e| auth::constant_time_eq(e.token_hash.as_bytes(), token_hash.as_bytes()))
     }?;
-    let remaining_secs = found.expires_at_unix.saturating_sub(now_unix);
-    if remaining_secs <= 0 {
+    if !phone_session_authorized(state, found.phone_credential.as_deref())
+        || !state.touch_persisted_session(&token, idle_ttl)
+    {
+        state.remove_persisted_session(&token);
         return None;
     }
-    let remaining = Duration::from_secs(remaining_secs as u64);
-    let step_up_valid = found.created_at_unix > 0
-        && now_unix.saturating_sub(found.created_at_unix)
-            < auth::RECENT_AUTH_WINDOW.as_secs() as i64;
-    if let Ok(mut sessions) = state.sessions.lock() {
-        sessions.restore(
-            token.clone(),
-            found.csrf_token.clone(),
-            now,
-            remaining,
-            step_up_valid,
-        );
-        return sessions.get(&token, now);
-    }
-    None
+    let remaining = Duration::from_secs(found.expires_at_unix.saturating_sub(now_unix) as u64);
+    let auth_age = u64::try_from(now_unix.saturating_sub(found.created_at_unix))
+        .ok()
+        .map(Duration::from_secs);
+    let mut sessions = state.sessions.lock().ok()?;
+    sessions.restore(
+        token.clone(),
+        found.csrf_token,
+        now,
+        remaining,
+        auth_age,
+        found.phone_credential,
+    );
+    sessions.get(&token, now)
+}
+
+/// A session opened by a paired phone stays valid only while that phone's credential does.
+fn phone_session_authorized(state: &WebState, phone_credential: Option<&str>) -> bool {
+    phone_credential.is_none_or(|credential| {
+        mobile_api::load_pairing_registry(state)
+            .find_authorized_by_credential(credential)
+            .is_some()
+    })
 }
 
 /// Structural Axum extractor requiring an authenticated administrator session (`NK-1044`).
@@ -1848,10 +1939,7 @@ async fn logout_submit(
         Ok(s) => s,
         Err(resp) => return resp,
     };
-    if let Ok(mut sessions) = state.sessions.lock() {
-        sessions.remove(&session.id);
-    }
-    state.remove_persisted_session(&session.id);
+    state.end_session(&session.id);
     let clear = clear_session_cookie_header(state.secure_cookies);
     ([(header::SET_COOKIE, clear)], Redirect::to("/login")).into_response()
 }
@@ -2804,7 +2892,7 @@ async fn enroll_issue_submit(
     headers: HeaderMap,
     Form(form): Form<EnrollIssueForm>,
 ) -> Response {
-    let session = match validate_mutation(&state, &headers, &form.csrf_token) {
+    let session = match validate_recent_mutation(&state, &headers, &form.csrf_token) {
         Ok(s) => s,
         Err(resp) => return resp,
     };
@@ -2892,7 +2980,7 @@ async fn mobile_pair_issue_submit(
     headers: HeaderMap,
     Form(form): Form<MobilePairIssueForm>,
 ) -> Response {
-    let session = match validate_mutation(&state, &headers, &form.csrf_token) {
+    let session = match validate_recent_mutation(&state, &headers, &form.csrf_token) {
         Ok(s) => s,
         Err(resp) => return resp,
     };
@@ -3131,6 +3219,9 @@ fn trimmed_note(raw: &str) -> Option<String> {
         Some(t.chars().take(160).collect())
     }
 }
+
+#[cfg(test)]
+mod access_tests;
 
 #[cfg(test)]
 mod tests {

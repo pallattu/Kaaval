@@ -26,6 +26,8 @@ pub const LOGIN_MAX_FAILURES: u32 = 5;
 pub const LOGIN_LOCKOUT_SECS: i64 = 15 * 60;
 /// Sliding idle session timeout (2 hours of inactivity).
 pub const DEFAULT_SESSION_IDLE_TTL: Duration = Duration::from_secs(2 * 60 * 60);
+/// Minimum interval between persisted `last_seen` updates for an active session.
+pub const SESSION_TOUCH_INTERVAL_SECS: i64 = 60;
 /// Recent authentication window required for high-risk admin actions (15 minutes).
 pub const RECENT_AUTH_WINDOW: Duration = Duration::from_secs(15 * 60);
 
@@ -66,6 +68,17 @@ pub struct PersistedSession {
     pub csrf_token: String,
     pub expires_at_unix: i64,
     pub created_at_unix: i64,
+    /// Last request time, refreshed at most every [`SESSION_TOUCH_INTERVAL_SECS`].
+    pub last_seen_unix: i64,
+    /// Credential hash of the paired phone that opened this session, if any.
+    pub phone_credential: Option<String>,
+}
+
+impl PersistedSession {
+    /// True when no request arrived within `idle_ttl` of `now_unix`.
+    pub fn is_idle_expired(&self, now_unix: i64, idle_ttl: Duration) -> bool {
+        now_unix.saturating_sub(self.last_seen_unix) >= idle_ttl.as_secs() as i64
+    }
 }
 
 /// Compute the SHA-256 hex digest of a session cookie token (raw tokens are never stored).
@@ -73,48 +86,56 @@ pub fn hash_session_token(token: &str) -> String {
     kaaval_signatures::sha256_hex(token.as_bytes())
 }
 
-/// Serialize unexpired persisted sessions as TSV (`<sha256_hex>\t<csrf_token>\t<expires_unix>\t<created_unix>`).
+/// Serialize persisted sessions as TSV
+/// (`<sha256_hex>\t<csrf>\t<expires_unix>\t<created_unix>\t<last_seen_unix>\t<phone_credential>`).
 pub fn serialize_persisted_sessions(entries: &[PersistedSession]) -> String {
     let mut out = String::new();
     for e in entries {
         out.push_str(&format!(
-            "{}\t{}\t{}\t{}\n",
-            e.token_hash, e.csrf_token, e.expires_at_unix, e.created_at_unix
+            "{}\t{}\t{}\t{}\t{}\t{}\n",
+            e.token_hash,
+            e.csrf_token,
+            e.expires_at_unix,
+            e.created_at_unix,
+            e.last_seen_unix,
+            e.phone_credential.as_deref().unwrap_or("")
         ));
     }
     out
 }
 
 /// Deserialize persisted sessions, skipping malformed lines and expired entries.
+///
+/// Rows from older releases record neither activity nor the phone that opened them, so idle
+/// expiry and phone revocation cannot be enforced; they are dropped and need a new sign-in.
 pub fn deserialize_persisted_sessions(raw: &str, now_unix: i64) -> Vec<PersistedSession> {
     let mut out = Vec::new();
     for line in raw.lines() {
-        let mut parts = line.split('\t');
-        let (Some(token_hash), Some(csrf_token), Some(exp_raw)) =
-            (parts.next(), parts.next(), parts.next())
-        else {
+        let parts: Vec<&str> = line.split('\t').collect();
+        let [token_hash, csrf_token, exp_raw, created_raw, seen_raw, phone_raw] = parts[..] else {
             continue;
         };
-        let created_raw = parts.next();
-        if parts.next().is_some() {
-            continue;
-        }
         if token_hash.len() != 64
             || !token_hash.bytes().all(|b| b.is_ascii_hexdigit())
             || csrf_token.is_empty()
         {
             continue;
         }
-        let Ok(expires_at_unix) = exp_raw.parse::<i64>() else {
+        let (Ok(expires_at_unix), Ok(created_at_unix), Ok(last_seen_unix)) = (
+            exp_raw.parse::<i64>(),
+            created_raw.parse::<i64>(),
+            seen_raw.parse::<i64>(),
+        ) else {
             continue;
         };
-        let created_at_unix = created_raw.and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
         if expires_at_unix > now_unix {
             out.push(PersistedSession {
                 token_hash: token_hash.to_owned(),
                 csrf_token: csrf_token.to_owned(),
                 expires_at_unix,
                 created_at_unix,
+                last_seen_unix,
+                phone_credential: (!phone_raw.is_empty()).then(|| phone_raw.to_owned()),
             });
         }
     }
@@ -130,6 +151,8 @@ pub struct Session {
     pub last_seen: Instant,
     pub expires_at: Instant,
     pub step_up_valid: bool,
+    /// Credential hash of the paired phone that opened this session, if any.
+    pub phone_credential: Option<String>,
 }
 
 impl Session {
@@ -172,19 +195,36 @@ impl SessionStore {
             last_seen: now,
             expires_at: now + self.ttl,
             step_up_valid: true,
+            phone_credential: None,
         };
         self.sessions.insert(id, session.clone());
         session
     }
 
-    /// Return the session if present and within both absolute and idle TTLs; refresh `last_seen`.
-    pub fn get(&mut self, id: &str, now: Instant) -> Option<Session> {
-        let expired = {
-            let s = self.sessions.get(id)?;
+    /// Create a session for a paired phone. It is bound to the phone's credential, so revoking
+    /// the phone ends it, and it never counts as a recent password sign-in.
+    pub fn create_for_phone(&mut self, now: Instant, phone_credential: &str) -> Session {
+        let mut session = self.create(now);
+        session.step_up_valid = false;
+        session.phone_credential = Some(phone_credential.to_owned());
+        self.sessions.insert(session.id.clone(), session.clone());
+        session
+    }
+
+    /// Remove `id` if it passed its absolute or idle limit; returns true when it was removed.
+    pub fn evict_if_expired(&mut self, id: &str, now: Instant) -> bool {
+        let expired = self.sessions.get(id).is_some_and(|s| {
             now >= s.expires_at || now.saturating_duration_since(s.last_seen) >= self.idle_ttl
-        };
+        });
         if expired {
             self.sessions.remove(id);
+        }
+        expired
+    }
+
+    /// Return the session if present and within both absolute and idle TTLs; refresh `last_seen`.
+    pub fn get(&mut self, id: &str, now: Instant) -> Option<Session> {
+        if self.evict_if_expired(id, now) {
             return None;
         }
         let s = self.sessions.get_mut(id)?;
@@ -221,23 +261,33 @@ impl SessionStore {
         self.ttl
     }
 
+    pub fn idle_ttl(&self) -> Duration {
+        self.idle_ttl
+    }
+
     /// Re-hydrate a session validated from persistent hashed storage after a restart.
+    ///
+    /// `auth_age` is the time since the original sign-in, so a restart never extends the
+    /// step-up window. Pass `None` when it is unknown.
     pub fn restore(
         &mut self,
         id: String,
         csrf_token: String,
         now: Instant,
         remaining: Duration,
-        step_up_valid: bool,
+        auth_age: Option<Duration>,
+        phone_credential: Option<String>,
     ) {
         self.prune_expired(now);
+        let signed_in_at = auth_age.and_then(|age| now.checked_sub(age));
         let session = Session {
             id: id.clone(),
             csrf_token,
-            created_at: now,
+            created_at: signed_in_at.unwrap_or(now),
             last_seen: now,
             expires_at: now + remaining,
-            step_up_valid,
+            step_up_valid: signed_in_at.is_some() && phone_credential.is_none(),
+            phone_credential,
         };
         self.sessions.insert(id, session);
     }

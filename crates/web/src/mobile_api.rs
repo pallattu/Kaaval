@@ -311,12 +311,13 @@ pub(crate) async fn mobile_session_handler(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(resp) = verify_paired_bearer(&state, &headers) {
-        return resp;
-    }
+    let dev = match verify_paired_bearer(&state, &headers) {
+        Ok(d) => d,
+        Err(resp) => return resp,
+    };
     let now = state.clock.now();
     let session = match state.sessions.lock() {
-        Ok(mut sessions) => sessions.create(now),
+        Ok(mut sessions) => sessions.create_for_phone(now, &dev.credential_fingerprint),
         Err(_) => {
             return json_response(
                 StatusCode::INTERNAL_SERVER_ERROR,

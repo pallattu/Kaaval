@@ -2,6 +2,10 @@
 
 All notable changes to Kaaval are documented here.
 
+## Unreleased
+
+- Fixed dashboard access control (`NK-1119`, `NK-1120`, `NK-1121`, `NK-1126`, `NK-1145`, `NK-1146`): the two-hour idle limit now applies to every session, revoking a phone ends its dashboard session, phone sessions cannot perform sensitive actions without a password sign-in, issuing enrollment or phone pairing codes needs a sign-in within the last 15 minutes, enrollment fields are validated, and restoring a backup no longer reactivates revoked devices. Everyone must sign in once after upgrading.
+
 ## `0.0.6` (Pre-release)
 
 - Completed security hardening (`NK-1036` through `NK-1051`): Argon2id concurrency and brute-force limits, DNS rebinding and Host header guards, quarantine symlink and manifest hardening, LaunchDaemon ownership checks, Touch ID Keychain access control with session idle/step-up limits, WebAuthn ES256 and `ring`-backed crypto, per-device revocable peer credentials, TUF-style manifest expiration and key rotation, deterministic parser fuzz suite, per-client DNS rate limiting and anomaly alerts, local DoT/DoH and Apple `.mobileconfig` export, streaming Aho-Corasick scanning, drop-zone filesystem watcher, offline attack-surface auditing, opt-in LAN hygiene scanning, and Linux `nftables` gateway / WireGuard split-DNS profiles.

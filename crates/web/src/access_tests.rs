@@ -1,0 +1,391 @@
+//! Regression tests for sessions, paired phones, enrollment and backup restore
+//! (`NK-1119`, `NK-1120`, `NK-1121`, `NK-1126`, `NK-1145`, `NK-1146`).
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use kaaval_cluster::enrollment::{EnrolledRole, EnrollmentRegistry};
+use kaaval_cluster::pairing::{AdminPairingRegistry, PairingClaim};
+use kaaval_cluster::NodeId;
+use kaaval_storage::Store;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+use crate::{
+    auth, build_router, hash_session_token, mobile_api, peer_api, restore_backup, WebState,
+    DEFAULT_SESSION_TTL,
+};
+
+const PASSWORD: &str = "valid-admin-pass-123";
+const PEER_TOKEN: &str = "synthetic-peer-token";
+
+/// Monotonic and wall clocks that can be advanced separately, as when a host sleeps.
+struct TestClock {
+    mono: Mutex<Instant>,
+    wall: AtomicI64,
+}
+
+impl TestClock {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            mono: Mutex::new(Instant::now() + Duration::from_secs(30 * 24 * 3600)),
+            wall: AtomicI64::new(1_800_000_000),
+        })
+    }
+    fn sleep_host(&self, minutes: u64) {
+        self.wall.fetch_add(minutes as i64 * 60, Ordering::SeqCst);
+    }
+    fn advance(&self, minutes: u64) {
+        *self.mono.lock().unwrap() += Duration::from_secs(minutes * 60);
+        self.sleep_host(minutes);
+    }
+}
+
+impl kaaval_dns::Clock for TestClock {
+    fn now(&self) -> Instant {
+        *self.mono.lock().unwrap()
+    }
+}
+
+impl kaaval_dns::WallClock for TestClock {
+    fn unix_secs(&self) -> i64 {
+        self.wall.load(Ordering::SeqCst)
+    }
+}
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("kaaval-access-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+    fn path(&self, file: &str) -> PathBuf {
+        self.0.join(file)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Start a dashboard on loopback. Calling it again with the same database simulates a restart.
+async fn serve(store: Store, clock: &Arc<TestClock>) -> (Arc<WebState>, SocketAddr) {
+    let state = Arc::new(
+        WebState::with_dependencies(store, DEFAULT_SESSION_TTL, false, clock.clone(), None)
+            .with_wall_clock(clock.clone())
+            .with_peer_token(Some(PEER_TOKEN.to_owned())),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = build_router(Arc::clone(&state));
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (state, addr)
+}
+
+async fn request(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    extra_header: &str,
+    body: &str,
+) -> String {
+    let req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\n{extra_header}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    stream.write_all(req.as_bytes()).await.unwrap();
+    let mut resp = Vec::new();
+    stream.read_to_end(&mut resp).await.unwrap();
+    String::from_utf8_lossy(&resp).into_owned()
+}
+
+fn status(resp: &str) -> &str {
+    resp.split(' ').nth(1).unwrap_or("")
+}
+
+fn cookie(resp: &str) -> String {
+    let start = resp.find("nk_session=").expect("session cookie");
+    let value = resp[start..].split(';').next().unwrap();
+    format!("Cookie: {value}")
+}
+
+async fn login(addr: SocketAddr) -> String {
+    let resp = request(
+        addr,
+        "POST",
+        "/login",
+        "Accept: */*",
+        &format!("password={PASSWORD}"),
+    )
+    .await;
+    assert_eq!(status(&resp), "303", "{resp}");
+    cookie(&resp)
+}
+
+async fn signed_in(addr: SocketAddr, cookie: &str) -> bool {
+    let resp = request(addr, "GET", "/rules", cookie, "").await;
+    match status(&resp) {
+        "200" => true,
+        "303" => false,
+        _ => panic!("{resp}"),
+    }
+}
+
+fn stored_csrf(state: &WebState) -> String {
+    let raw = state
+        .store
+        .lock()
+        .unwrap()
+        .get_setting(auth::SESSIONS_SETTING)
+        .unwrap()
+        .unwrap();
+    raw.lines()
+        .last()
+        .unwrap()
+        .split('\t')
+        .nth(1)
+        .unwrap()
+        .to_owned()
+}
+
+fn pair_phone(state: &WebState, clock: &TestClock, id: &str, token: &str) {
+    use kaaval_dns::WallClock as _;
+    let now = clock.unix_secs() as u64;
+    let mut reg = mobile_api::load_pairing_registry(state);
+    reg.issue_invite("CODE", NodeId::new("host").unwrap(), "fp", now, 600);
+    reg.redeem_pending_invite(
+        "CODE",
+        "fp",
+        PairingClaim {
+            device_id: id.to_owned(),
+            label: id.to_owned(),
+            credential_fingerprint: hash_session_token(token),
+        },
+        now,
+    )
+    .unwrap();
+    reg.prune_expired_invites(now);
+    mobile_api::save_pairing_registry(state, &reg);
+}
+
+fn revoke_phone(state: &WebState, id: &str) {
+    let mut reg = mobile_api::load_pairing_registry(state);
+    assert!(reg.revoke(id));
+    mobile_api::save_pairing_registry(state, &reg);
+}
+
+async fn phone_api_status(addr: SocketAddr, token: &str) -> String {
+    let auth = format!("Authorization: Bearer {token}");
+    let resp = request(addr, "GET", "/api/mobile/summary", &auth, "").await;
+    status(&resp).to_owned()
+}
+
+#[tokio::test]
+async fn idle_login_ends_after_two_hours_and_stays_ended() {
+    let clock = TestClock::new();
+    let (state, addr) = serve(Store::open_in_memory().unwrap(), &clock).await;
+    state.reset_admin_password(PASSWORD).unwrap();
+
+    let sess = login(addr).await;
+    for _ in 0..3 {
+        clock.advance(90);
+        assert!(signed_in(addr, &sess).await, "activity keeps it alive");
+    }
+    clock.advance(121);
+    assert!(!signed_in(addr, &sess).await);
+    assert!(!signed_in(addr, &sess).await, "must not come back on retry");
+
+    // Time the host spent asleep counts as idle, though its monotonic clock stood still.
+    let sess = login(addr).await;
+    clock.sleep_host(121);
+    assert!(!signed_in(addr, &sess).await);
+}
+
+#[tokio::test]
+async fn restart_keeps_active_session_without_extending_idle_or_step_up() {
+    let dir = TempDir::new("restart");
+    let db = dir.path("kaaval.db");
+    let clock = TestClock::new();
+    let (state, addr) = serve(Store::open(&db).unwrap(), &clock).await;
+    state.reset_admin_password(PASSWORD).unwrap();
+    let sess = login(addr).await;
+    let form = format!("csrf_token={}", stored_csrf(&state));
+
+    // Ten minutes after sign-in, a restart must not start a new 15-minute step-up window.
+    clock.advance(10);
+    let (_, addr) = serve(Store::open(&db).unwrap(), &clock).await;
+    let ok = request(addr, "POST", "/status/recovery-code", &sess, &form).await;
+    assert_eq!(status(&ok), "200", "{ok}");
+    clock.advance(10);
+    let denied = request(addr, "POST", "/status/recovery-code", &sess, &form).await;
+    assert_eq!(status(&denied), "403", "{denied}");
+
+    // Recent activity survives a restart; two idle hours do not.
+    clock.advance(100);
+    assert!(signed_in(addr, &sess).await);
+    clock.advance(100);
+    let (_, addr) = serve(Store::open(&db).unwrap(), &clock).await;
+    assert!(signed_in(addr, &sess).await);
+    clock.advance(121);
+    let (_, addr) = serve(Store::open(&db).unwrap(), &clock).await;
+    assert!(!signed_in(addr, &sess).await);
+}
+
+#[test]
+fn session_rows_from_older_releases_need_a_new_sign_in() {
+    let hash = hash_session_token("token");
+    let legacy = format!("{hash}\tcsrf\t9999\t100\n");
+    assert!(auth::deserialize_persisted_sessions(&legacy, 200).is_empty());
+    let current = format!("{hash}\tcsrf\t9999\t100\t150\t\n");
+    let entries = auth::deserialize_persisted_sessions(&current, 200);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(auth::serialize_persisted_sessions(&entries), current);
+}
+
+#[tokio::test]
+async fn phone_session_has_no_step_up_and_ends_on_revocation() {
+    let dir = TempDir::new("phone");
+    let db = dir.path("kaaval.db");
+    let clock = TestClock::new();
+    let (state, addr) = serve(Store::open(&db).unwrap(), &clock).await;
+    state.reset_admin_password(PASSWORD).unwrap();
+    pair_phone(&state, &clock, "phone-1", "tok-1");
+    pair_phone(&state, &clock, "phone-2", "tok-2");
+
+    let open = |token: &'static str| async move {
+        let auth = format!("Authorization: Bearer {token}");
+        let resp = request(addr, "POST", "/api/mobile/session", &auth, "").await;
+        assert_eq!(status(&resp), "200", "{resp}");
+        cookie(&resp)
+    };
+    let other = open("tok-2").await;
+    let phone = open("tok-1").await;
+    let csrf = stored_csrf(&state);
+    let admin = login(addr).await;
+    let admin_csrf = stored_csrf(&state);
+    assert!(signed_in(addr, &phone).await);
+
+    // Issuing admin credentials needs a recent password sign-in, otherwise a phone could pair
+    // a second device and keep access after being revoked.
+    for (path, fields) in [
+        ("/status/recovery-code", ""),
+        ("/status/mobile-pair/issue", ""),
+        ("/enroll/issue", "&role=admin"),
+    ] {
+        let form = format!("csrf_token={csrf}{fields}");
+        let denied = request(addr, "POST", path, &phone, &form).await;
+        assert_eq!(status(&denied), "403", "{path}: {denied}");
+        assert!(denied.contains("sign in again"), "{path}: {denied}");
+        let form = format!("csrf_token={admin_csrf}{fields}");
+        let allowed = request(addr, "POST", path, &admin, &form).await;
+        assert_eq!(status(&allowed), "200", "{path}: {allowed}");
+    }
+
+    // The restriction survives a restart, and revocation then ends only that phone's session.
+    let (state, addr) = serve(Store::open(&db).unwrap(), &clock).await;
+    assert!(signed_in(addr, &phone).await);
+    let form = format!("csrf_token={csrf}");
+    let denied = request(addr, "POST", "/status/recovery-code", &phone, &form).await;
+    assert_eq!(status(&denied), "403", "{denied}");
+
+    revoke_phone(&state, "phone-1");
+    assert!(!signed_in(addr, &phone).await);
+    assert!(signed_in(addr, &other).await);
+    assert!(signed_in(addr, &admin).await);
+    let (_, addr) = serve(Store::open(&db).unwrap(), &clock).await;
+    assert!(!signed_in(addr, &phone).await);
+}
+
+#[tokio::test]
+async fn restore_keeps_revocations_and_newer_pairings() {
+    let dir = TempDir::new("restore");
+    let backup = dir.path("backup.db");
+    let clock = TestClock::new();
+    let (state, addr) = serve(Store::open(&dir.path("kaaval.db")).unwrap(), &clock).await;
+    state.reset_admin_password(PASSWORD).unwrap();
+    pair_phone(&state, &clock, "old-phone", "tok-old");
+    let mut reg = EnrollmentRegistry::new(1);
+    reg.issue_token("EP", EnrolledRole::HouseholdAdmin, u64::MAX);
+    reg.enroll_with_credential("EP", "laptop", "0.0.6", Some("cred".to_owned()), 1)
+        .unwrap();
+    peer_api::save_enrollment_registry(&state, &reg);
+    state.store.lock().unwrap().backup_to(&backup).unwrap();
+
+    revoke_phone(&state, "old-phone");
+    pair_phone(&state, &clock, "new-phone", "tok-new");
+    assert!(reg.revoke("laptop"));
+    peer_api::save_enrollment_registry(&state, &reg);
+
+    let sess = login(addr).await;
+    let form = format!(
+        "csrf_token={}&backup_path={}",
+        stored_csrf(&state),
+        backup.display()
+    );
+    let restored = request(addr, "POST", "/backup/restore", &sess, &form).await;
+    assert_eq!(status(&restored), "303", "{restored}");
+
+    assert!(!signed_in(addr, &sess).await);
+    assert_eq!(phone_api_status(addr, "tok-old").await, "401");
+    assert_eq!(phone_api_status(addr, "tok-new").await, "200");
+    assert!(peer_api::load_enrollment_registry(&state)
+        .find_authorized_by_credential("cred")
+        .is_none());
+
+    // Restoring from another process, as `kaaval restore` does, also ends live sessions.
+    let sess = login(addr).await;
+    let mut cli_store = Store::open(&dir.path("kaaval.db")).unwrap();
+    restore_backup(&mut cli_store, &backup).unwrap();
+    assert!(!signed_in(addr, &sess).await);
+    assert_eq!(phone_api_status(addr, "tok-old").await, "401");
+
+    // A replacement host has no records of its own, so it takes them from the backup.
+    let mut fresh = Store::open_in_memory().unwrap();
+    restore_backup(&mut fresh, &backup).unwrap();
+    let raw = fresh
+        .get_setting(mobile_api::PAIRED_ADMINS_SETTING)
+        .unwrap()
+        .unwrap();
+    assert!(AdminPairingRegistry::deserialize(&raw)
+        .find_authorized_by_credential(&hash_session_token("tok-old"))
+        .is_some());
+}
+
+#[tokio::test]
+async fn enrollment_fields_cannot_inject_an_admin_code() {
+    let clock = TestClock::new();
+    let (state, addr) = serve(Store::open_in_memory().unwrap(), &clock).await;
+    let mut reg = EnrollmentRegistry::new(0);
+    reg.issue_token("EP", EnrolledRole::EndpointOnly, u64::MAX);
+    peer_api::save_enrollment_registry(&state, &reg);
+    let auth = format!("Authorization: Bearer {PEER_TOKEN}");
+    let tail = "%090%090%09false%09%0ATOK%09EVIL%09admin%0999999999999%09false%0AX";
+
+    for form in [
+        format!("code=EP&device_id=laptop&software_version=1{tail}"),
+        format!("code=EP&device_id=laptop%09endpoint%091{tail}&software_version=1"),
+    ] {
+        let resp = request(addr, "POST", "/api/peer/enroll", &auth, &form).await;
+        assert_eq!(status(&resp), "400", "{resp}");
+    }
+    let evil = "code=EVIL&device_id=evil&software_version=1";
+    let resp = request(addr, "POST", "/api/peer/enroll", &auth, evil).await;
+    assert_eq!(status(&resp), "403", "{resp}");
+
+    // The real code was not consumed by the rejected attempts.
+    let good = "code=EP&device_id=laptop&software_version=0.0.6";
+    let resp = request(addr, "POST", "/api/peer/enroll", &auth, good).await;
+    assert_eq!(status(&resp), "200", "{resp}");
+    assert!(resp.contains("\"role\":\"endpoint\""), "{resp}");
+}

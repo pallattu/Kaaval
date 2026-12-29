@@ -219,7 +219,7 @@ pub(crate) fn load_enrollment_registry(state: &WebState) -> EnrollmentRegistry {
         .unwrap_or((None, 0));
     let mut reg = raw
         .as_deref()
-        .and_then(|t| EnrollmentRegistry::deserialize(t).ok())
+        .map(EnrollmentRegistry::deserialize)
         .unwrap_or_else(|| EnrollmentRegistry::new(rev));
     reg.publish_revision(rev);
     reg

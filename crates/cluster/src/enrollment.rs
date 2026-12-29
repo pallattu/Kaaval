@@ -66,6 +66,34 @@ pub enum EnrollmentError {
     UnknownDevice,
     RevokedDevice,
     StaleRevision { current: u64, incoming: u64 },
+    InvalidField(&'static str),
+}
+
+/// Maximum length of an enrolled computer's identifier.
+pub const MAX_DEVICE_ID_LEN: usize = 64;
+/// Maximum length of a reported software version.
+pub const MAX_SOFTWARE_VERSION_LEN: usize = 32;
+
+fn valid_device_id(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= MAX_DEVICE_ID_LEN
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b':'))
+}
+
+fn valid_software_version(raw: &str) -> bool {
+    raw.len() <= MAX_SOFTWARE_VERSION_LEN
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'+'))
+}
+
+/// Remove row and column separators so no field can add or change a stored row.
+fn tsv_field(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .collect()
 }
 
 #[derive(Default)]
@@ -114,6 +142,13 @@ impl EnrollmentRegistry {
         credential_hash: Option<String>,
         now_unix: u64,
     ) -> Result<&EnrolledDevice, EnrollmentError> {
+        // Validate before consuming the code so a typo does not burn it.
+        if !valid_device_id(device_id) {
+            return Err(EnrollmentError::InvalidField("device_id"));
+        }
+        if !valid_software_version(software_version) {
+            return Err(EnrollmentError::InvalidField("software_version"));
+        }
         let tok = self
             .tokens
             .get_mut(code)
@@ -230,12 +265,12 @@ impl EnrollmentRegistry {
             let _ = writeln!(
                 out,
                 "DEV\t{}\t{role}\t{}\t{}\t{}\t{}\t{}",
-                d.device_id,
-                d.software_version,
+                tsv_field(&d.device_id),
+                tsv_field(&d.software_version),
                 d.applied_revision,
                 d.last_check_in_unix,
                 d.revoked,
-                d.credential_hash.as_deref().unwrap_or("")
+                tsv_field(d.credential_hash.as_deref().unwrap_or(""))
             );
         }
         for t in self.tokens.values() {
@@ -248,87 +283,82 @@ impl EnrollmentRegistry {
             let _ = writeln!(
                 out,
                 "TOK\t{}\t{role}\t{}\t{}",
-                t.code, t.expires_at_unix, t.used
+                tsv_field(&t.code),
+                t.expires_at_unix,
+                t.used
             );
         }
         out
     }
 
-    /// Restore registry state from `serialize()`, ignoring unknown lines safely.
-    pub fn deserialize(raw: &str) -> Result<Self, String> {
+    /// Restore registry state from `serialize()`. Malformed rows are skipped, so one damaged
+    /// row cannot discard the other devices and their revocations.
+    pub fn deserialize(raw: &str) -> Self {
         let mut reg = Self::default();
         for line in raw.lines() {
-            if line.trim().is_empty() {
-                continue;
-            }
             let parts: Vec<&str> = line.split('\t').collect();
             match parts[0] {
                 "REV" if parts.len() == 2 => {
-                    reg.latest_revision = parts[1]
-                        .parse::<u64>()
-                        .map_err(|_| "invalid enrollment revision".to_owned())?;
+                    if let Ok(rev) = parts[1].parse::<u64>() {
+                        reg.latest_revision = rev;
+                    }
                 }
-                "DEV" if parts.len() == 7 || parts.len() == 8 => {
-                    let role = parse_role(parts[2])?;
-                    let applied_revision = parts[4]
-                        .parse::<u64>()
-                        .map_err(|_| "invalid applied revision".to_owned())?;
-                    let last_check_in_unix = parts[5]
-                        .parse::<u64>()
-                        .map_err(|_| "invalid check-in timestamp".to_owned())?;
-                    let revoked = parts[6]
-                        .parse::<bool>()
-                        .map_err(|_| "invalid revoked flag".to_owned())?;
-                    let credential_hash = parts
-                        .get(7)
-                        .map(|s| s.trim())
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned);
-                    reg.devices.insert(
-                        parts[1].to_owned(),
-                        EnrolledDevice {
-                            device_id: parts[1].to_owned(),
-                            role,
-                            software_version: parts[3].to_owned(),
-                            applied_revision,
-                            last_check_in_unix,
-                            revoked,
-                            credential_hash,
-                        },
-                    );
+                "DEV" => {
+                    if let Some(dev) = parse_device_row(&parts) {
+                        reg.devices.insert(dev.device_id.clone(), dev);
+                    }
                 }
-                "TOK" if parts.len() == 5 => {
-                    let role = parse_role(parts[2])?;
-                    let expires_at_unix = parts[3]
-                        .parse::<u64>()
-                        .map_err(|_| "invalid token expiry".to_owned())?;
-                    let used = parts[4]
-                        .parse::<bool>()
-                        .map_err(|_| "invalid token used flag".to_owned())?;
-                    reg.tokens.insert(
-                        parts[1].to_owned(),
-                        EnrollmentToken {
-                            code: parts[1].to_owned(),
-                            role,
-                            expires_at_unix,
-                            used,
-                        },
-                    );
+                "TOK" => {
+                    if let Some(tok) = parse_token_row(&parts) {
+                        reg.tokens.insert(tok.code.clone(), tok);
+                    }
                 }
-                _ => continue,
+                _ => {}
             }
         }
-        Ok(reg)
+        reg
     }
 }
 
-fn parse_role(raw: &str) -> Result<EnrolledRole, String> {
+/// Parse a `DEV` row; rows from before per-device credentials have 7 columns.
+fn parse_device_row(parts: &[&str]) -> Option<EnrolledDevice> {
+    if parts.len() != 7 && parts.len() != 8 {
+        return None;
+    }
+    Some(EnrolledDevice {
+        device_id: parts[1].to_owned(),
+        role: parse_role(parts[2])?,
+        software_version: parts[3].to_owned(),
+        applied_revision: parts[4].parse().ok()?,
+        last_check_in_unix: parts[5].parse().ok()?,
+        revoked: parts[6].parse().ok()?,
+        credential_hash: parts
+            .get(7)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
+    })
+}
+
+fn parse_token_row(parts: &[&str]) -> Option<EnrollmentToken> {
+    if parts.len() != 5 {
+        return None;
+    }
+    Some(EnrollmentToken {
+        code: parts[1].to_owned(),
+        role: parse_role(parts[2])?,
+        expires_at_unix: parts[3].parse().ok()?,
+        used: parts[4].parse().ok()?,
+    })
+}
+
+fn parse_role(raw: &str) -> Option<EnrolledRole> {
     match raw {
-        "endpoint" => Ok(EnrolledRole::EndpointOnly),
-        "console" => Ok(EnrolledRole::ConsoleOnly),
-        "admin" => Ok(EnrolledRole::HouseholdAdmin),
-        "backup_dns" => Ok(EnrolledRole::BackupDnsPeer),
-        other => Err(format!("unknown enrolled role '{other}'")),
+        "endpoint" => Some(EnrolledRole::EndpointOnly),
+        "console" => Some(EnrolledRole::ConsoleOnly),
+        "admin" => Some(EnrolledRole::HouseholdAdmin),
+        "backup_dns" => Some(EnrolledRole::BackupDnsPeer),
+        _ => None,
     }
 }
 
@@ -365,7 +395,7 @@ mod tests {
 
         // Round-trip persistence preserves revision, device revocation, and consumed token.
         let encoded = reg.serialize();
-        let restored = EnrollmentRegistry::deserialize(&encoded).unwrap();
+        let restored = EnrollmentRegistry::deserialize(&encoded);
         assert_eq!(restored.latest_revision(), 12);
         let dev = restored.devices().next().unwrap();
         assert_eq!(dev.device_id, "laptop-1");
@@ -411,10 +441,46 @@ mod tests {
         assert!(reg.find_authorized_by_credential("hash-ep").is_none());
 
         // Round-trip preserves credential_hash and reads legacy 7-column DEV rows.
-        let reloaded = EnrollmentRegistry::deserialize(&reg.serialize()).unwrap();
+        let reloaded = EnrollmentRegistry::deserialize(&reg.serialize());
         assert!(reloaded.find_authorized_by_credential("hash-bp").is_some());
         let legacy = "REV\t3\nDEV\told-mac\tendpoint\t0.0.4\t3\t1000\tfalse\n";
-        let leg_reg = EnrollmentRegistry::deserialize(legacy).unwrap();
+        let leg_reg = EnrollmentRegistry::deserialize(legacy);
         assert_eq!(leg_reg.devices().next().unwrap().credential_hash, None);
+    }
+
+    #[test]
+    fn rejects_injected_fields_and_skips_only_damaged_rows() {
+        let mut reg = EnrollmentRegistry::new(1);
+        reg.issue_token("EP", EnrolledRole::EndpointOnly, 2_000);
+        let injected = "1\t0\t0\tfalse\t\nTOK\tEVIL\tadmin\t9999\tfalse\nX";
+        for (id, version, field) in [
+            ("laptop", injected, "software_version"),
+            ("a\tb", "1.0", "device_id"),
+            ("a\rb", "1.0", "device_id"),
+            ("", "1.0", "device_id"),
+        ] {
+            assert_eq!(
+                reg.enroll("EP", id, version, 100),
+                Err(EnrollmentError::InvalidField(field))
+            );
+        }
+        assert!(reg
+            .enroll("EP", &"a".repeat(MAX_DEVICE_ID_LEN + 1), "1.0", 100)
+            .is_err());
+        // Rejected input did not consume the code.
+        reg.enroll("EP", "laptop", "0.0.6+build.1", 100).unwrap();
+        assert!(reg.revoke("laptop"));
+
+        // A code containing separators cannot create extra rows either.
+        reg.issue_token("X\nTOK\tEVIL", EnrolledRole::EndpointOnly, 2_000);
+        let raw = reg.serialize();
+        assert_eq!(raw.lines().count(), 4, "{raw}");
+
+        // One damaged row must not discard other devices or their revocations.
+        let damaged = format!("REV\tbad\nDEV\tx\tnot-a-role\t1\t0\t0\tfalse\t\n{raw}");
+        let restored = EnrollmentRegistry::deserialize(&damaged);
+        let devices: Vec<_> = restored.devices().collect();
+        assert_eq!(devices.len(), 1);
+        assert!(devices[0].revoked);
     }
 }

@@ -497,7 +497,7 @@ fn run_restore(config_path: &Path, src: &Path) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    match store.restore_from(src) {
+    match kaaval_web::restore_backup(&mut store, src) {
         Ok(snap) => {
             println!("OK restored revision={}", snap.revision());
             ExitCode::SUCCESS

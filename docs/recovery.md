@@ -28,6 +28,8 @@ When running two synchronized DNS nodes (for example, a Mac and a Linux machine)
    ```
 5. If a SQLite database is damaged, restore your latest verified backup before restarting.
 
+Restoring a backup signs everyone out, clears the one-time recovery code and brings back the administrator password saved in the backup. Paired phones, enrolled computers and passkeys already recorded on the host are kept as they are, so a revoked device stays revoked. On a new or replacement host, those records come from the backup: open **Settings** afterwards and revoke any device you removed after the backup was made.
+
 ## 3. Lost administrator password
 
 Three local-first recovery options are available. None expose an unauthenticated reset route over the network, and none send computer credentials to the dashboard.

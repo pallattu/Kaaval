@@ -318,9 +318,7 @@ pub(crate) async fn privacy_page(
                 .get_setting(crate::peer_api::ENROLLMENT_SETTING)
                 .ok()
                 .flatten()
-                .and_then(|raw| {
-                    kaaval_cluster::enrollment::EnrollmentRegistry::deserialize(&raw).ok()
-                })
+                .map(|raw| kaaval_cluster::enrollment::EnrollmentRegistry::deserialize(&raw))
                 .map(|reg| reg.devices().filter(|d| !d.revoked).count())
                 .unwrap_or(0);
             let peer_act = s
@@ -6830,12 +6828,9 @@ pub(crate) async fn backup_restore_submit(
         .store
         .lock()
         .map_err(|_| "Store lock poisoned.".to_owned())
-        .and_then(|mut s| s.restore_from(path).map_err(|e| e.to_string()));
+        .and_then(|mut s| crate::restore_backup(&mut s, path).map_err(|e| e.to_string()));
     match res {
         Ok(_) => {
-            if let Ok(mut s) = state.store.lock() {
-                let _ = s.set_setting(crate::auth::RECOVERY_CODE_HASH_SETTING, "");
-            }
             state.clear_persisted_sessions();
             if let Ok(mut sessions) = state.sessions.lock() {
                 sessions.clear();
