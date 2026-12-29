@@ -44,6 +44,7 @@ NetKaaval protects a household through its network. A Mac or Linux computer can 
 
 | Capability | What a household administrator can do | Start here |
 | --- | --- | --- |
+| [Source review findings](#source-review-findings-2026-12) | Fix high and medium severity issues found in a full source review. | NK-1096 through NK-1144 |
 | [Security hardening and next-phase architecture](#security-hardening-and-next-phase-architecture) | Harden auth, privilege boundaries, crypto, encrypted DNS, persistence auditing, and gateway enforcement. | NK-1036 through NK-1051 |
 | [Reliability review and regression tests](#reliability-review-and-regression-tests) | Recover DNS, verify household coverage and trust scan results. | NK-1000 through NK-1023 |
 | [Kaaval public website and Threat Radar](#kaaval-public-website-and-threat-radar) | Search security advisories, follow technologies and find Kaaval products. | NK-980 through NK-999 |
@@ -172,6 +173,77 @@ The follow-up review of `128e931` reproduced the uninstall failures with simulat
 - [x] **NK-1049** **P2 · Add local household and developer attack-surface auditing using the offline Threat Radar catalog.** Correlate installed browsers, OS versions, and developer project lockfiles offline against CISA KEV and OpenSSF `MAL-*` advisories. Offer opt-in checks for risky MCP server or IDE extension permissions and local dev servers unexpectedly bound to `0.0.0.0`. *(Added stdlib-only `crates/intelligence/src/audit.rs` with offline TSV/JSON advisory catalog parsers, bounded `Cargo.lock`/`package-lock.json`/`requirements.txt` parsers, software-component KEV/MAL correlation, redacted MCP config checks, and wildcard dev listener auditing. Verified with synthetic fixtures across `cargo fmt`, `cargo clippy -- -D warnings`, and `cargo test --workspace --locked`.)*
 - [x] **NK-1050** **P2 · Add opt-in LAN exposure and router hygiene scanning.** Extend `crates/devices/src/scanner.rs` with opt-in, lightweight checks for risky household misconfigurations such as exposed router HTTP admin interfaces, open UPnP IGD port forwards, SMBv1/Telnet on IoT devices, and rogue DHCP/DNS servers. *(Added opt-in `crates/devices/src/hygiene.rs` re-exported from `kaaval-devices` with disabled-by-default `LanHygieneConfig`, private/ULA/link-local IP guard rejecting public addresses, bounded TCP probes for plaintext router HTTP admin, Telnet, SMB, and UPnP IGD `rootDesc.xml`, plus pure `detect_rogue_network_services`. Verified against loopback mock listeners via `cargo fmt`, `cargo clippy -- -D warnings`, and `cargo test --workspace --locked`.)*
 - [x] **NK-1051** **P2 · Complete Linux nftables gateway enforcement and optional away-from-home WireGuard split-DNS profiles.** Wire live `nftables` execution in `crates/firewall` with transparent port 53 interception, optional port 853 blocking, and per-device L3/L4 quarantine on Linux gateways. Add optional self-hosted WireGuard split-DNS client profile generation so phones and laptops keep Kaaval DNS filtering away from home without any third-party cloud. *(Added `crates/firewall/src/gateway.rs` with scoped `inet kaaval_gateway` rendering, transparent port 53 redirect exempting Kaaval's LAN IP, optional port 853 DoT block, expiring quarantine sets, `NftExecutor` + `LinuxNftCliExecutor`, and rollback-on-failed-health-check `GatewayController`, plus `crates/firewall/src/wireguard.rs` split-DNS profile generator (`AllowedIPs = <kaaval_dns_ip>/32` or `/128`, key/endpoint validation, private-key placeholder) and `docs/mobile-companion.md` notes. Verified via `cargo fmt`, `cargo clippy -- -D warnings`, and `cargo test --workspace --locked` using mock executors; live Linux `nft` execution and roaming WireGuard phone verification remain for an isolated Linux gateway lab.)*
+
+## Source review findings (2026-12)
+
+A full source review found the issues below. Each item is open until a regression test and the fix land. Use synthetic fixtures and loopback only. The detailed write-up lives in the review report. Fixes must not add third-party dependencies without owner approval (NK-962).
+
+### P0 · High severity
+
+- [ ] **NK-1119** **P0 · Escape and validate enrollment fields.** `device_id` and `software_version` are stored raw in a tab/newline-separated blob (`crates/cluster/src/enrollment.rs`, `crates/web/src/peer_api.rs`). A client with the peer token and any enrollment code can inject an admin-role token or device row. Validate charset and length at the handler and the crate API, escape fields in `serialize`, and skip bad lines (or fail closed) instead of resetting the registry to empty. Test with `%0A` and `%09` payloads.
+- [ ] **NK-1120** **P0 · Do not grant step-up to paired phone sessions.** `/api/mobile/session` calls `sessions.create()`, which sets `step_up_valid: true`. Create phone sessions without step-up or with a reduced-privilege type so they cannot generate recovery codes, revoke devices or run quarantine actions.
+- [ ] **NK-1121** **P0 · Enforce the idle session timeout across restore.** Evicted idle sessions are restored from the persisted store with `last_seen = now`, and `restore()` resets `created_at`. Persist `last_seen` and the original creation time, and refuse to restore a session the in-memory store just expired (`crates/web/src/auth.rs`, `lib.rs`).
+- [ ] **NK-1122** **P0 · Pass the real client address to DoH queries.** `/dns-query` uses a fixed loopback peer, so per-device profiles, `UnknownDevicePolicy::BlockAll`, the client ACL, rate limiting and activity attribution are skipped (`crates/web/src/doh.rs`). Use `ConnectInfo<SocketAddr>` and never fall back to loopback for remote clients.
+- [ ] **NK-1123** **P0 · Preserve rule scope when editing a rule.** `edit_rule_submit` hard-codes `RuleScope::Household` and upserts a missing id. Load the existing rule, keep its scope, return 404 when missing, and test a profile rule edit.
+
+### P1 · Medium severity: security and auth
+
+- [ ] **NK-1124** **P1 · Create the main database and backups with `0600` permissions.** `Store::open` and `backup_to` use the default umask while holding password, recovery, session, passkey and enrollment secrets (`crates/storage/src/lib.rs`). Create the file with mode 0600, tighten existing files and cover WAL/SHM files.
+- [ ] **NK-1125** **P1 · Require step-up for backup download and stop using shared temp.** `backup_download_handler` needs only a session and writes to `temp_dir()` with the default umask. Require recent auth plus CSRF and stream from a private file or memory (`routes_v2.rs`).
+- [ ] **NK-1126** **P1 · Require step-up when issuing admin credentials.** `enroll_issue_submit` (admin role) and `mobile_pair_issue_submit` use plain `validate_mutation` while revocation requires recent auth.
+- [ ] **NK-1127** **P1 · Harden enrollment codes.** Codes are about 20 bits with no failed-attempt limit and a non-constant-time lookup. Use high-entropy codes like pairing invites, burn pending codes after repeated failures and rate-limit the handler.
+- [ ] **NK-1128** **P1 · Make login and recovery lockouts per client.** One global failure counter lets any LAN client lock the administrator out indefinitely. Count failures per source address or use backoff, and keep a loopback or passkey path that lockout cannot block.
+- [ ] **NK-1129** **P1 · Bound and order recovery-code reset.** `/login/recover` skips `argon2_semaphore`, counts failures after verification and consumes the code after the reset. Acquire the semaphore, reserve the failure slot first and clear the code hash atomically before hashing the new password.
+- [ ] **NK-1130** **P1 · Make first-run setup atomic.** `setup_submit` checks `is_configured()` and writes the admin hash later without holding the store lock, so concurrent posts overwrite each other. Use compare-and-set under one lock and take the Argon2 semaphore.
+- [ ] **NK-1131** **P1 · Add Origin and step-up checks to endpoint and quarantine POST routes.** Isolate, restore and delete of arbitrary paths check only the CSRF token (`endpoint_routes.rs`). Route them through `validate_recent_mutation`.
+- [ ] **NK-1132** **P1 · Enforce the signing policy on all definition updates.** Local `endpoint_defs_update_submit` always uses unsigned `apply_update`. Network updates fail open when no key is configured, and a manifest without `expires_unix` falls back to a non-expiring verify (`crates/updater`, `app_update.rs`). Require signatures and expiry for any network-fetched update.
+- [ ] **NK-1133** **P1 · Fix quarantine restore and isolate safety.** Restore re-applies setuid/setgid bits as root and follows symlinked parent directories. Isolate has a TOCTOU between `symlink_metadata` and `File::open`. Mask to `0o0777`, check ownership, refuse symlinked parents and open with `O_NOFOLLOW` then `fstat` (`crates/quarantine/src/lib.rs`).
+
+### P1 · Medium severity: concurrency and reliability
+
+- [ ] **NK-1134** **P1 · Make registry updates atomic.** Enrollment, pairing and peer registries are loaded, changed and saved with the store lock released in between. A check-in can undo a revocation and a single-use code can be redeemed twice (`peer_api.rs`, `mobile_api.rs`, `lib.rs`). Use one lock or a SQLite transaction for load, change and save.
+- [ ] **NK-1135** **P1 · Clear the manual scan flag with a drop guard.** A panic in `scan_path` leaves `endpoint_scan_in_progress` set until restart (`endpoint_routes.rs`).
+- [ ] **NK-1136** **P1 · Apply peer snapshots in one transaction.** `peer_sync.rs` deletes and upserts rules one statement at a time, leaving half-applied policy on failure.
+- [ ] **NK-1137** **P1 · Prune stale device IP bindings.** `observed_ips` only grows, which assigns the wrong profile or blocks legitimate devices after DHCP changes. Do not attach a MAC to a MAC-less manual reservation without confirmation (`crates/devices/src/lib.rs`).
+- [ ] **NK-1138** **P1 · Use a sliding window in behavior correlation.** `correlate_events` checks one aligned bucket, so bursts that straddle a bucket edge are missed (`crates/behavior/src/lib.rs`).
+
+### P1 · Medium severity: DNS and filtering
+
+- [ ] **NK-1139** **P1 · Randomize upstream query IDs and handle spoofed replies.** IDs are sequential and the 0x20 seed derives from the ID. `exchange_udp` gives up on the first mismatched packet instead of waiting until the deadline. Use a CSPRNG with an approved source (check existing `getrandom` before adding anything).
+- [ ] **NK-1140** **P1 · Evaluate CNAME targets in upstream answers.** Policy and threat checks only inspect the queried name, which allows CNAME cloaking (`crates/dns/src/server.rs`).
+- [ ] **NK-1141** **P1 · Match subdomains of listed threat and blocklist domains.** Feeds and imported lists match exact names only (`policy/src/security.rs`, `lists.rs`, `server.rs`). Walk parent labels and keep exceptions consistent.
+- [ ] **NK-1142** **P1 · Resolve Safe Search targets and limit rewrites to address queries.** The synthetic answer is a bare CNAME for every query type with no A/AAAA records.
+- [ ] **NK-1143** **P1 · Make schedules DST-aware.** Schedules store a fixed UTC offset. Store an IANA zone and compute the offset per evaluation using the existing `local_instant_in_timezone`.
+- [ ] **NK-1144** **P1 · Bound concurrent DNS work.** UDP tasks, TCP and DoT connections are unbounded, local saturation is counted as upstream failure, and per-IP maps use O(n) eviction scans (`server.rs`).
+- [ ] **NK-1096** **P1 · Redirect IPv6 DNS in the gateway ruleset by default.** IPv6 rules are only emitted when `kaaval_lan_ipv6` is set, so dual-stack clients bypass filtering (`crates/firewall/src/gateway.rs`).
+
+### P1 · Medium severity: scanning and hygiene
+
+- [ ] **NK-1097** **P1 · Include local AI and homelab ports in hygiene scans.** `DEFAULT_HYGIENE_PORTS` omits 11434, 2375, 3000, 8123, 8188 and 1234, so those probes never run and results can falsely look clean. Add a test through `HygieneTarget::new`.
+- [ ] **NK-1098** **P1 · Add a total deadline and in-flight guard to hygiene probes.** `read_bounded` uses a per-read timeout, so a slow-drip device stalls a scan. Repeated submits also pile up blocking threads.
+- [ ] **NK-1099** **P1 · Open-then-check files in the endpoint scanner.** Size and type are checked on stale metadata and reads are unbounded (symlink to `/dev/zero`, FIFO). Use `fstat` on the open handle and `take(max + 1)`.
+- [ ] **NK-1100** **P1 · Cap mDNS enrichment concurrency.** One thread per device with no limit (`crates/devices/src/scanner.rs`). Use a fixed worker pool.
+
+### P2 · Low severity
+
+- [ ] **NK-1101** **P2 · Fix signature feed parser panic.** `updated=` parsing slices at byte offsets and panics on non-ASCII input (`crates/signatures/src/lib.rs`). Check `is_ascii()` first.
+- [ ] **NK-1102** **P2 · Reject duplicate `device_id` on pairing and enrollment redemption.** Existing admin records and revoked entries can be overwritten.
+- [ ] **NK-1103** **P2 · Stop create handlers overwriting existing records.** Rule and device creation upsert on a reused id, and an invalid `profile_id` silently becomes `None`.
+- [ ] **NK-1104** **P2 · Complete the rebinding filter.** Add 100.64.0.0/10, multicast and broadcast, fec0::/10, NAT64 and 6to4 embedding private IPv4, and drop the blanket `*.arpa` exemption for A/AAAA answers.
+- [ ] **NK-1105** **P2 · Make nftables renderers idempotent and consistent.** Add `add table` and `flush table` to pause, inbound, segment and quarantine renderers. Accept redirected non-53 DNS in the inbound policy. Use the configured admin port and block guest to IoT forwarding.
+- [ ] **NK-1106** **P2 · Respect `activity_log_enabled` for anomaly alerts.** Anomaly and NXDOMAIN-storm alerts store domain and client IP even when logging is off.
+- [ ] **NK-1107** **P2 · Apply the client ACL and rate limit before replying.** FormErr and REFUSED replies are sent before allowlist and rate-limit checks and can be reflected.
+- [ ] **NK-1108** **P2 · Resolve overlapping schedule rules deterministically.** The first match wins, so an Allow window can cancel a Block window. Prefer Block or rank by specificity, and validate overlaps.
+- [ ] **NK-1109** **P2 · Fix multipart field-name parsing.** `name="` also matches inside `filename="` (`routes_v2.rs`).
+- [ ] **NK-1110** **P2 · Bound local file reads.** `read_local_feed_url` and `endpoint_defs_update_submit` read files without a real size limit. Use `take(limit + 1)` and require a regular file.
+- [ ] **NK-1111** **P2 · Detect root without shelling out via `PATH`, and check config symlinks and parent directories.** `crates/cli/src/config.rs` runs `id` through `PATH` and uses `metadata` that follows symlinks.
+- [ ] **NK-1112** **P2 · Harden feed bundle handling.** Reject reserved `advisory_file` names such as `manifest.json*`, treat a future `generated_at_unix` as invalid, and require fully numeric integer fields.
+- [ ] **NK-1113** **P2 · Confine `kaaval-audit` to the project root.** Canonicalize resolved imports and `main` paths, use `symlink_metadata` for lockfile discovery and skip unreadable directories.
+- [ ] **NK-1114** **P2 · Improve persistence detection.** Handle minified plists and SSH `command=` options that are not first.
+- [ ] **NK-1115** **P2 · Validate network-supplied device names.** Apply `is_valid_lan_hostname` to mDNS and DHCP lease names and check the mDNS reply source.
+- [ ] **NK-1116** **P2 · Tighten firmware audit matching.** Match models by token and label EOL-by-model findings `PossibleModelOnly`.
+- [ ] **NK-1117** **P2 · Track monitor coverage per zone.** One missing or unreadable zone disables queueing for all zones with no recovery (`crates/monitor/src/lib.rs`).
+- [ ] **NK-1118** **P2 · Before wiring passkey assertions, require UV and cap the challenge store.** `verify_es256_assertion` checks UP only, and `PasskeyChallengeStore` has no size limit.
 
 ## Kaaval public website and Threat Radar
 
