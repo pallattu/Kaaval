@@ -4,7 +4,7 @@ Kaaval follows Semantic Versioning (`MAJOR.MINOR.PATCH`).
 
 ## Pre-release (`0.0.x`)
 
-- Current line: `0.0.3` pre-release.
+- Current line: `0.0.7` pre-release.
 - Configuration keys, CLI flags, and database schemas may evolve between `0.0.x` builds while early features stabilize.
 - Policy databases (`kaaval.db`) stay separate from local browsing history (`activity.db`). Policy backups never contain browsing history.
 - Releases ship with SHA-256 checksums for every installer and archive.

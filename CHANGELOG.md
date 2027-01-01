@@ -2,7 +2,16 @@
 
 All notable changes to Kaaval are documented here.
 
-## Unreleased
+## `0.0.7` (Pre-release)
+
+**Before you upgrade:**
+
+- Everyone must sign in again once.
+- If you block unknown devices, register any device that uses encrypted DNS (DoH), or it will be blocked.
+- If you run a backup DNS computer, its profiles, schedules, devices and related settings are replaced by the main computer's at the first sync.
+- If you host your own malware definitions, sign them and set `KAAVAL_DEFS_PUBKEY_HEX`.
+
+**Changes:**
 
 - Fixed dashboard access control (`NK-1119`, `NK-1120`, `NK-1121`, `NK-1126`, `NK-1145`, `NK-1146`): the two-hour idle limit now applies to every session, revoking a phone ends its dashboard session, phone sessions cannot perform sensitive actions without a password sign-in, issuing enrollment or phone pairing codes needs a sign-in within the last 15 minutes, enrollment fields are validated, and restoring a backup no longer reactivates revoked devices. Everyone must sign in once after upgrading.
 - Fixed protection packs (`NK-1147`, `NK-1150`): the ads and adult content lists load again, the Smart-TV list uses its new address, and a pack without an active list no longer shows as enabled. The malware pack now uses HaGeZi's Threat Intelligence Feeds (mini, GPL-3.0) because abuse.ch closed the public URLhaus download. Installs that had the pack enabled switch automatically. The malware and Smart-TV packs now also block subdomains of listed names, and a security exception for a listed name frees those subdomains too.
