@@ -767,6 +767,7 @@ async fn forwards_and_filters_underscore_and_other_non_hostname_queries() {
         ("_dmarc.school.example.", RecordType::TXT),
         ("my_host.school.example.", RecordType::A),
         ("r1---sn-.school.example.", RecordType::A),
+        (".", RecordType::NS),
     ] {
         let raw = send_udp(
             addr,

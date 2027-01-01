@@ -649,6 +649,7 @@ struct HomeTemplate {
     authenticated: bool,
     active_nav: &'static str,
     csrf_token: String,
+    reload_error: Option<String>,
     // Household overview (NK-714)
     connected_count: usize,
     verified_count: usize,
@@ -1439,6 +1440,7 @@ pub(crate) async fn home_page(
             authenticated: true,
             active_nav: "home",
             csrf_token: session.csrf_token,
+            reload_error: state.reload_error.lock().ok().and_then(|e| e.clone()),
             connected_count,
             verified_count,
             needs_attention_count,
@@ -5091,6 +5093,8 @@ struct ProtectionPackRow {
     enabled: bool,
     last_success_label: String,
     last_error: String,
+    unavailable: &'static str,
+    has_active_list: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -5432,6 +5436,16 @@ fn render_lists_page(
         .map(|r| crate::security_store::deserialize_feed_sources(&r))
         .unwrap_or_default();
 
+    let active_list_ids: std::collections::BTreeSet<String> = state
+        .lists
+        .lock()
+        .map(|map| {
+            map.iter()
+                .filter(|(_, list)| list.active().is_some())
+                .map(|(id, _)| id.clone())
+                .collect()
+        })
+        .unwrap_or_default();
     let catalog_packs: Vec<ProtectionPackRow> = crate::feed_catalog::CURATED_PROTECTION_PACKS
         .iter()
         .map(|pack| {
@@ -5453,6 +5467,8 @@ fn render_lists_page(
                 enabled,
                 last_success_label,
                 last_error,
+                unavailable: pack.unavailable.unwrap_or(""),
+                has_active_list: active_list_ids.contains(pack.id),
             }
         })
         .collect();
@@ -5517,6 +5533,16 @@ pub(crate) async fn toggle_catalog_pack_submit(
         );
     };
     let enable = matches!(form.enabled.trim(), "true" | "1" | "on");
+    if let (true, Some(reason)) = (enable, pack.unavailable) {
+        return render_lists_page(
+            &state,
+            &session,
+            "",
+            None,
+            Some(format!("'{}' is unavailable. {reason}", pack.display_name)),
+            StatusCode::CONFLICT,
+        );
+    }
     let ca_opt = {
         let trimmed = form.ca_cert_path.trim();
         if !trimmed.is_empty() {

@@ -1227,8 +1227,17 @@ pub(crate) struct RemoteDefsManifest {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DefsSyncOutcome {
-    UpToDate { revision: u64 },
-    Updated { revision: u64, rule_count: usize },
+    UpToDate {
+        revision: u64,
+    },
+    /// The user rolled this revision back, so only a newer one installs automatically.
+    RolledBack {
+        revision: u64,
+    },
+    Updated {
+        revision: u64,
+        rule_count: usize,
+    },
 }
 
 fn json_string_field(raw: &str, key: &str) -> Option<String> {
@@ -1297,6 +1306,25 @@ pub(crate) fn parse_defs_manifest(raw: &str) -> Result<RemoteDefsManifest, Strin
     })
 }
 
+/// Decide whether a published revision needs no download: it is installed or was rolled back.
+fn defs_already_settled(
+    updater: &kaaval_updater::DefinitionUpdater,
+    remote_revision: u64,
+) -> Option<DefsSyncOutcome> {
+    if let Some(revision) = updater
+        .current_revision()
+        .filter(|cur| *cur >= remote_revision)
+    {
+        return Some(DefsSyncOutcome::UpToDate { revision });
+    }
+    updater
+        .skipped_revision()
+        .filter(|skipped| *skipped >= remote_revision)
+        .map(|_| DefsSyncOutcome::RolledBack {
+            revision: remote_revision,
+        })
+}
+
 pub(crate) async fn sync_definitions_from_manifest(
     state: &WebState,
     manifest_url: &str,
@@ -1311,11 +1339,11 @@ pub(crate) async fn sync_definitions_from_manifest(
         .map_err(|_| "Definition manifest is not valid UTF-8.".to_owned())?;
     let remote = parse_defs_manifest(manifest_text)?;
 
-    let current = kaaval_updater::DefinitionUpdater::new(&active_path).current_revision();
-    if let Some(cur) = current {
-        if cur >= remote.revision {
-            return Ok(DefsSyncOutcome::UpToDate { revision: cur });
-        }
+    if let Some(outcome) = defs_already_settled(
+        &kaaval_updater::DefinitionUpdater::new(&active_path),
+        remote.revision,
+    ) {
+        return Ok(outcome);
     }
     let outcome = update_definitions_from_https(
         state,
@@ -1351,6 +1379,13 @@ pub(crate) async fn endpoint_defs_check_submit(
         Ok(DefsSyncOutcome::UpToDate { revision }) => Redirect::to(&format!(
             "/endpoint?flash={}",
             pct_encode(&format!("Definitions are up to date (rev {revision})."))
+        ))
+        .into_response(),
+        Ok(DefsSyncOutcome::RolledBack { revision }) => Redirect::to(&format!(
+            "/endpoint?flash={}",
+            pct_encode(&format!(
+                "You rolled back revision {revision}. A newer revision will install automatically."
+            ))
         ))
         .into_response(),
         Ok(DefsSyncOutcome::Updated {
@@ -1424,7 +1459,9 @@ pub(crate) async fn endpoint_defs_rollback_submit(
     let updater = kaaval_updater::DefinitionUpdater::new(&active_path);
     match updater.rollback() {
         Ok(rev) => {
-            let msg = format!("Rolled back definitions to revision {rev}.");
+            let msg = format!(
+                "Rolled back definitions to revision {rev}. Automatic updates wait for a newer revision."
+            );
             Redirect::to(&format!("/endpoint?flash={}", pct_encode(&msg))).into_response()
         }
         Err(e) => Redirect::to(&format!(
@@ -1560,5 +1597,39 @@ pub(crate) async fn endpoint_quarantine_delete_submit(
         Err(e) => {
             Redirect::to(&format!("/endpoint?error={}", pct_encode(&e.to_string()))).into_response()
         }
+    }
+}
+
+#[cfg(test)]
+mod definition_hold_tests {
+    use super::{defs_already_settled, DefsSyncOutcome};
+    use kaaval_updater::{sha256_hex, DefinitionUpdater, UpdateManifest};
+
+    #[test]
+    fn automatic_updates_wait_for_a_newer_revision_after_a_rollback() {
+        let dir = std::env::temp_dir().join(format!("kaaval-defs-hold-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let updater = DefinitionUpdater::new(&dir.join("kaaval.kvsig"));
+        for revision in [1, 2] {
+            let payload = format!("KVSIG1\nrevision={revision}\nrule\tKVL-U1\thigh\tTest\t4142\n");
+            let manifest = UpdateManifest {
+                revision,
+                sha256_hex: sha256_hex(payload.as_bytes()),
+                format: "KVSIG1".to_owned(),
+                expires_unix: None,
+            };
+            updater.apply_update(payload.as_bytes(), &manifest).unwrap();
+        }
+        assert_eq!(
+            defs_already_settled(&updater, 2),
+            Some(DefsSyncOutcome::UpToDate { revision: 2 })
+        );
+        updater.rollback().unwrap();
+        assert_eq!(
+            defs_already_settled(&updater, 2),
+            Some(DefsSyncOutcome::RolledBack { revision: 2 })
+        );
+        assert_eq!(defs_already_settled(&updater, 3), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

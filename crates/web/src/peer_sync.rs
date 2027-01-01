@@ -10,8 +10,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kaaval_core::{Action, DomainPattern, ProfileId, Rule, RuleId, RuleScope};
+use kaaval_devices::{DeviceId, MacAddr};
 use kaaval_policy::ProfilePolicy;
-use kaaval_storage::Store;
+use kaaval_scheduler::{DaySet, ScheduleRule, TimeWindow};
+use kaaval_storage::{HouseholdTables, Store, StoredDevice, StoredServiceGroup};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{verify_tls12_signature, verify_tls13_signature, WebPkiSupportedAlgorithms};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
@@ -22,12 +24,14 @@ use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
 
 use crate::https_feed::parse_https_url;
+use crate::security_store::{escape_field, unescape_field};
 use crate::{apply_runtime_policy_state, constant_time_eq, load_runtime_policy_state, WebState};
 
 pub const LAST_PEER_SYNC_REV_SETTING: &str = "last_peer_sync_revision_v1";
 pub const LAST_PEER_SYNC_UNIX_SETTING: &str = "last_peer_sync_unix_v1";
 pub const LAST_PEER_SYNC_SECURITY_HASH_SETTING: &str = "last_peer_sync_security_hash_v1";
-const MAX_PEER_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+/// Fits every curated pack at once; each feed is capped at 8 MiB when downloaded.
+const MAX_PEER_RESPONSE_BYTES: usize = 48 * 1024 * 1024;
 const PEER_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +59,8 @@ pub struct RemotePeerSnapshot {
     pub rules: Vec<RemotePeerRule>,
     /// Household profiles as `<id>\t<allow|block>` lines. Absent from older primaries.
     pub profiles_tsv: Option<String>,
+    /// Other mirrored household settings by field name. Empty from older primaries.
+    pub household: BTreeMap<&'static str, String>,
     pub lists_tsv: Option<String>,
     pub security_exceptions_tsv: Option<String>,
 }
@@ -214,7 +220,7 @@ async fn pinned_https_request(
             break;
         }
         if raw.len() + n > MAX_PEER_RESPONSE_BYTES {
-            return Err("Peer response exceeded 4 MiB limit.".to_owned());
+            return Err("Peer response exceeded 48 MiB limit.".to_owned());
         }
         raw.extend_from_slice(&buf[..n]);
     }
@@ -365,6 +371,188 @@ pub(crate) fn serialize_peer_profiles(profiles: &[ProfilePolicy]) -> String {
         .collect()
 }
 
+const GROUPS_FIELD: &str = "service_groups_tsv";
+const SCHEDULES_FIELD: &str = "schedules_tsv";
+const DEVICES_FIELD: &str = "devices_tsv";
+const UNKNOWN_POLICY_FIELD: &str = "unknown_device_policy";
+const HOUSEHOLD_FIELDS: [&str; 7] = [
+    GROUPS_FIELD,
+    SCHEDULES_FIELD,
+    DEVICES_FIELD,
+    UNKNOWN_POLICY_FIELD,
+    "safe_search",
+    "local_rewrites",
+    "utc_offset",
+];
+
+/// Snapshot fields that map directly to one stored setting.
+const SETTING_FIELDS: [(&str, &str); 4] = [
+    (
+        UNKNOWN_POLICY_FIELD,
+        crate::routes_v2::UNKNOWN_DEVICE_POLICY_SETTING,
+    ),
+    ("safe_search", crate::routes_v2::SAFE_SEARCH_SETTING),
+    ("local_rewrites", crate::routes_v2::LOCAL_REWRITES_SETTING),
+    ("utc_offset", crate::routes_v2::UTC_OFFSET_SETTING),
+];
+
+fn action_name(action: Action) -> &'static str {
+    match action {
+        Action::Allow => "allow",
+        Action::Block => "block",
+    }
+}
+
+/// Build the household part of a peer snapshot as `"key":"value",` pairs.
+pub(crate) fn household_json_fields(
+    store: &Store,
+    include_devices: bool,
+    escape: fn(&str) -> String,
+) -> Result<String, String> {
+    use std::fmt::Write as _;
+    let mut fields: Vec<(&str, String)> = Vec::new();
+    let mut groups = String::new();
+    for g in store.load_service_groups().map_err(|e| e.to_string())? {
+        let profile = match &g.scope {
+            RuleScope::Household => "",
+            RuleScope::Profile(id) => id.as_str(),
+        };
+        let _ = writeln!(
+            groups,
+            "{profile}\t{}\t{}",
+            g.group_id,
+            action_name(g.action)
+        );
+    }
+    fields.push((GROUPS_FIELD, groups));
+    let mut schedules = String::new();
+    for s in store.load_schedules().map_err(|e| e.to_string())? {
+        let days = match s.window.days {
+            DaySet::Weekdays => "weekdays",
+            DaySet::Weekends => "weekends",
+            DaySet::Daily | DaySet::Custom(_) => "daily",
+        };
+        let _ = writeln!(
+            schedules,
+            "{}\t{}\t{}\t{days}\t{}\t{}",
+            escape_field(&s.id),
+            s.profile_id,
+            action_name(s.action),
+            s.window.start_minute,
+            s.window.end_minute
+        );
+    }
+    fields.push((SCHEDULES_FIELD, schedules));
+    if include_devices {
+        let mut devices = String::new();
+        for d in store.load_devices().map_err(|e| e.to_string())? {
+            let _ = writeln!(
+                devices,
+                "{}\t{}\t{}\t{}\t{}",
+                d.id,
+                escape_field(&d.display_name),
+                d.profile_id.as_ref().map_or("", ProfileId::as_str),
+                d.mac.map(|m| m.to_string()).unwrap_or_default(),
+                d.ip
+            );
+        }
+        fields.push((DEVICES_FIELD, devices));
+    }
+    for (field, setting) in SETTING_FIELDS {
+        // Blocking unknown devices is only safe together with the list of known ones.
+        if field == UNKNOWN_POLICY_FIELD && !include_devices {
+            continue;
+        }
+        let value = store
+            .get_setting(setting)
+            .map_err(|e| e.to_string())?
+            .unwrap_or_default();
+        fields.push((field, value));
+    }
+    Ok(fields
+        .iter()
+        .map(|(key, value)| format!("\"{key}\":\"{}\",", escape(value)))
+        .collect())
+}
+
+/// Parse mirrored tables strictly: one bad row rejects the whole snapshot.
+fn parse_household_tables(
+    household: &BTreeMap<&'static str, String>,
+) -> Result<HouseholdTables, String> {
+    fn rows<T>(
+        raw: Option<&String>,
+        field: &str,
+        parse: impl Fn(&[&str]) -> Option<T>,
+    ) -> Result<Option<Vec<T>>, String> {
+        raw.map(|text| {
+            text.lines()
+                .map(|line| parse(&line.split('\t').collect::<Vec<_>>()))
+                .collect::<Option<Vec<T>>>()
+                .ok_or_else(|| format!("Malformed {field} payload in peer snapshot."))
+        })
+        .transpose()
+    }
+    fn optional<T>(raw: &str, parse: impl Fn(&str) -> Option<T>) -> Option<Option<T>> {
+        if raw.is_empty() {
+            Some(None)
+        } else {
+            parse(raw).map(Some)
+        }
+    }
+    Ok(HouseholdTables {
+        service_groups: rows(household.get(GROUPS_FIELD), GROUPS_FIELD, |cols| {
+            let [profile, group, action] = cols else {
+                return None;
+            };
+            Some(StoredServiceGroup {
+                scope: optional(profile, |p| ProfileId::new(p))?
+                    .map_or(RuleScope::Household, RuleScope::Profile),
+                group_id: (*group).to_owned(),
+                action: parse_peer_action(action)?,
+            })
+        })?,
+        schedules: rows(household.get(SCHEDULES_FIELD), SCHEDULES_FIELD, |cols| {
+            let [id, profile, action, days, start, end] = cols else {
+                return None;
+            };
+            let days = match *days {
+                "daily" => DaySet::Daily,
+                "weekdays" => DaySet::Weekdays,
+                "weekends" => DaySet::Weekends,
+                _ => return None,
+            };
+            let (start, end) = (start.parse::<u16>().ok()?, end.parse::<u16>().ok()?);
+            if start >= 1_440 || end >= 1_440 {
+                return None;
+            }
+            Some(ScheduleRule {
+                id: unescape_field(id),
+                profile_id: ProfileId::new(*profile)?,
+                action: parse_peer_action(action)?,
+                window: TimeWindow::new(
+                    days,
+                    (start / 60) as u8,
+                    (start % 60) as u8,
+                    (end / 60) as u8,
+                    (end % 60) as u8,
+                )?,
+            })
+        })?,
+        devices: rows(household.get(DEVICES_FIELD), DEVICES_FIELD, |cols| {
+            let [id, name, profile, mac, ip] = cols else {
+                return None;
+            };
+            Some(StoredDevice {
+                id: DeviceId::new(*id)?,
+                display_name: unescape_field(name),
+                profile_id: optional(profile, |p| ProfileId::new(p))?,
+                mac: optional(mac, MacAddr::parse)?,
+                ip: ip.parse().ok()?,
+            })
+        })?,
+    })
+}
+
 fn parse_peer_profiles(raw: &str) -> Result<Vec<ProfilePolicy>, String> {
     raw.lines()
         .map(|line| {
@@ -465,6 +653,10 @@ pub fn parse_peer_snapshot_json(raw: &str) -> Result<RemotePeerSnapshot, String>
     }
 
     let profiles_tsv = parse_top_level_json_string(raw, "profiles_tsv");
+    let household = HOUSEHOLD_FIELDS
+        .iter()
+        .filter_map(|key| Some((*key, parse_top_level_json_string(raw, key)?)))
+        .collect();
     let lists_tsv = parse_top_level_json_string(raw, "lists_tsv");
     let security_exceptions_tsv = parse_top_level_json_string(raw, "security_exceptions_tsv");
 
@@ -475,6 +667,7 @@ pub fn parse_peer_snapshot_json(raw: &str) -> Result<RemotePeerSnapshot, String>
         default_action,
         rules,
         profiles_tsv,
+        household,
         lists_tsv,
         security_exceptions_tsv,
     })
@@ -556,18 +749,25 @@ pub fn apply_remote_snapshot_to_store(
         .as_deref()
         .map(parse_peer_profiles)
         .transpose()?;
-    let security_digest =
-        if snapshot.lists_tsv.is_some() || snapshot.security_exceptions_tsv.is_some() {
-            let lists_part = snapshot.lists_tsv.as_deref().unwrap_or("");
-            let exc_part = snapshot.security_exceptions_tsv.as_deref().unwrap_or("");
-            let mut digest_input = Vec::with_capacity(lists_part.len() + exc_part.len() + 1);
-            digest_input.extend_from_slice(lists_part.as_bytes());
-            digest_input.push(0);
-            digest_input.extend_from_slice(exc_part.as_bytes());
-            Some(kaaval_signatures::sha256_hex(&digest_input))
-        } else {
-            None
-        };
+    let tables = parse_household_tables(&snapshot.household)?;
+    let security_digest = if snapshot.lists_tsv.is_some()
+        || snapshot.security_exceptions_tsv.is_some()
+        || !snapshot.household.is_empty()
+    {
+        let lists_part = snapshot.lists_tsv.as_deref().unwrap_or("");
+        let exc_part = snapshot.security_exceptions_tsv.as_deref().unwrap_or("");
+        let mut digest_input = Vec::with_capacity(lists_part.len() + exc_part.len() + 1);
+        digest_input.extend_from_slice(lists_part.as_bytes());
+        digest_input.push(0);
+        digest_input.extend_from_slice(exc_part.as_bytes());
+        // These settings do not raise the policy revision, so the digest must cover them.
+        for (key, value) in &snapshot.household {
+            digest_input.extend_from_slice(format!("\0{key}\0{value}").as_bytes());
+        }
+        Some(kaaval_signatures::sha256_hex(&digest_input))
+    } else {
+        None
+    };
     let last_security_hash = store
         .get_setting(LAST_PEER_SYNC_SECURITY_HASH_SETTING)
         .ok()
@@ -669,13 +869,19 @@ pub fn apply_remote_snapshot_to_store(
     if let Some(digest) = &security_digest {
         settings.push((LAST_PEER_SYNC_SECURITY_HASH_SETTING, digest));
     }
+    for (field, setting) in SETTING_FIELDS {
+        if let Some(value) = snapshot.household.get(field) {
+            settings.push((setting, value));
+        }
+    }
     // One transaction: a rejected snapshot leaves the last working policy untouched.
     store
-        .commit_snapshot_with_settings(
+        .commit_synced_snapshot(
             default_action,
             profiles.into_values().collect(),
             validated,
             &settings,
+            &tables,
         )
         .map_err(|e| format!("Failed applying synced policy: {e}"))?;
 
@@ -947,6 +1153,7 @@ K+ths5OUE2iBcKDCct/8bYGdiMd4QogiVGG4LMb+WIxqqlzMV5AVBMOe
                 })
                 .collect(),
             profiles_tsv: Some(String::new()),
+            household: BTreeMap::new(),
             lists_tsv: None,
             security_exceptions_tsv: None,
         }
@@ -1001,6 +1208,108 @@ K+ths5OUE2iBcKDCct/8bYGdiMd4QogiVGG4LMb+WIxqqlzMV5AVBMOe
                 .unwrap()
                 .updated
         );
+    }
+
+    #[test]
+    fn sync_mirrors_household_settings_and_notices_changes_without_a_new_revision() {
+        let mut primary = Store::open_in_memory().unwrap();
+        let kids = ProfileId::new("kids").unwrap();
+        primary
+            .upsert_profile(ProfilePolicy {
+                id: kids.clone(),
+                default_action: Action::Allow,
+            })
+            .unwrap();
+        primary
+            .set_service_group(
+                &RuleScope::Profile(kids.clone()),
+                "youtube",
+                Some(Action::Block),
+            )
+            .unwrap();
+        primary
+            .upsert_schedule(&ScheduleRule {
+                id: "bedtime".to_owned(),
+                profile_id: kids.clone(),
+                action: Action::Block,
+                window: TimeWindow::new(DaySet::Weekdays, 21, 30, 6, 15).unwrap(),
+            })
+            .unwrap();
+        primary
+            .upsert_device(&StoredDevice {
+                id: DeviceId::new("tablet").unwrap(),
+                display_name: "Tab\tlet \"A\"".to_owned(),
+                profile_id: Some(kids.clone()),
+                mac: MacAddr::parse("00:11:22:33:44:55"),
+                ip: "192.0.2.10".parse().unwrap(),
+            })
+            .unwrap();
+        for (setting, value) in [
+            (crate::routes_v2::SAFE_SEARCH_SETTING, "kids"),
+            (crate::routes_v2::UNKNOWN_DEVICE_POLICY_SETTING, "block_all"),
+            (crate::routes_v2::UTC_OFFSET_SETTING, "-18000"),
+        ] {
+            primary.set_setting(setting, value).unwrap();
+        }
+        let fetch = |store: &Store, include_devices: bool| {
+            let fields =
+                household_json_fields(store, include_devices, crate::peer_api::json_escape)
+                    .unwrap();
+            parse_peer_snapshot_json(&format!(
+                "{{\"schema_version\":1,\"node_id\":\"p\",\"revision\":5,\"default_action\":\"allow\",\"rules\":[],{fields}\"profiles_tsv\":\"kids\\tallow\\n\"}}"
+            ))
+            .unwrap()
+        };
+
+        let mut backup = Store::open_in_memory().unwrap();
+        apply_remote_snapshot_to_store(&mut backup, &fetch(&primary, true), 1).unwrap();
+        assert_eq!(
+            backup.load_devices().unwrap(),
+            primary.load_devices().unwrap()
+        );
+        assert_eq!(
+            backup.load_schedules().unwrap(),
+            primary.load_schedules().unwrap()
+        );
+        assert_eq!(
+            backup.load_service_groups().unwrap(),
+            primary.load_service_groups().unwrap()
+        );
+        for setting in SETTING_FIELDS.map(|(_, setting)| setting) {
+            assert_eq!(
+                backup.get_setting(setting).unwrap().unwrap_or_default(),
+                primary.get_setting(setting).unwrap().unwrap_or_default()
+            );
+        }
+
+        // Same revision: unchanged settings are a no-op and a removed schedule is not.
+        let again = fetch(&primary, true);
+        assert!(
+            !apply_remote_snapshot_to_store(&mut backup, &again, 2)
+                .unwrap()
+                .updated
+        );
+        primary.delete_schedule("bedtime").unwrap();
+        let changed = fetch(&primary, true);
+        assert!(
+            apply_remote_snapshot_to_store(&mut backup, &changed, 3)
+                .unwrap()
+                .updated
+        );
+        assert!(backup.load_schedules().unwrap().is_empty());
+
+        // A console gets no device details, and a bad row changes nothing.
+        let console = fetch(&primary, false);
+        assert!(!console.household.contains_key(DEVICES_FIELD));
+        assert!(!console.household.contains_key(UNKNOWN_POLICY_FIELD));
+        let mut bad = fetch(&primary, true);
+        bad.revision = 6;
+        bad.household.insert(
+            DEVICES_FIELD,
+            "tablet\tT\tkids\tnot-a-mac\t192.0.2.10\n".into(),
+        );
+        assert!(apply_remote_snapshot_to_store(&mut backup, &bad, 4).is_err());
+        assert_eq!(backup.load_devices().unwrap().len(), 1);
     }
 
     #[test]
@@ -1140,6 +1449,7 @@ K+ths5OUE2iBcKDCct/8bYGdiMd4QogiVGG4LMb+WIxqqlzMV5AVBMOe
             default_action: "allow".to_owned(),
             rules: Vec::new(),
             profiles_tsv: None,
+            household: BTreeMap::new(),
             lists_tsv: Some("corrupted-not-tsv".to_owned()),
             security_exceptions_tsv: Some(String::new()),
         };

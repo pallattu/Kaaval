@@ -14,7 +14,7 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBeha
 pub use activity::{
     ActivityStore, StoredActivityEntry, DEFAULT_ACTIVITY_MAX_ROWS, DEFAULT_ACTIVITY_RETENTION_SECS,
 };
-pub use v2::{StoredDevice, StoredServiceGroup};
+pub use v2::{HouseholdTables, StoredDevice, StoredServiceGroup};
 
 /// Latest SQLite schema version supported by this crate.
 pub const CURRENT_SCHEMA_VERSION: u32 = 2;
@@ -191,16 +191,24 @@ impl Store {
         profiles: Vec<ProfilePolicy>,
         rules: Vec<Rule>,
     ) -> Result<PolicySnapshot, StorageError> {
-        self.commit_snapshot_with_settings(household_default, profiles, rules, &[])
+        self.commit_synced_snapshot(
+            household_default,
+            profiles,
+            rules,
+            &[],
+            &v2::HouseholdTables::default(),
+        )
     }
 
-    /// Like [`Self::commit_snapshot`], but also writes `settings` in the same transaction.
-    pub fn commit_snapshot_with_settings(
+    /// Like [`Self::commit_snapshot`], but also writes `settings` and mirrors `tables` in the
+    /// same transaction.
+    pub fn commit_synced_snapshot(
         &mut self,
         household_default: Action,
         profiles: Vec<ProfilePolicy>,
         rules: Vec<Rule>,
         settings: &[(&str, &str)],
+        tables: &v2::HouseholdTables,
     ) -> Result<PolicySnapshot, StorageError> {
         let tx = self
             .conn
@@ -260,6 +268,7 @@ impl Store {
             ],
         )?;
 
+        v2::replace_household_tables(&tx, tables)?;
         for (key, value) in settings {
             tx.execute(
                 "INSERT INTO settings (key, value) VALUES (?1, ?2)
@@ -365,6 +374,9 @@ impl Store {
 
     /// Like [`Self::restore_from`], but `settings` replace the backup's values. They are applied
     /// to a staged copy first, so live data never holds the backup's own values.
+    ///
+    /// The restored policy gets a revision above both the live one and the backup's, because
+    /// backup DNS peers refuse a revision lower than the last one they applied.
     pub fn restore_from_with_settings(
         &mut self,
         backup_path: &Path,
@@ -391,6 +403,24 @@ impl Store {
         for (key, value) in settings {
             staged.set_setting(key, value)?;
         }
+        let revision = self
+            .active_revision()?
+            .max(staged.active_revision()?)
+            .saturating_add(1);
+        let snapshot = staged.load_active_snapshot()?;
+        staged.conn.execute(
+            "INSERT INTO policy_revisions (revision, household_default, rule_count)
+             VALUES (?1, ?2, ?3)",
+            params![
+                revision as i64,
+                action_to_str(snapshot.household_default()),
+                snapshot.rules().len() as i64,
+            ],
+        )?;
+        staged.conn.execute(
+            "UPDATE meta SET value = ?1 WHERE key = 'active_revision'",
+            params![revision.to_string()],
+        )?;
         {
             let backup = Backup::new(&staged.conn, &mut self.conn)?;
             backup.step(-1)?;
@@ -718,9 +748,9 @@ mod tests {
         assert!(store.restore_from(&bad_backup).is_err());
         assert_eq!(store.active_revision().unwrap(), 2);
 
-        // Restore valid backup -> revision 1 and rule r1 return intact.
+        // Restore valid backup -> rule r1 returns under a revision newer than the live one.
         let restored = store.restore_from(&backup_path).unwrap();
-        assert_eq!(restored.revision(), 1);
+        assert_eq!(restored.revision(), 3);
         assert_eq!(restored.rules().len(), 1);
         assert_eq!(
             store.get_setting("mode").unwrap().as_deref(),
@@ -733,7 +763,7 @@ mod tests {
             .unwrap();
         drop(store);
         let reopened = Store::open(&live_path).unwrap();
-        assert_eq!(reopened.active_revision().unwrap(), 1);
+        assert_eq!(reopened.active_revision().unwrap(), 4);
         assert_eq!(
             reopened.get_setting("mode").unwrap().as_deref(),
             Some("kept")
@@ -808,7 +838,16 @@ mod tests {
             expires_at_unix: 9999,
             note: Some("Dinner".to_owned()),
         };
+        // A newer, shorter choice replaces the older one.
+        let older = kaaval_scheduler::TemporaryOverride {
+            id: "allow-older".to_owned(),
+            action: Action::Allow,
+            expires_at_unix: ov.expires_at_unix + 7_200,
+            ..ov.clone()
+        };
+        store.upsert_override(&older).unwrap();
         store.upsert_override(&ov).unwrap();
+        assert_eq!(store.load_overrides().unwrap(), vec![ov.clone()]);
         assert_eq!(store.load_overrides().unwrap().len(), 1);
 
         // Updating profile default must NOT cascade-delete its schedules/devices/overrides.

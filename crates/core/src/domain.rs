@@ -134,6 +134,7 @@ impl DomainName {
     }
 
     /// Build a canonical name from the raw labels of a DNS query, excluding the root label.
+    /// No labels means the DNS root, represented as `.`.
     ///
     /// DNS permits names that are not valid hostnames. This also accepts labels with leading or
     /// trailing hyphens and `/` (RFC 2317 reverse zones) so policy is evaluated for them. Dots
@@ -168,7 +169,7 @@ impl DomainName {
             name.push_str(&label);
         }
         if name.is_empty() {
-            return Err(DomainError::Empty);
+            return Ok(Self(".".to_owned()));
         }
         if name.len() > MAX_DOMAIN_LEN {
             return Err(DomainError::TooLong { len: name.len() });
@@ -381,7 +382,9 @@ mod tests {
             parse(&[b"xn--mnchen-3ya", b"de"]).unwrap(),
             DomainName::parse("münchen.de").unwrap()
         );
-        assert_eq!(parse(&[]), Err(DomainError::Empty));
+        let root = parse(&[]).unwrap();
+        assert_eq!(root.as_str(), ".");
+        assert!(!DomainPattern::parse("*.example").unwrap().matches(&root));
         for bad in [b"a.b".as_slice(), b"a b", b"a\nb", b"\xff"] {
             assert!(matches!(
                 parse(&[bad, b"example"]),

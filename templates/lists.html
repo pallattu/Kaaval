@@ -38,7 +38,11 @@
     <div class="capability-card">
       <div class="capability-card-head">
         <h3>{{ pack.display_name }}</h3>
-        {% if pack.enabled %}
+        {% if !pack.unavailable.is_empty() %}
+        <span class="badge badge-block">Unavailable</span>
+        {% else if pack.enabled && !pack.has_active_list %}
+        <span class="badge badge-warn">Not protecting yet</span>
+        {% else if pack.enabled %}
         <span class="badge badge-allow">Enabled</span>
         {% else if pack.recommended %}
         <span class="badge badge-warn">Recommended</span>
@@ -48,7 +52,9 @@
       </div>
       <p class="hint">{{ pack.description }}</p>
       <p class="meta-muted">License: <code>{{ pack.license }}</code> | Last update: {{ pack.last_success_label }}</p>
-      {% if !pack.last_error.is_empty() %}
+      {% if !pack.unavailable.is_empty() %}
+      <p class="hint">{{ pack.unavailable }}{% if pack.has_active_list %} The last downloaded list is still active.{% endif %}</p>
+      {% else if !pack.last_error.is_empty() %}
       <p class="hint">Last error: {{ pack.last_error }}</p>
       {% endif %}
       <div class="capability-card-foot">
@@ -58,7 +64,7 @@
           {% if pack.enabled %}
           <input type="hidden" name="enabled" value="false">
           <button class="btn btn-secondary btn-sm" type="submit">Disable</button>
-          {% else %}
+          {% else if pack.unavailable.is_empty() %}
           <input type="hidden" name="enabled" value="true">
           <button class="btn btn-primary btn-sm" type="submit">Enable pack</button>
           {% endif %}

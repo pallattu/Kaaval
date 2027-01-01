@@ -15,7 +15,7 @@ pub const IMPORTED_LISTS_SETTING: &str = "imported_lists_v1";
 pub const SECURITY_EXCEPTIONS_SETTING: &str = "security_exceptions_v1";
 pub const THREAT_FEEDS_SETTING: &str = "threat_feed_sources_v1";
 
-fn escape_field(input: &str) -> String {
+pub(crate) fn escape_field(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
         match ch {
@@ -29,7 +29,7 @@ fn escape_field(input: &str) -> String {
     out
 }
 
-fn unescape_field(input: &str) -> String {
+pub(crate) fn unescape_field(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars();
     while let Some(ch) = chars.next() {
@@ -114,6 +114,24 @@ pub fn serialize_lists(lists: &BTreeMap<String, ManagedList>) -> String {
         }
         if let Some(prev) = managed.previous() {
             write_list_section(&mut out, 'P', prev);
+        }
+    }
+    out
+}
+
+/// Keep only active sections of a serialized list set. Backup peers do not need rollback copies.
+pub(crate) fn active_sections(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut keep = false;
+    for line in raw.lines() {
+        if line.starts_with("A\t") {
+            keep = true;
+        } else if line.starts_with("P\t") {
+            keep = false;
+        }
+        if keep {
+            out.push_str(line);
+            out.push('\n');
         }
     }
     out
@@ -326,7 +344,7 @@ pub fn deserialize_feed_sources(raw: &str) -> Vec<ThreatFeedSource> {
             display_name: unescape_field(parts[1]),
             category,
             license: unescape_field(parts[3]),
-            url: unescape_field(parts[4]),
+            url: crate::feed_catalog::current_feed_url(&unescape_field(parts[4])).to_owned(),
             expected_sha256: (!sha.is_empty()).then_some(sha),
             refresh_interval_secs,
             max_age_secs,

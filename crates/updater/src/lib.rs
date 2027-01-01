@@ -137,6 +137,21 @@ impl DefinitionUpdater {
         PathBuf::from(p)
     }
 
+    fn skip_path(&self) -> PathBuf {
+        let mut p = self.active_path.as_os_str().to_os_string();
+        p.push(".skip");
+        PathBuf::from(p)
+    }
+
+    /// Revision the user rolled back from. Automatic updates wait for a newer one.
+    pub fn skipped_revision(&self) -> Option<u64> {
+        fs::read_to_string(self.skip_path())
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    }
+
     pub fn current_revision(&self) -> Option<u64> {
         SignatureDb::load_file(&self.active_path)
             .ok()
@@ -237,7 +252,8 @@ impl DefinitionUpdater {
             fs::create_dir_all(parent).map_err(|e| UpdateError::Io(e.to_string()))?;
         }
 
-        if self.active_path.exists() {
+        // Reinstalling the active revision must not replace the older rollback copy.
+        if self.active_path.exists() && previous_revision != Some(db.revision) {
             let bak = self.backup_path();
             fs::copy(&self.active_path, &bak).map_err(|e| UpdateError::Io(e.to_string()))?;
             set_private_perms(&bak);
@@ -247,6 +263,7 @@ impl DefinitionUpdater {
         fs::write(&tmp, payload).map_err(|e| UpdateError::Io(e.to_string()))?;
         set_private_perms(&tmp);
         fs::rename(&tmp, &self.active_path).map_err(|e| UpdateError::Io(e.to_string()))?;
+        let _ = fs::remove_file(self.skip_path());
 
         Ok(UpdateOutcome {
             previous_revision,
@@ -262,6 +279,11 @@ impl DefinitionUpdater {
         }
         let db = SignatureDb::load_file(&bak)
             .map_err(|e| UpdateError::InvalidPayload(format!("backup invalid: {e}")))?;
+        if let Some(current) = self.current_revision().filter(|cur| *cur > db.revision) {
+            let skip = self.skip_path();
+            fs::write(&skip, current.to_string()).map_err(|e| UpdateError::Io(e.to_string()))?;
+            set_private_perms(&skip);
+        }
         let tmp = self.temp_path();
         fs::copy(&bak, &tmp).map_err(|e| UpdateError::Io(e.to_string()))?;
         set_private_perms(&tmp);
@@ -359,6 +381,9 @@ mod tests {
         assert_eq!(o2.previous_revision, Some(1));
         assert_eq!(o2.active_revision, 2);
 
+        // Reinstalling v2 keeps v1 as the rollback copy.
+        updater.apply_update(v2, &m2).expect("reinstall v2");
+
         // Downgrade to v1 rejected.
         assert!(matches!(
             updater.apply_update(v1, &m1),
@@ -371,6 +396,11 @@ mod tests {
         // Explicit rollback restores v1.
         assert_eq!(updater.rollback().expect("rollback"), 1);
         assert_eq!(updater.current_revision(), Some(1));
+        assert_eq!(updater.skipped_revision(), Some(2));
+
+        // Installing it again on purpose clears the hold.
+        updater.apply_update(v2, &m2).expect("manual reinstall");
+        assert_eq!(updater.skipped_revision(), None);
 
         if let Some(dir) = active.parent() {
             let _ = fs::remove_dir_all(dir);

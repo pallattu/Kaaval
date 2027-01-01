@@ -67,6 +67,119 @@ pub struct StoredServiceGroup {
     pub action: Action,
 }
 
+/// Household settings a backup DNS peer mirrors from its primary. `None` leaves a table as is.
+#[derive(Clone, Debug, Default)]
+pub struct HouseholdTables {
+    pub service_groups: Option<Vec<StoredServiceGroup>>,
+    pub schedules: Option<Vec<ScheduleRule>>,
+    pub devices: Option<Vec<StoredDevice>>,
+}
+
+pub(crate) fn replace_household_tables(
+    conn: &rusqlite::Connection,
+    tables: &HouseholdTables,
+) -> Result<(), StorageError> {
+    if let Some(groups) = &tables.service_groups {
+        conn.execute("DELETE FROM service_groups", [])?;
+        for g in groups {
+            write_service_group(conn, &g.scope, &g.group_id, g.action)?;
+        }
+    }
+    if let Some(schedules) = &tables.schedules {
+        conn.execute("DELETE FROM schedules", [])?;
+        for rule in schedules {
+            write_schedule(conn, rule)?;
+        }
+    }
+    if let Some(devices) = &tables.devices {
+        conn.execute("DELETE FROM devices", [])?;
+        for dev in devices {
+            write_device(conn, dev)?;
+        }
+    }
+    Ok(())
+}
+
+fn service_group_key(scope: &RuleScope) -> (&'static str, &str) {
+    match scope {
+        RuleScope::Household => ("household", ""),
+        RuleScope::Profile(pid) => ("profile", pid.as_str()),
+    }
+}
+
+fn write_service_group(
+    conn: &rusqlite::Connection,
+    scope: &RuleScope,
+    group_id: &str,
+    action: Action,
+) -> Result<(), StorageError> {
+    let (scope_kind, profile_id) = service_group_key(scope);
+    conn.execute(
+        "INSERT INTO service_groups (scope_kind, profile_id, group_id, action)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(scope_kind, profile_id, group_id)
+         DO UPDATE SET action = excluded.action",
+        params![scope_kind, profile_id, group_id, action_to_str(action)],
+    )?;
+    Ok(())
+}
+
+fn write_device(conn: &rusqlite::Connection, dev: &StoredDevice) -> Result<(), StorageError> {
+    conn.execute(
+        "INSERT INTO devices (id, display_name, profile_id, mac, ip)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET
+               display_name = excluded.display_name,
+               profile_id = excluded.profile_id,
+               mac = excluded.mac,
+               ip = excluded.ip",
+        params![
+            dev.id.as_str(),
+            dev.display_name,
+            dev.profile_id.as_ref().map(ProfileId::as_str),
+            dev.mac.map(|m| m.to_string()),
+            dev.ip.to_string(),
+        ],
+    )?;
+    Ok(())
+}
+
+fn write_schedule(conn: &rusqlite::Connection, rule: &ScheduleRule) -> Result<(), StorageError> {
+    let days_str = match rule.window.days {
+        DaySet::Daily => "daily",
+        DaySet::Weekdays => "weekdays",
+        DaySet::Weekends => "weekends",
+        DaySet::Custom(_) => "daily",
+    };
+    let sh = (rule.window.start_minute / 60) as i64;
+    let sm = (rule.window.start_minute % 60) as i64;
+    let eh = (rule.window.end_minute / 60) as i64;
+    let em = (rule.window.end_minute % 60) as i64;
+    conn.execute(
+            "INSERT INTO schedules (id, profile_id, action, days, start_hour, start_min, end_hour, end_min)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(id) DO UPDATE SET
+               profile_id = excluded.profile_id,
+               action = excluded.action,
+               days = excluded.days,
+               start_hour = excluded.start_hour,
+               start_min = excluded.start_min,
+               end_hour = excluded.end_hour,
+               end_min = excluded.end_min",
+            params![
+                rule.id,
+                rule.profile_id.as_str(),
+                action_to_str(rule.action),
+                days_str,
+                sh,
+                sm,
+                eh,
+                em,
+            ],
+        )?;
+    Ok(())
+}
+
 impl Store {
     /// Atomically delete a profile (cascades its profile rules, schedules, overrides, and unassigns devices).
     pub fn delete_profile(&mut self, id: &ProfileId) -> Result<bool, StorageError> {
@@ -82,23 +195,7 @@ impl Store {
 
     /// Save or update a manually registered device.
     pub fn upsert_device(&mut self, dev: &StoredDevice) -> Result<(), StorageError> {
-        self.conn.execute(
-            "INSERT INTO devices (id, display_name, profile_id, mac, ip)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(id) DO UPDATE SET
-               display_name = excluded.display_name,
-               profile_id = excluded.profile_id,
-               mac = excluded.mac,
-               ip = excluded.ip",
-            params![
-                dev.id.as_str(),
-                dev.display_name,
-                dev.profile_id.as_ref().map(ProfileId::as_str),
-                dev.mac.map(|m| m.to_string()),
-                dev.ip.to_string(),
-            ],
-        )?;
-        Ok(())
+        write_device(&self.conn, dev)
     }
 
     pub fn delete_device(&mut self, id: &DeviceId) -> Result<bool, StorageError> {
@@ -199,21 +296,10 @@ impl Store {
                 "unknown service group '{group_id}'"
             )));
         }
-        let (scope_kind, profile_id) = match scope {
-            RuleScope::Household => ("household", ""),
-            RuleScope::Profile(pid) => ("profile", pid.as_str()),
-        };
         match action {
-            Some(act) => {
-                self.conn.execute(
-                    "INSERT INTO service_groups (scope_kind, profile_id, group_id, action)
-                     VALUES (?1, ?2, ?3, ?4)
-                     ON CONFLICT(scope_kind, profile_id, group_id)
-                     DO UPDATE SET action = excluded.action",
-                    params![scope_kind, profile_id, group_id, action_to_str(act)],
-                )?;
-            }
+            Some(act) => write_service_group(&self.conn, scope, group_id, act)?,
             None => {
+                let (scope_kind, profile_id) = service_group_key(scope);
                 self.conn.execute(
                     "DELETE FROM service_groups
                      WHERE scope_kind = ?1 AND profile_id = ?2 AND group_id = ?3",
@@ -315,39 +401,7 @@ impl Store {
 
     /// Save or update a recurring schedule rule.
     pub fn upsert_schedule(&mut self, rule: &ScheduleRule) -> Result<(), StorageError> {
-        let days_str = match rule.window.days {
-            DaySet::Daily => "daily",
-            DaySet::Weekdays => "weekdays",
-            DaySet::Weekends => "weekends",
-            DaySet::Custom(_) => "daily",
-        };
-        let sh = (rule.window.start_minute / 60) as i64;
-        let sm = (rule.window.start_minute % 60) as i64;
-        let eh = (rule.window.end_minute / 60) as i64;
-        let em = (rule.window.end_minute % 60) as i64;
-        self.conn.execute(
-            "INSERT INTO schedules (id, profile_id, action, days, start_hour, start_min, end_hour, end_min)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT(id) DO UPDATE SET
-               profile_id = excluded.profile_id,
-               action = excluded.action,
-               days = excluded.days,
-               start_hour = excluded.start_hour,
-               start_min = excluded.start_min,
-               end_hour = excluded.end_hour,
-               end_min = excluded.end_min",
-            params![
-                rule.id,
-                rule.profile_id.as_str(),
-                action_to_str(rule.action),
-                days_str,
-                sh,
-                sm,
-                eh,
-                em,
-            ],
-        )?;
-        Ok(())
+        write_schedule(&self.conn, rule)
     }
 
     pub fn delete_schedule(&mut self, id: &str) -> Result<bool, StorageError> {
@@ -405,9 +459,15 @@ impl Store {
         Ok(out)
     }
 
-    /// Save or update a temporary pause/resume/exception override.
+    /// Save a temporary pause or exception. It replaces any other override for the profile, so
+    /// the newest choice wins even when an older one would expire later.
     pub fn upsert_override(&mut self, ov: &TemporaryOverride) -> Result<(), StorageError> {
-        self.conn.execute(
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "DELETE FROM overrides WHERE profile_id = ?1",
+            params![ov.profile_id.as_str()],
+        )?;
+        tx.execute(
             "INSERT INTO overrides (id, profile_id, action, expires_at_unix, note)
              VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(id) DO UPDATE SET
@@ -423,6 +483,7 @@ impl Store {
                 ov.note.as_deref(),
             ],
         )?;
+        tx.commit()?;
         Ok(())
     }
 

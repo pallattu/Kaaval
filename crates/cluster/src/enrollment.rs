@@ -225,13 +225,8 @@ impl EnrollmentRegistry {
             });
         }
         dev.last_check_in_unix = now_unix;
-        if reported_revision < self.latest_revision {
-            dev.applied_revision = self.latest_revision;
-            Ok(Some(self.latest_revision))
-        } else {
-            dev.applied_revision = reported_revision;
-            Ok(None)
-        }
+        dev.applied_revision = reported_revision;
+        Ok((reported_revision < self.latest_revision).then_some(self.latest_revision))
     }
 
     pub fn revoke(&mut self, device_id: &str) -> bool {
@@ -384,6 +379,7 @@ mod tests {
         // Controller publishes rev 12 while laptop is offline; reconnect catches up.
         reg.publish_revision(12);
         assert_eq!(reg.check_in("laptop-1", 10, 1_500), Ok(Some(12)));
+        assert_eq!(reg.devices().next().unwrap().applied_revision, 10);
         assert_eq!(reg.check_in("laptop-1", 12, 1_600), Ok(None));
 
         // Revoked device is rejected.

@@ -129,9 +129,10 @@ fn peer_snapshot_with_expected(
     headers: HeaderMap,
     expected_opt: Option<&str>,
 ) -> Response {
-    match authenticate_peer(&state, &headers, expected_opt) {
-        Ok(PeerAuth::LegacyClusterToken) => {}
-        Ok(PeerAuth::Device(dev)) if dev.role.can_read_snapshot() => {}
+    // Device names and hardware addresses go only to roles that may also read activity.
+    let include_devices = match authenticate_peer(&state, &headers, expected_opt) {
+        Ok(PeerAuth::LegacyClusterToken) => true,
+        Ok(PeerAuth::Device(dev)) if dev.role.can_read_snapshot() => dev.role.can_read_activity(),
         Ok(PeerAuth::Device(_)) => {
             return (
                 StatusCode::FORBIDDEN,
@@ -140,7 +141,7 @@ fn peer_snapshot_with_expected(
                 .into_response();
         }
         Err(resp) => return resp,
-    }
+    };
     let Ok(store) = state.store.lock() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
@@ -175,10 +176,16 @@ fn peer_snapshot_with_expected(
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     let profiles_tsv = crate::peer_sync::serialize_peer_profiles(&profiles);
+    let Ok(household_fields) =
+        crate::peer_sync::household_json_fields(&store, include_devices, json_escape)
+    else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
     let lists_tsv = store
         .get_setting(crate::security_store::IMPORTED_LISTS_SETTING)
         .ok()
         .flatten()
+        .map(|raw| crate::security_store::active_sections(&raw))
         .unwrap_or_default();
     let security_exceptions_tsv = store
         .get_setting(crate::security_store::SECURITY_EXCEPTIONS_SETTING)
@@ -186,7 +193,7 @@ fn peer_snapshot_with_expected(
         .flatten()
         .unwrap_or_default();
     let body = format!(
-        "{{\"schema_version\":1,\"node_id\":\"{}\",\"revision\":{},\"default_action\":\"{default_action}\",\"rules\":{rules_json},\"profiles_tsv\":\"{}\",\"lists_tsv\":\"{}\",\"security_exceptions_tsv\":\"{}\"}}",
+        "{{\"schema_version\":1,\"node_id\":\"{}\",\"revision\":{},\"default_action\":\"{default_action}\",\"rules\":{rules_json},{household_fields}\"profiles_tsv\":\"{}\",\"lists_tsv\":\"{}\",\"security_exceptions_tsv\":\"{}\"}}",
         json_escape(&state.node_id),
         snapshot.revision(),
         json_escape(&profiles_tsv),
@@ -433,7 +440,7 @@ fn peer_activity_with_expected(
         .into_response()
 }
 
-fn json_escape(s: &str) -> String {
+pub(crate) fn json_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {

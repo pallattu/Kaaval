@@ -310,6 +310,42 @@ pub struct ClientResolution {
     pub block_all: bool,
 }
 
+/// How long an address seen in a scan stays valid once the device goes quiet.
+const NEIGHBOR_TTL_SECS: i64 = 24 * 3_600;
+
+/// Recent IPv4-to-MAC sightings from local network scans.
+#[derive(Clone, Debug, Default)]
+pub struct NeighborTable {
+    seen: BTreeMap<IpAddr, (MacAddr, i64)>,
+}
+
+impl NeighborTable {
+    /// Merge one scan. A MAC seen at several addresses at once is ignored: Wi-Fi extenders and
+    /// routers answer for other devices, so it does not identify one.
+    pub fn observe(&mut self, scan: impl IntoIterator<Item = (IpAddr, MacAddr)>, now_unix: i64) {
+        let scan: BTreeMap<IpAddr, MacAddr> =
+            scan.into_iter().filter(|(ip, _)| ip.is_ipv4()).collect();
+        let mut addresses: BTreeMap<MacAddr, usize> = BTreeMap::new();
+        for mac in scan.values() {
+            *addresses.entry(*mac).or_insert(0) += 1;
+        }
+        self.seen.retain(|ip, (mac, at)| {
+            now_unix.saturating_sub(*at) < NEIGHBOR_TTL_SECS
+                && !scan.contains_key(ip)
+                && !addresses.contains_key(mac)
+        });
+        for (ip, mac) in scan {
+            if addresses.get(&mac) == Some(&1) {
+                self.seen.insert(ip, (mac, now_unix));
+            }
+        }
+    }
+
+    fn bindings(&self) -> impl Iterator<Item = (IpAddr, MacAddr)> + '_ {
+        self.seen.iter().map(|(ip, (mac, _))| (*ip, *mac))
+    }
+}
+
 /// Registry mapping observed leases/reservations to named devices and profiles.
 #[derive(Clone, Debug)]
 pub struct DeviceRegistry {
@@ -466,6 +502,29 @@ impl DeviceRegistry {
             },
         );
         true
+    }
+
+    /// Rebind devices with a known MAC to the addresses where `neighbors` currently sees them.
+    ///
+    /// Call this on a registry freshly built from saved records: bindings are derived from the
+    /// neighbor table, never accumulated. A saved address now held by a different registered
+    /// MAC is released, so its new owner gets its own profile.
+    pub fn apply_neighbors(&mut self, neighbors: &NeighborTable) {
+        let known: BTreeMap<MacAddr, DeviceId> = self
+            .devices
+            .values()
+            .filter_map(|d| Some((d.mac?, d.id.clone())))
+            .collect();
+        for (ip, mac) in neighbors.bindings() {
+            let owner = known.get(&mac);
+            for dev in self.devices.values_mut() {
+                if Some(&dev.id) == owner {
+                    dev.observed_ips.insert(ip);
+                } else if owner.is_some() || dev.mac.is_some() {
+                    dev.reserved_ips.remove(&ip);
+                }
+            }
+        }
     }
 
     /// Resolve a client IP address to its device, profile, and mapping confidence.
@@ -650,6 +709,66 @@ fn sanitize_id_part(raw: &str) -> String {
 mod tests {
     use super::*;
     use std::net::{Ipv4Addr, Ipv6Addr};
+
+    #[test]
+    fn profiles_follow_a_mac_to_its_new_address_without_accumulating_bindings() {
+        let ip = |n: u8| IpAddr::V4(Ipv4Addr::new(192, 0, 2, n));
+        let tablet = MacAddr::parse("00:11:22:33:44:55").unwrap();
+        let laptop = MacAddr::parse("00:11:22:33:44:66").unwrap();
+        let guest = MacAddr::parse("00:11:22:33:44:77").unwrap();
+        let saved = || {
+            let mut reg = DeviceRegistry::new(UnknownDevicePolicy::UseHouseholdDefault);
+            for (id, mac, addr) in [
+                ("tablet", Some(tablet), ip(10)),
+                ("laptop", Some(laptop), ip(20)),
+                ("printer", None, ip(30)),
+            ] {
+                reg.register_device(Device {
+                    id: DeviceId::new(id).unwrap(),
+                    display_name: id.to_owned(),
+                    profile_id: ProfileId::new(id),
+                    mac,
+                    reserved_ips: BTreeSet::from([addr]),
+                    observed_ips: BTreeSet::new(),
+                    is_shared_proxy: false,
+                    is_new: false,
+                });
+            }
+            reg
+        };
+        let mut table = NeighborTable::default();
+        let resolve = |table: &NeighborTable, addr: IpAddr| {
+            let mut reg = saved();
+            reg.apply_neighbors(table);
+            reg.resolve_client(addr)
+                .profile_id
+                .map(|p| p.as_str().to_owned())
+        };
+
+        // The tablet takes the laptop's old address, and the laptop moves elsewhere.
+        table.observe([(ip(20), tablet), (ip(40), laptop)], 1_000);
+        assert_eq!(resolve(&table, ip(20)).as_deref(), Some("tablet"));
+        assert_eq!(resolve(&table, ip(40)).as_deref(), Some("laptop"));
+        // It keeps the address while quiet, then falls back to the saved one.
+        table.observe([(ip(40), laptop)], 1_300);
+        assert_eq!(resolve(&table, ip(20)).as_deref(), Some("tablet"));
+        table.observe([], 1_300 + NEIGHBOR_TTL_SECS);
+        assert_eq!(resolve(&table, ip(40)), None);
+        assert_eq!(resolve(&table, ip(20)).as_deref(), Some("laptop"));
+
+        // An unregistered device on a saved address does not inherit that profile, but a saved
+        // entry without a MAC cannot be disproved and keeps its address.
+        table.observe([(ip(10), guest), (ip(30), laptop)], 200_000);
+        assert_eq!(resolve(&table, ip(10)), None);
+        assert_eq!(resolve(&table, ip(30)).as_deref(), Some("laptop"));
+        table.observe([(ip(30), guest), (ip(20), laptop)], 200_300);
+        assert_eq!(resolve(&table, ip(30)).as_deref(), Some("printer"));
+
+        // An extender answering for several addresses identifies nobody.
+        table.observe([(ip(10), guest), (ip(20), guest)], 200_600);
+        assert_eq!(resolve(&table, ip(10)).as_deref(), Some("tablet"));
+        assert_eq!(resolve(&table, ip(20)).as_deref(), Some("laptop"));
+    }
 
     #[test]
     fn parses_mac_and_flags_private_randomized_addresses() {

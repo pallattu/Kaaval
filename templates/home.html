@@ -3,6 +3,12 @@
 <h1 id="main-content" tabindex="-1">Household overview</h1>
 <p class="lead">Check verified device coverage, act on alerts, and manage protection across your home.</p>
 
+{% if let Some(err) = reload_error %}
+<div class="notice notice-warn" role="alert">
+  <strong>Recent changes are not active.</strong> Kaaval is still using the previous policy. Details: {{ err }}
+</div>
+{% endif %}
+
 {% if let Some(pause_text) = global_pause_remaining %}
 <div class="notice notice-warn" role="status">
   <strong>Family restrictions are paused</strong> ({{ pause_text }}). Family rules and schedules are temporarily relaxed. <strong>Security threat blocking stays active.</strong>

@@ -2,11 +2,11 @@
 
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kaaval_core::{Action, ProfileId};
-use kaaval_devices::{DeviceRegistry, UnknownDevicePolicy};
+use kaaval_devices::{DeviceRegistry, MacAddr, NeighborTable, UnknownDevicePolicy};
 use kaaval_scheduler::{
     evaluate_schedule, local_instant_with_offset, LocalInstant, ScheduleRule, TemporaryOverride,
 };
@@ -107,6 +107,13 @@ impl fmt::Display for ClientCidr {
 /// Live client-to-profile resolver backed by an atomically swappable [`DeviceRegistry`].
 pub struct DynamicProfileResolver {
     registry: RwLock<Arc<DeviceRegistry>>,
+    sources: Mutex<ResolverSources>,
+}
+
+/// Inputs the live registry is rebuilt from, so saved records stay separate from sightings.
+struct ResolverSources {
+    saved: DeviceRegistry,
+    neighbors: NeighborTable,
 }
 
 impl Default for DynamicProfileResolver {
@@ -120,13 +127,37 @@ impl Default for DynamicProfileResolver {
 impl DynamicProfileResolver {
     pub fn new(registry: DeviceRegistry) -> Self {
         Self {
-            registry: RwLock::new(Arc::new(registry)),
+            registry: RwLock::new(Arc::new(registry.clone())),
+            sources: Mutex::new(ResolverSources {
+                saved: registry,
+                neighbors: NeighborTable::default(),
+            }),
         }
     }
 
+    /// Replace the saved device records, keeping recent network sightings.
     pub fn update(&self, registry: DeviceRegistry) {
+        self.rebuild(|sources| sources.saved = registry);
+    }
+
+    /// Merge a network scan so profiles follow devices whose address changed.
+    pub fn observe_neighbors(
+        &self,
+        scan: impl IntoIterator<Item = (IpAddr, MacAddr)>,
+        now_unix: i64,
+    ) {
+        self.rebuild(|sources| sources.neighbors.observe(scan, now_unix));
+    }
+
+    fn rebuild(&self, change: impl FnOnce(&mut ResolverSources)) {
+        let Ok(mut sources) = self.sources.lock() else {
+            return;
+        };
+        change(&mut sources);
+        let mut live = sources.saved.clone();
+        live.apply_neighbors(&sources.neighbors);
         if let Ok(mut guard) = self.registry.write() {
-            *guard = Arc::new(registry);
+            *guard = Arc::new(live);
         }
     }
 

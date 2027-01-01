@@ -861,7 +861,7 @@ def page_products() -> str:
         </article>
         <article class="cap-card">
           <div class="cap-head"><h3>Antivirus &amp; Endpoint</h3></div>
-          <p>Private, offline file scanning, quarantine, and daily signed definitions (<code>kaaval.kvsig</code>), kept separate from home network filtering.</p>
+          <p>Private, offline file scanning, quarantine, and checksum-verified definitions (<code>kaaval.kvsig</code>), kept separate from home network filtering.</p>
           <p class="cap-status"><span class="badge badge-staged">Pre-release (experimental)</span></p>
         </article>
         <article class="cap-card">

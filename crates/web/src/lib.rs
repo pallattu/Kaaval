@@ -196,6 +196,9 @@ pub struct WebState {
     pub allowed_hosts: BTreeSet<String>,
     pub tls_cert_path: Option<std::path::PathBuf>,
     pub peer_token_override: Option<String>,
+    /// Why the last policy reload failed, while DNS still runs the previous policy (NK-1158).
+    pub reload_error: Mutex<Option<String>>,
+    reload_failures: std::sync::atomic::AtomicU64,
 }
 
 /// Complete, validated runtime policy bundle shared by CLI startup, reload,
@@ -238,8 +241,12 @@ pub fn load_runtime_policy_state(
         .and_then(|v| v.parse::<i32>().ok())
         .unwrap_or(0);
     let schedules = ScheduleState {
-        schedules: store.load_schedules().unwrap_or_default(),
-        overrides: store.load_overrides().unwrap_or_default(),
+        schedules: store
+            .load_schedules()
+            .map_err(|e| format!("failed to load schedules: {e}"))?,
+        overrides: store
+            .load_overrides()
+            .map_err(|e| format!("failed to load temporary overrides: {e}"))?,
         utc_offset_secs,
     };
     let activity_log_enabled = store
@@ -383,6 +390,8 @@ impl WebState {
                     allowed_hosts: BTreeSet::new(),
                     tls_cert_path: None,
                     peer_token_override: None,
+                    reload_error: Mutex::new(None),
+                    reload_failures: std::sync::atomic::AtomicU64::new(0),
                 };
             }
         };
@@ -416,6 +425,8 @@ impl WebState {
             allowed_hosts: BTreeSet::new(),
             tls_cert_path: None,
             peer_token_override: None,
+            reload_error: Mutex::new(None),
+            reload_failures: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -771,6 +782,10 @@ impl WebState {
         }
         let scanner = self.scanner.clone();
         if let Ok(report) = tokio::task::spawn_blocking(move || scanner.scan()).await {
+            if let Some(ref resolver) = self.profile_resolver {
+                let seen = report.devices.iter().filter_map(|d| Some((d.ip, d.mac?)));
+                resolver.observe_neighbors(seen, self.wall_clock.unix_secs());
+            }
             if let Ok(mut guard) = self.last_scan.lock() {
                 *guard = Some(report);
             }
@@ -807,19 +822,33 @@ impl WebState {
         }
     }
 
+    /// Load saved policy into the running DNS service. On failure the previous policy keeps
+    /// running, the dashboard shows why, and the request that saved the change reports it.
     pub fn sync_live_state(&self) {
-        let Ok(store) = self.store.lock() else {
-            return;
-        };
+        let error = self.try_sync_live_state().err();
+        if let Some(ref err) = error {
+            eprintln!("Policy reload failed; previous policy still active: {err}");
+            self.reload_failures
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        if let Ok(mut guard) = self.reload_error.lock() {
+            *guard = error;
+        }
+    }
+
+    fn try_sync_live_state(&self) -> Result<(), String> {
+        let store = self
+            .store
+            .lock()
+            .map_err(|_| "store lock poisoned".to_owned())?;
         let lists_snapshot = self.lists.lock().ok().map(|map| map.clone());
-        let Ok(runtime) = load_runtime_policy_state(&store, lists_snapshot.as_ref()) else {
-            return;
-        };
+        let runtime = load_runtime_policy_state(&store, lists_snapshot.as_ref())?;
         if let Some(ref handle) = self.dns_handle {
             apply_runtime_policy_state(runtime, handle, self.profile_resolver.as_deref());
         } else if let Some(ref resolver) = self.profile_resolver {
             resolver.update(runtime.device_registry);
         }
+        Ok(())
     }
 
     fn metrics(&self) -> DnsMetricsSnapshot {
@@ -867,6 +896,29 @@ pub async fn serve_listener(
     router: Router,
 ) -> std::io::Result<()> {
     axum::serve(listener, router).await
+}
+
+/// Replace a success response when the change was saved but could not be made active.
+async fn report_failed_reload(
+    State(state): State<Arc<WebState>>,
+    request: axum::extract::Request,
+    next: Next,
+) -> Response {
+    use std::sync::atomic::Ordering;
+    if request.method() != axum::http::Method::POST {
+        return next.run(request).await;
+    }
+    let before = state.reload_failures.load(Ordering::SeqCst);
+    let response = next.run(request).await;
+    let failed = state.reload_failures.load(Ordering::SeqCst) != before;
+    if !failed || response.status().is_client_error() || response.status().is_server_error() {
+        return response;
+    }
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Your change was saved but is not active. Kaaval is still using the previous policy. Open Home for details.",
+    )
+        .into_response()
 }
 
 /// Build the Axum router with strict security headers and CSRF/session enforcement.
@@ -1084,6 +1136,10 @@ pub fn build_router(state: Arc<WebState>) -> Router {
         .route("/api/peer/enroll", post(peer_api::peer_enroll_handler))
         .route("/api/peer/checkin", post(peer_api::peer_checkin_handler))
         .route("/api/peer/activity", get(peer_api::peer_activity_handler))
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&state),
+            report_failed_reload,
+        ))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state),
             host_and_security_headers,
@@ -2771,10 +2827,11 @@ fn render_status_page_with_qr(
                     id: peer_id,
                     last_heartbeat_unix: d.last_check_in_unix,
                     applied_revision: d.applied_revision,
+                    // Check-ins do not report DNS health, so the label below only covers policy.
                     dns_healthy: true,
                 };
                 match status.classify(now_u64_status, 300, revision) {
-                    kaaval_cluster::PeerHealth::Healthy => ("Healthy", "badge-allow"),
+                    kaaval_cluster::PeerHealth::Healthy => ("Policy up to date", "badge-allow"),
                     kaaval_cluster::PeerHealth::Stale => ("Stale revision", "badge-warn"),
                     kaaval_cluster::PeerHealth::DegradedDns => ("Degraded DNS", "badge-block"),
                     kaaval_cluster::PeerHealth::Unreachable => ("Unreachable", "badge-block"),
@@ -8092,7 +8149,7 @@ DEV\tpeer-revoked\tbackup_dns\t0.0.5\t{active_rev}\t{}\ttrue\t\n",
         .await;
         assert!(html.starts_with("HTTP/1.1 200"));
         assert!(html.contains("Last check-in"));
-        assert!(html.contains(">Healthy</span>"));
+        assert!(html.contains(">Policy up to date</span>"));
         assert!(html.contains(">Stale revision</span>"));
         assert!(html.contains(">Unreachable</span>"));
         assert!(html.contains(">Revoked</span>"));

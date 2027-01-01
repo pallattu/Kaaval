@@ -258,6 +258,11 @@ impl QuarantineStore {
         Ok(out)
     }
 
+    fn is_listed(&self, id: &str) -> bool {
+        self.list()
+            .map_or(true, |entries| entries.iter().any(|e| e.id == id))
+    }
+
     fn save_manifest(&self, entries: &[QuarantineEntry]) -> Result<(), QuarantineError> {
         use std::fmt::Write as _;
         let mut raw = String::new();
@@ -385,8 +390,6 @@ impl QuarantineStore {
         drop(src_file);
         drop(dst_file);
 
-        fs::remove_file(source).map_err(|e| QuarantineError::Io(e.to_string()))?;
-
         let entry = QuarantineEntry {
             id: id.clone(),
             original_path: source.to_path_buf(),
@@ -397,8 +400,22 @@ impl QuarantineStore {
             original_mode,
         };
         entries.push(entry.clone());
-        self.save_manifest(&entries)?;
-        self.append_audit(timestamp_unix, "ISOLATE", &id, &source.to_string_lossy())?;
+        // Record the item before removing the original, so a failure never leaves a stored copy
+        // that is not listed. Undo everything if any step fails.
+        let recorded = self
+            .save_manifest(&entries)
+            .and_then(|()| {
+                self.append_audit(timestamp_unix, "ISOLATE", &id, &source.to_string_lossy())
+            })
+            .and_then(|()| fs::remove_file(source).map_err(|e| QuarantineError::Io(e.to_string())));
+        if let Err(err) = recorded {
+            entries.pop();
+            if self.save_manifest(&entries).is_ok() || !self.is_listed(&id) {
+                let _ = fs::remove_file(&dest);
+            }
+            let _ = self.append_audit(timestamp_unix, "ISOLATE_FAILED", &id, &err.to_string());
+            return Err(err);
+        }
         Ok(entry)
     }
 
@@ -590,6 +607,25 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("kaaval-quarantine-{tag}-{n}"));
         fs::create_dir_all(&dir).expect("mkdir");
         dir
+    }
+
+    #[test]
+    fn failed_manifest_or_audit_write_keeps_the_original_file() {
+        for blocked in ["manifest.tsv.tmp", "audit.log"] {
+            let base = tmp_dir("unrecorded");
+            let qdir = base.join("qstore");
+            let file = base.join("sample.txt");
+            fs::write(&file, b"harmless").expect("write");
+            let store = QuarantineStore::open(&qdir).expect("open");
+            // A directory at this path makes the write fail on every platform.
+            fs::create_dir(qdir.join(blocked)).expect("block");
+
+            assert!(store.isolate_file(&file, "KVL-SYNTH-1", 1000).is_err());
+            assert_eq!(fs::read(&file).expect("original kept"), b"harmless");
+            assert!(store.list().expect("list").is_empty());
+            assert!(!qdir.join("q-1000-1.bin").exists());
+            let _ = fs::remove_dir_all(&base);
+        }
     }
 
     #[test]

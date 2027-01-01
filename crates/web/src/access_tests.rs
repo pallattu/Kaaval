@@ -1,5 +1,6 @@
 //! Regression tests for sessions, paired phones, enrollment and backup restore
-//! (`NK-1119`, `NK-1120`, `NK-1121`, `NK-1126`, `NK-1145`, `NK-1146`).
+//! (`NK-1119`, `NK-1120`, `NK-1121`, `NK-1126`, `NK-1145`, `NK-1146`), and for changes that
+//! cannot take effect (`NK-1150`, `NK-1158`).
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -388,4 +389,77 @@ async fn enrollment_fields_cannot_inject_an_admin_code() {
     let resp = request(addr, "POST", "/api/peer/enroll", &auth, good).await;
     assert_eq!(status(&resp), "200", "{resp}");
     assert!(resp.contains("\"role\":\"endpoint\""), "{resp}");
+}
+
+#[tokio::test]
+async fn a_saved_change_that_cannot_be_loaded_is_reported() {
+    use kaaval_core::{Action, ProfileId};
+    use kaaval_scheduler::{DaySet, ScheduleRule, TimeWindow};
+    let clock = TestClock::new();
+    let (state, addr) = serve(Store::open_in_memory().unwrap(), &clock).await;
+    state.reset_admin_password(PASSWORD).unwrap();
+    let sess = login(addr).await;
+    let form = format!("csrf_token={}&policy=block_all", stored_csrf(&state));
+    let path = "/devices/unknown-policy";
+    assert_eq!(
+        status(&request(addr, "POST", path, &sess, &form).await),
+        "303"
+    );
+
+    // A zero-length window can be stored but never loads.
+    let profile_id = ProfileId::new("kids").unwrap();
+    {
+        let mut store = state.store.lock().unwrap();
+        store
+            .upsert_profile(kaaval_policy::ProfilePolicy {
+                id: profile_id.clone(),
+                default_action: Action::Allow,
+            })
+            .unwrap();
+        store
+            .upsert_schedule(&ScheduleRule {
+                id: "broken".to_owned(),
+                profile_id,
+                action: Action::Block,
+                window: TimeWindow {
+                    days: DaySet::Daily,
+                    start_minute: 60,
+                    end_minute: 60,
+                },
+            })
+            .unwrap();
+    }
+    let resp = request(addr, "POST", path, &sess, &form).await;
+    assert_eq!(status(&resp), "500", "{resp}");
+    assert!(resp.contains("saved but is not active"));
+    let home = request(addr, "GET", "/", &sess, "").await;
+    assert!(home.contains("Recent changes are not active."));
+
+    state
+        .store
+        .lock()
+        .unwrap()
+        .delete_schedule("broken")
+        .unwrap();
+    assert_eq!(
+        status(&request(addr, "POST", path, &sess, &form).await),
+        "303"
+    );
+    let home = request(addr, "GET", "/", &sess, "").await;
+    assert!(!home.contains("Recent changes are not active."));
+}
+
+#[tokio::test]
+async fn a_withdrawn_protection_pack_cannot_be_enabled() {
+    let clock = TestClock::new();
+    let (state, addr) = serve(Store::open_in_memory().unwrap(), &clock).await;
+    state.reset_admin_password(PASSWORD).unwrap();
+    let sess = login(addr).await;
+    let form = format!(
+        "csrf_token={}&id=malware-urlhaus&enabled=true",
+        stored_csrf(&state)
+    );
+    let resp = request(addr, "POST", "/lists/catalog/toggle", &sess, &form).await;
+    assert_eq!(status(&resp), "409", "{resp}");
+    assert!(resp.contains("Unavailable"));
 }

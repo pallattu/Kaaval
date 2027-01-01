@@ -48,5 +48,10 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/kaaval_widget_info" />
         </receiver>
+
+        <!-- Pause and resume buttons. Not exported, so other apps cannot trigger them. -->
+        <receiver
+            android:name=".KaavalWidgetActionReceiver"
+            android:exported="false" />
     </application>
 </manifest>

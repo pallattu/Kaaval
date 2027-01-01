@@ -5,6 +5,13 @@ All notable changes to Kaaval are documented here.
 ## Unreleased
 
 - Fixed dashboard access control (`NK-1119`, `NK-1120`, `NK-1121`, `NK-1126`, `NK-1145`, `NK-1146`): the two-hour idle limit now applies to every session, revoking a phone ends its dashboard session, phone sessions cannot perform sensitive actions without a password sign-in, issuing enrollment or phone pairing codes needs a sign-in within the last 15 minutes, enrollment fields are validated, and restoring a backup no longer reactivates revoked devices. Everyone must sign in once after upgrading.
+- Fixed protection packs (`NK-1147`, `NK-1150`): the ads and adult content lists load again, the Smart-TV list uses its new address, and a pack without an active list no longer shows as enabled. The URLhaus malware pack is marked unavailable because abuse.ch now requires an account key.
+- Fixed DNS answers for names with underscores, other names that are not hostnames, and the DNS root (`NK-1148`, `NK-1161`).
+- Backup DNS peers now mirror profiles, the default action, schedules, service groups, devices, local rewrites and Safe Search in one transaction (`NK-1136`, `NK-1149`, `NK-1155`). **The first sync after upgrading replaces these settings on the backup.** Device names and hardware addresses are sent only to backup DNS peers, household admins and the shared cluster token, over the pinned TLS connection.
+- Profiles follow a device with a saved hardware address when its IP address changes (`NK-1137`, `NK-1156`).
+- The newest pause or exception now replaces an older one (`NK-1152`), a change that cannot be made active is reported (`NK-1158`), and restoring a backup no longer blocks peer sync (`NK-1154`).
+- Quarantine keeps the original file if the item cannot be recorded (`NK-1153`), a definition rollback stays in place until a newer revision (`NK-1160`), and peer status shows the revision the peer reported (`NK-1159`).
+- Android widget buttons can no longer be triggered by other apps (`NK-1157`).
 
 ## `0.0.6` (Pre-release)
 

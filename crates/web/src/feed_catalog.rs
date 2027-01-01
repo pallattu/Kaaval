@@ -16,6 +16,8 @@ pub struct CuratedPack {
     pub url: &'static str,
     pub min_domains: usize,
     pub recommended: bool,
+    /// Why the pack cannot be downloaded right now, if its publisher withdrew the feed.
+    pub unavailable: Option<&'static str>,
 }
 
 impl CuratedPack {
@@ -51,6 +53,9 @@ pub const CURATED_PROTECTION_PACKS: &[CuratedPack] = &[
         url: "https://urlhaus.abuse.ch/downloads/hostfile/",
         min_domains: 10,
         recommended: true,
+        unavailable: Some(
+            "abuse.ch closed its public download in October 2026 and now requires an account key.",
+        ),
     },
     CuratedPack {
         id: "phishing-army",
@@ -61,6 +66,7 @@ pub const CURATED_PROTECTION_PACKS: &[CuratedPack] = &[
         url: "https://phishing.army/download/phishing_army_blocklist_extended.txt",
         min_domains: 50,
         recommended: true,
+        unavailable: None,
     },
     CuratedPack {
         id: "ads-stevenblack",
@@ -71,6 +77,7 @@ pub const CURATED_PROTECTION_PACKS: &[CuratedPack] = &[
         url: "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts",
         min_domains: 100,
         recommended: true,
+        unavailable: None,
     },
     CuratedPack {
         id: "adult-stevenblack",
@@ -81,6 +88,7 @@ pub const CURATED_PROTECTION_PACKS: &[CuratedPack] = &[
         url: "https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/porn-only/hosts",
         min_domains: 100,
         recommended: false,
+        unavailable: None,
     },
     CuratedPack {
         id: "smart-tv-telemetry",
@@ -88,11 +96,26 @@ pub const CURATED_PROTECTION_PACKS: &[CuratedPack] = &[
         description: "Optional blocklist reducing Smart-TV ACR tracking and IoT phone-home metrics.",
         category: ListCategory::MaliciousDomains,
         license: "GPL-3.0-or-later",
-        url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/domains/native.samsung.txt",
+        url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/native.samsung-onlydomains.txt",
         min_domains: 20,
         recommended: false,
+        unavailable: None,
     },
 ];
+
+/// Addresses a publisher moved. Packs enabled before the move have the old one saved.
+const MOVED_FEEDS: &[(&str, &str)] = &[(
+    "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/domains/native.samsung.txt",
+    "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/native.samsung-onlydomains.txt",
+)];
+
+/// Return the current address for a saved feed URL.
+pub fn current_feed_url(saved: &str) -> &str {
+    MOVED_FEEDS
+        .iter()
+        .find(|(old, _)| *old == saved)
+        .map_or(saved, |(_, new)| new)
+}
 
 /// Look up a curated pack by its stable ID.
 pub fn find_pack(id: &str) -> Option<&'static CuratedPack> {
@@ -102,6 +125,18 @@ pub fn find_pack(id: &str) -> Option<&'static CuratedPack> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moved_feeds_resolve_to_a_current_catalog_address() {
+        for (old, new) in MOVED_FEEDS {
+            assert_eq!(current_feed_url(old), *new);
+            assert!(CURATED_PROTECTION_PACKS.iter().any(|p| p.url == *new));
+        }
+        assert_eq!(
+            current_feed_url("https://feed.example/list.txt"),
+            "https://feed.example/list.txt"
+        );
+    }
 
     #[test]
     fn curated_packs_have_unique_ids_licenses_and_https_urls() {
