@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
 use hickory_proto::rr::rdata::A;
@@ -30,12 +30,16 @@ fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 
+/// A port that is free for both TCP and UDP, because the daemon needs both.
 fn unused_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    (0..32)
+        .find_map(|_| {
+            let tcp = TcpListener::bind("127.0.0.1:0").ok()?;
+            let addr = tcp.local_addr().ok()?;
+            std::net::UdpSocket::bind(addr).ok()?;
+            Some(addr.port())
+        })
+        .expect("a port free for TCP and UDP")
 }
 
 struct ChildGuard(Child);
@@ -113,15 +117,19 @@ async fn spawn_fake_upstream() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
 }
 
 fn start_daemon(cfg_path: &Path, sock_path: &Path) -> ChildGuard {
-    let guard = ChildGuard(
+    let log_path = cfg_path.with_extension("log");
+    let log = std::fs::File::create(&log_path).unwrap();
+    let mut guard = ChildGuard(
         Command::new(env!("CARGO_BIN_EXE_kaaval"))
             .args(["start", "--config", cfg_path.to_str().unwrap()])
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(log)
             .spawn()
             .expect("spawn kaaval start"),
     );
-    for _ in 0..60 {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut exited = None;
+    while exited.is_none() && Instant::now() < deadline {
         if sock_path.exists() {
             let st = Command::new(env!("CARGO_BIN_EXE_kaaval"))
                 .args(["status", "--config", cfg_path.to_str().unwrap()])
@@ -131,9 +139,13 @@ fn start_daemon(cfg_path: &Path, sock_path: &Path) -> ChildGuard {
                 return guard;
             }
         }
+        exited = guard.0.try_wait().unwrap();
         std::thread::sleep(Duration::from_millis(50));
     }
-    panic!("kaaval daemon did not become ready");
+    panic!(
+        "kaaval daemon did not become ready (exit: {exited:?}): {}",
+        std::fs::read_to_string(&log_path).unwrap_or_default()
+    );
 }
 
 fn stop_daemon(cfg_path: &Path, mut guard: ChildGuard) {
