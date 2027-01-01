@@ -1,6 +1,6 @@
 # Publish refreshed definitions and Threat Radar data
 
-`defs-refresh.yml` and `radar-refresh.yml` build new data every day. Their `publish` jobs commit it to `main`, and Cloudflare Pages deploys it. Publishing is off until the repository owner completes this setup once.
+`defs-refresh.yml` and `radar-refresh.yml` build new data every day. Their `publish` jobs commit it to `main`, and Cloudflare Pages deploys it. Publishing has been on since 2027-01-01. Repeat this setup to replace a key.
 
 ## Setup
 
@@ -11,7 +11,7 @@
    gh secret set KAAVAL_DEFS_SIGNING_KEY_PEM < ~/kaaval-defs-signing.pem
    ```
 
-2. Create a deploy key that can write to this repository only.
+2. Create a deploy key that can write to this repository only. The organization must allow deploy keys.
 
    ```bash
    ssh-keygen -t ed25519 -N "" -C kaaval-publish -f ~/kaaval-publish
