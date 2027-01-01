@@ -25,12 +25,16 @@ fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 
+/// A port that is free for both TCP and UDP, because the daemon needs both.
 fn unused_loopback_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    (0..32)
+        .find_map(|_| {
+            let tcp = TcpListener::bind("127.0.0.1:0").ok()?;
+            let addr = tcp.local_addr().ok()?;
+            std::net::UdpSocket::bind(addr).ok()?;
+            Some(addr.port())
+        })
+        .expect("a port free for TCP and UDP")
 }
 
 struct ChildGuard(Child);

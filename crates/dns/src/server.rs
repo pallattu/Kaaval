@@ -1011,7 +1011,7 @@ impl DnsServer {
             None => None,
         };
 
-        let udp_socket = UdpSocket::bind(config.bind_addr).await?;
+        let (udp_socket, tcp_listener) = bind_udp_and_tcp(config.bind_addr).await?;
         let local_addr = udp_socket.local_addr()?;
         // Double-check against ephemeral port 0 matching an upstream.
         for &server in &config.upstream.servers {
@@ -1019,7 +1019,6 @@ impl DnsServer {
                 return Err(DnsError::UpstreamLoop(server));
             }
         }
-        let tcp_listener = TcpListener::bind(local_addr).await?;
 
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         #[allow(deprecated)]
@@ -1151,6 +1150,26 @@ impl DnsServer {
 
         let _ = tokio::join!(udp_task, tcp_task);
         Ok(())
+    }
+}
+
+/// Bind UDP and TCP to the same port. For port 0 the system picks a port that is free for UDP
+/// only, and TCP may be in use or reserved there, so try other ports. A fixed port is tried once.
+async fn bind_udp_and_tcp(addr: SocketAddr) -> std::io::Result<(UdpSocket, TcpListener)> {
+    let attempts = if addr.port() == 0 { 32 } else { 1 };
+    // Kept open, so that the system does not offer the same port again.
+    let mut rejected = Vec::new();
+    loop {
+        let udp = UdpSocket::bind(addr).await?;
+        match TcpListener::bind(udp.local_addr()?).await {
+            Ok(tcp) => return Ok((udp, tcp)),
+            Err(err) => {
+                rejected.push(udp);
+                if rejected.len() >= attempts {
+                    return Err(err);
+                }
+            }
+        }
     }
 }
 
@@ -3331,5 +3350,16 @@ EBCFZzcHQHqMfXumhMC72YGO81Qde4rosg==
         t1.abort();
         t2.abort();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn automatic_ports_work_for_udp_and_tcp_and_a_taken_fixed_port_fails() {
+        let any: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let (udp, tcp) = bind_udp_and_tcp(any).await.unwrap();
+        assert_eq!(udp.local_addr().unwrap(), tcp.local_addr().unwrap());
+
+        let taken = tcp.local_addr().unwrap();
+        drop(udp);
+        assert!(bind_udp_and_tcp(taken).await.is_err());
     }
 }
