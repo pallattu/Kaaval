@@ -14,7 +14,7 @@ use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use kaaval_signatures::{sha256_bytes, Sha256Hasher};
+use kaaval_signatures::{is_same_file, sha256_bytes, Sha256Hasher};
 
 const ENVELOPE_MAGIC: &[u8; 4] = b"KVQ1";
 const ENVELOPE_HEADER_LEN: usize = 4 + 32 + 32;
@@ -299,19 +299,14 @@ impl QuarantineStore {
         rule_id: &str,
         timestamp_unix: i64,
     ) -> Result<QuarantineEntry, QuarantineError> {
-        let meta = fs::symlink_metadata(source).map_err(|e| QuarantineError::Io(e.to_string()))?;
-        if meta.file_type().is_symlink() {
-            return Err(QuarantineError::UnsafePath(format!(
-                "refusing to quarantine symlink '{}'",
-                source.display()
-            )));
-        }
-        if !meta.is_file() {
-            return Err(QuarantineError::UnsafePath(format!(
-                "refusing to quarantine non-regular file '{}'",
-                source.display()
-            )));
-        }
+        let (mut src_file, meta) =
+            kaaval_signatures::open_regular_file(source).map_err(|e| match e.kind() {
+                io::ErrorKind::InvalidInput => QuarantineError::UnsafePath(format!(
+                    "refusing to quarantine '{}': {e}",
+                    source.display()
+                )),
+                _ => QuarantineError::Io(e.to_string()),
+            })?;
 
         let mut entries = self.list()?;
         let seq = entries.len() + 1;
@@ -322,8 +317,6 @@ impl QuarantineStore {
         let original_mode = capture_unix_mode(&meta);
         let key = derive_mask_key(source, rule_id, timestamp_unix, seq);
 
-        let mut src_file =
-            fs::File::open(source).map_err(|e| QuarantineError::Io(e.to_string()))?;
         let mut dst_file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -407,7 +400,18 @@ impl QuarantineStore {
             .and_then(|()| {
                 self.append_audit(timestamp_unix, "ISOLATE", &id, &source.to_string_lossy())
             })
-            .and_then(|()| fs::remove_file(source).map_err(|e| QuarantineError::Io(e.to_string())));
+            .and_then(|()| {
+                // Remove only the file that was copied, not one that replaced it meanwhile.
+                let now =
+                    fs::symlink_metadata(source).map_err(|e| QuarantineError::Io(e.to_string()))?;
+                if !is_same_file(&meta, &now) {
+                    return Err(QuarantineError::UnsafePath(format!(
+                        "'{}' changed while it was being quarantined",
+                        source.display()
+                    )));
+                }
+                fs::remove_file(source).map_err(|e| QuarantineError::Io(e.to_string()))
+            });
         if let Err(err) = recorded {
             entries.pop();
             if self.save_manifest(&entries).is_ok() || !self.is_listed(&id) {
@@ -431,16 +435,14 @@ impl QuarantineStore {
         let stored = self.root.join(&entry.stored_name);
         let mut src = fs::File::open(&stored).map_err(|e| QuarantineError::Io(e.to_string()))?;
 
-        if let Some(parent) = entry.original_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| QuarantineError::Io(e.to_string()))?;
-        }
+        let target = prepare_restore_target(&entry.original_path)?;
 
         // Open exclusively (O_CREAT | O_EXCL on Unix) so existing files or dangling
         // symlinks fail atomically without a TOCTOU window.
         let mut dst = match fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&entry.original_path)
+            .open(&target)
         {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
@@ -507,13 +509,14 @@ impl QuarantineStore {
             Ok(())
         })();
 
-        drop(dst);
         if let Err(err) = restore_result {
-            let _ = fs::remove_file(&entry.original_path);
+            drop(dst);
+            let _ = fs::remove_file(&target);
             return Err(err);
         }
 
-        restore_unix_mode(&entry.original_path, entry.original_mode);
+        restore_unix_mode(&dst, entry.original_mode);
+        drop(dst);
         let _ = fs::remove_file(&stored);
 
         entries.remove(pos);
@@ -581,18 +584,52 @@ fn capture_unix_mode(meta: &fs::Metadata) -> Option<u32> {
     }
 }
 
-fn restore_unix_mode(path: &Path, mode: Option<u32>) {
+/// Restore read, write and execute bits, but never setuid, setgid or sticky: Kaaval may run as
+/// root, and would otherwise turn a quarantined file into a program that runs as root.
+fn restore_unix_mode(file: &fs::File, mode: Option<u32>) {
     #[cfg(unix)]
     {
         if let Some(bits) = mode {
             use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(path, fs::Permissions::from_mode(bits));
+            let _ = file.set_permissions(fs::Permissions::from_mode(bits & 0o777));
         }
     }
     #[cfg(not(unix))]
     {
-        let _ = (path, mode);
+        let _ = (file, mode);
     }
+}
+
+/// Create the folder for a restored file and return the path to write, without symlinks.
+///
+/// A symlink in the folder path could send the file somewhere else. Links owned by root, such
+/// as `/tmp` on macOS, are part of the system and allowed.
+fn prepare_restore_target(original: &Path) -> Result<PathBuf, QuarantineError> {
+    let io_err = |e: io::Error| QuarantineError::Io(e.to_string());
+    let (Some(parent), Some(name)) = (original.parent(), original.file_name()) else {
+        return Err(QuarantineError::UnsafePath("no file name".to_owned()));
+    };
+    refuse_user_symlinks(parent)?;
+    fs::create_dir_all(parent).map_err(io_err)?;
+    // Check again: the folders may have been missing before.
+    refuse_user_symlinks(parent)?;
+    Ok(fs::canonicalize(parent).map_err(io_err)?.join(name))
+}
+
+fn refuse_user_symlinks(folder: &Path) -> Result<(), QuarantineError> {
+    #[cfg(unix)]
+    for part in folder.ancestors() {
+        use std::os::unix::fs::MetadataExt;
+        if fs::symlink_metadata(part).is_ok_and(|m| m.file_type().is_symlink() && m.uid() != 0) {
+            return Err(QuarantineError::UnsafePath(format!(
+                "'{}' is a symbolic link",
+                part.display()
+            )));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = folder;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -838,5 +875,37 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restore_drops_setuid_and_refuses_a_symlinked_folder() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let root = tmp_dir("unsafe-restore");
+        let home = root.join("home");
+        fs::create_dir_all(&home).unwrap();
+        let file = home.join("tool");
+        fs::write(&file, b"synthetic").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o4755)).unwrap();
+        let store = QuarantineStore::open(&root.join("store")).unwrap();
+        let id = store.isolate_file(&file, "R", 1).unwrap().id;
+
+        // The folder is replaced by a link to another place. This test may run as root, whose
+        // links are allowed.
+        let elsewhere = root.join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::remove_dir(&home).unwrap();
+        symlink(&elsewhere, &home).unwrap();
+        if std::os::unix::fs::MetadataExt::uid(&fs::symlink_metadata(&home).unwrap()) != 0 {
+            let err = store.restore(&id, 2).unwrap_err();
+            assert!(matches!(err, QuarantineError::UnsafePath(_)), "{err}");
+            assert!(!elsewhere.join("tool").exists());
+        }
+
+        fs::remove_file(&home).unwrap();
+        store.restore(&id, 3).unwrap();
+        let mode = fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o7777, 0o755);
+        let _ = fs::remove_dir_all(&root);
     }
 }

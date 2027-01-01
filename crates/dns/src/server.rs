@@ -14,8 +14,9 @@ use hickory_proto::rr::{Name, RData, Record, RecordType};
 use hickory_proto::serialize::binary::{BinDecodable, BinEncodable, BinEncoder};
 use kaaval_core::{Action, DomainName, ProfileId};
 use kaaval_policy::safesearch::safe_search_cname;
-use kaaval_policy::security::SecuritySnapshot;
+use kaaval_policy::security::{SecurityMatch, SecuritySnapshot};
 use kaaval_policy::PolicySnapshot;
+use rustls::crypto::SecureRandom;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, RootCertStore};
@@ -27,7 +28,7 @@ use tokio_rustls::TlsConnector;
 
 use crate::alerts::{SecurityAlert, SecurityAlertStore};
 use crate::anomaly::DnsAnomalyDetector;
-use crate::cache::{CacheKey, Clock, DnsCache, SystemClock};
+use crate::cache::{evict_oldest, CacheKey, Clock, DnsCache, SystemClock};
 use crate::runtime_policy::{ClientCidr, ScheduleState, SystemWallClock, WallClock};
 
 /// Default unprivileged port used when configuring local loopback tests (avoids mDNS on 5353).
@@ -41,6 +42,16 @@ const MAX_DNS_MESSAGE_LEN: usize = 65_535;
 
 /// Maximum distinct DNS client IPs tracked in the passive "new devices" inbox.
 const MAX_SEEN_CLIENTS: usize = 512;
+
+/// UDP questions worked on at once. Further ones are dropped, and clients ask again.
+const MAX_UDP_TASKS: usize = 1_024;
+
+/// Open TCP and DNS-over-TLS connections, in total and from one address.
+const MAX_STREAM_CLIENTS: usize = 256;
+const MAX_STREAMS_PER_CLIENT: usize = 64;
+
+/// Time allowed to send a reply over TCP or TLS.
+const STREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Maximum DNS activity log entries kept in memory.
 pub const MAX_ACTIVITY_LOG_ENTRIES: usize = 1_000;
@@ -304,6 +315,8 @@ pub struct DnsMetricsSnapshot {
     pub tcp_fallbacks: u64,
     pub refused_clients: u64,
     pub rate_limited_queries: u64,
+    /// Questions or connections dropped because this computer was at its own limit.
+    pub overloaded_queries: u64,
 }
 
 impl DnsMetricsSnapshot {
@@ -354,6 +367,7 @@ struct DnsMetrics {
     tcp_fallbacks: AtomicU64,
     refused_clients: AtomicU64,
     rate_limited_queries: AtomicU64,
+    overloaded_queries: AtomicU64,
 }
 
 impl DnsMetrics {
@@ -388,6 +402,7 @@ impl DnsMetrics {
             tcp_fallbacks: self.tcp_fallbacks.load(Ordering::Relaxed),
             refused_clients: self.refused_clients.load(Ordering::Relaxed),
             rate_limited_queries: self.rate_limited_queries.load(Ordering::Relaxed),
+            overloaded_queries: self.overloaded_queries.load(Ordering::Relaxed),
         }
     }
 }
@@ -421,7 +436,9 @@ struct SharedState {
     security_alerts: Mutex<SecurityAlertStore>,
     filtering_paused_until_unix: AtomicI64,
     in_flight: Semaphore,
-    next_upstream_id: AtomicU64,
+    udp_tasks: Arc<Semaphore>,
+    streams: Mutex<BTreeMap<IpAddr, usize>>,
+    random: &'static dyn SecureRandom,
     last_upstream_server: Mutex<Option<SocketAddr>>,
 }
 
@@ -832,9 +849,13 @@ impl DnsHandle {
                     let Ok((stream, peer)) = accepted else {
                         continue;
                     };
+                    let Some(slot) = StreamSlot::take(&self.state, peer.ip()) else {
+                        continue;
+                    };
                     let acceptor = acceptor.clone();
                     let state = Arc::clone(&self.state);
                     tokio::spawn(async move {
+                        let _slot = slot;
                         let Ok(mut tls) = timeout(Duration::from_secs(5), acceptor.accept(stream))
                             .await
                             .unwrap_or(Err(std::io::Error::new(
@@ -871,10 +892,13 @@ impl DnsHandle {
                                     break;
                                 }
                                 let rlen = (resp.len() as u16).to_be_bytes();
-                                if tls.write_all(&rlen).await.is_err()
-                                    || tls.write_all(&resp).await.is_err()
-                                    || tls.flush().await.is_err()
-                                {
+                                let sent = timeout(STREAM_WRITE_TIMEOUT, async {
+                                    tls.write_all(&rlen).await?;
+                                    tls.write_all(&resp).await?;
+                                    tls.flush().await
+                                })
+                                .await;
+                                if !matches!(sent, Ok(Ok(()))) {
                                     break;
                                 }
                             }
@@ -889,6 +913,45 @@ impl DnsHandle {
     /// Signal the UDP and TCP listeners to stop gracefully.
     pub fn shutdown(&self) {
         let _ = self.shutdown_tx.send(true);
+    }
+}
+
+/// Counts one open TCP or TLS connection until it is dropped.
+struct StreamSlot {
+    state: Arc<SharedState>,
+    ip: IpAddr,
+}
+
+impl StreamSlot {
+    /// Returns nothing when this client or the server has too many connections open.
+    fn take(state: &Arc<SharedState>, ip: IpAddr) -> Option<Self> {
+        let mut open = state.streams.lock().ok()?;
+        let mine = open.get(&ip).copied().unwrap_or(0);
+        if mine >= MAX_STREAMS_PER_CLIENT || open.values().sum::<usize>() >= MAX_STREAM_CLIENTS {
+            state
+                .metrics
+                .overloaded_queries
+                .fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
+        open.insert(ip, mine + 1);
+        Some(Self {
+            state: Arc::clone(state),
+            ip,
+        })
+    }
+}
+
+impl Drop for StreamSlot {
+    fn drop(&mut self) {
+        if let Ok(mut open) = self.state.streams.lock() {
+            if let Some(count) = open.get_mut(&self.ip) {
+                *count -= 1;
+                if *count == 0 {
+                    open.remove(&self.ip);
+                }
+            }
+        }
     }
 }
 
@@ -959,6 +1022,8 @@ impl DnsServer {
         let tcp_listener = TcpListener::bind(local_addr).await?;
 
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        #[allow(deprecated)]
+        let random = rustls::crypto::ring::default_provider().secure_random;
         let state = Arc::new(SharedState {
             listen_addr: local_addr,
             allowed_clients: config.allowed_clients,
@@ -991,7 +1056,9 @@ impl DnsServer {
             security_alerts: Mutex::new(SecurityAlertStore::default()),
             filtering_paused_until_unix: AtomicI64::new(0),
             in_flight: Semaphore::new(config.max_in_flight),
-            next_upstream_id: AtomicU64::new(1),
+            udp_tasks: Arc::new(Semaphore::new(MAX_UDP_TASKS)),
+            streams: Mutex::new(BTreeMap::new()),
+            random,
             last_upstream_server: Mutex::new(None),
         });
 
@@ -1031,10 +1098,19 @@ impl DnsServer {
                         let Ok((len, peer)) = recv else {
                             continue;
                         };
+                        let Ok(permit) = Arc::clone(&udp_state.udp_tasks).try_acquire_owned()
+                        else {
+                            udp_state
+                                .metrics
+                                .overloaded_queries
+                                .fetch_add(1, Ordering::Relaxed);
+                            continue;
+                        };
                         let packet = buf[..len].to_vec();
                         let state = udp_state.clone();
                         let sock = udp_socket.clone();
                         tokio::spawn(async move {
+                            let _permit = permit;
                             if let Some(reply) = process_packet(&state, peer, &packet, false).await {
                                 let _ = sock.send_to(&reply, peer).await;
                             }
@@ -1060,8 +1136,12 @@ impl DnsServer {
                         let Ok((stream, peer)) = accepted else {
                             continue;
                         };
+                        let Some(slot) = StreamSlot::take(&tcp_state, peer.ip()) else {
+                            continue;
+                        };
                         let state = tcp_state.clone();
                         tokio::spawn(async move {
+                            let _slot = slot;
                             let _ = handle_tcp_client(state, stream, peer).await;
                         });
                     }
@@ -1096,7 +1176,7 @@ async fn handle_tcp_client(
     if let Some(reply) = process_packet(&state, peer, &query, true).await {
         if reply.len() <= MAX_DNS_MESSAGE_LEN {
             let reply_len = (reply.len() as u16).to_be_bytes();
-            let _ = timeout(io_timeout, async {
+            let _ = timeout(STREAM_WRITE_TIMEOUT, async {
                 stream.write_all(&reply_len).await?;
                 stream.write_all(&reply).await?;
                 stream.flush().await
@@ -1332,6 +1412,9 @@ async fn process_packet(
         let resp = build_rewrite_response(&request, &query, rewrite_ip, 60);
         return finalize_response(resp, is_tcp);
     }
+    // Whether family rules also apply to the other names in the answer.
+    let mut family_checks = false;
+    let mut safe_search_target = None;
     let paused_until = state.filtering_paused_until_unix.load(Ordering::Relaxed);
     if is_filtering_paused(paused_until, now_unix) {
         state
@@ -1396,17 +1479,9 @@ async fn process_packet(
             let resp = build_blocked_response(&request, &query, state.block_mode);
             return encode_message(&resp);
         }
-        // Check imported blocklists only when no explicit rule overrides it.
-        if matches!(
-            decision.reason,
-            kaaval_policy::DecisionReason::ProfileDefault { .. }
-                | kaaval_policy::DecisionReason::HouseholdDefault
-        ) && state
-            .blocklist_domains
-            .read()
-            .map(|set| set.contains(domain.as_str()))
-            .unwrap_or(false)
-        {
+        // An explicit allow rule overrides imported blocklists, for this name and its aliases.
+        family_checks = is_default_decision(&decision);
+        if family_checks && is_on_blocklist(state, &domain) {
             state
                 .metrics
                 .blocked_queries
@@ -1434,16 +1509,16 @@ async fn process_packet(
                 .unwrap_or(false);
             if safe_enabled {
                 if let Some(target) = safe_search_cname(&domain) {
-                    if let Some(resp) = build_cname_response(&request, &query, target, 300) {
-                        maybe_record_activity(
-                            state,
-                            client_ip,
-                            profile_id.as_ref(),
-                            domain.as_str(),
-                            Action::Allow,
-                            "Allowed (Safe Search)",
-                        );
-                        return finalize_response(resp, is_tcp);
+                    match query.query_type {
+                        RecordType::A | RecordType::AAAA => {
+                            safe_search_target = Name::from_ascii(target).ok();
+                        }
+                        // These can carry addresses of the unfiltered service.
+                        RecordType::HTTPS | RecordType::SVCB => {
+                            let resp = build_empty_response(&request, &query);
+                            return finalize_response(resp, is_tcp);
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -1452,29 +1527,73 @@ async fn process_packet(
 
     // Step 2: Check cache only after policy allows the request.
     let domain_for_log = domain.as_str().to_owned();
+    let allowed_reason = if safe_search_target.is_some() {
+        "Allowed (Safe Search)"
+    } else {
+        "Allowed"
+    };
+    // Safe Search looks up the filtered service instead, and answers with an alias to it.
+    let mut lookup = request.clone();
+    if let (Some(target), Some(question)) = (&safe_search_target, lookup.queries.first_mut()) {
+        question.name = target.clone();
+    }
+    let alias = safe_search_target
+        .map(|target| Record::from_rdata(query.name.clone(), 300, RData::CNAME(CNAME(target))));
+    let lookup_name = match &alias {
+        Some(_) => DomainName::from_query_labels(lookup.queries[0].name.iter()).ok()?,
+        None => domain,
+    };
+    let check_answers = |answers: &[Record]| {
+        find_answer_block(
+            state,
+            answers,
+            &domain_for_log,
+            profile_id.as_ref(),
+            family_checks,
+        )
+        .map(|block| {
+            record_answer_block(
+                state,
+                client_ip,
+                profile_id.as_ref(),
+                &domain_for_log,
+                &block,
+            );
+            build_blocked_response(&request, &query, state.block_mode)
+        })
+    };
     let cache_key = CacheKey {
-        name: domain,
+        name: lookup_name,
         record_type: query.query_type,
         dns_class: query.query_class,
     };
     let now = state.clock.now();
     if let Ok(mut cache) = state.cache.lock() {
         if let Some(answers) = cache.get(&cache_key, now) {
+            drop(cache);
             state.metrics.cache_hits.fetch_add(1, Ordering::Relaxed);
+            // Checked again because rules and lists may have changed, and differ by profile.
+            if let Some(resp) = check_answers(&answers) {
+                return finalize_response(resp, is_tcp);
+            }
             maybe_record_activity(
                 state,
                 client_ip,
                 profile_id.as_ref(),
                 &domain_for_log,
                 Action::Allow,
-                "Allowed (cached)",
+                if alias.is_some() {
+                    allowed_reason
+                } else {
+                    "Allowed (cached)"
+                },
             );
             let mut resp = Message::response(request.metadata.id, OpCode::Query);
             resp.metadata.recursion_desired = request.metadata.recursion_desired;
             resp.metadata.recursion_available = true;
             resp.metadata.response_code = ResponseCode::NoError;
             resp.add_query(query.clone());
-            for ans in answers {
+            for ans in alias.into_iter().chain(answers) {
                 resp.add_answer(ans);
             }
             return finalize_response(resp, is_tcp);
@@ -1482,8 +1601,8 @@ async fn process_packet(
     }
 
     // Step 3: Forward upstream with loop protection, bounded concurrency, and retries.
-    let upstream_resp = match forward_to_upstreams(state, &request).await {
-        Some(mut msg) => {
+    let upstream_resp = match forward_to_upstreams(state, &lookup).await {
+        Ok(mut msg) => {
             msg.metadata.id = request.metadata.id;
             let now_unix = state.wall_clock.unix_secs();
             if msg.metadata.response_code == ResponseCode::ServFail {
@@ -1513,28 +1632,7 @@ async fn process_packet(
                 }
                 // NK-1011: Record Allow only after upstream returns a successful non-empty answer.
                 if msg.metadata.response_code == ResponseCode::NoError && !msg.answers.is_empty() {
-                    // NK-1037: Block DNS rebinding answers pointing public domains at local/private IPs.
-                    if state.block_dns_rebinding
-                        && !is_local_domain_exempt(&domain_for_log)
-                        && response_contains_rebinding_ip(&msg)
-                    {
-                        state
-                            .metrics
-                            .blocked_queries
-                            .fetch_add(1, Ordering::Relaxed);
-                        state
-                            .metrics
-                            .security_blocks
-                            .fetch_add(1, Ordering::Relaxed);
-                        maybe_record_activity(
-                            state,
-                            client_ip,
-                            profile_id.as_ref(),
-                            &domain_for_log,
-                            Action::Block,
-                            "Blocked (DNS rebinding protection)",
-                        );
-                        let resp = build_blocked_response(&request, &query, state.block_mode);
+                    if let Some(resp) = check_answers(&msg.answers) {
                         return finalize_response(resp, is_tcp);
                     }
                     maybe_record_activity(
@@ -1543,16 +1641,27 @@ async fn process_packet(
                         profile_id.as_ref(),
                         &domain_for_log,
                         Action::Allow,
-                        "Allowed",
+                        allowed_reason,
                     );
                     if let Ok(mut cache) = state.cache.lock() {
                         cache.insert(cache_key, msg.answers.clone(), state.clock.now());
+                    }
+                    if let Some(alias) = alias {
+                        msg.answers.insert(0, alias);
                     }
                 }
             }
             msg
         }
-        None => {
+        Err(ForwardError::Busy) => {
+            // This computer is at its limit, which says nothing about the upstream's health.
+            state
+                .metrics
+                .overloaded_queries
+                .fetch_add(1, Ordering::Relaxed);
+            build_error_response(request.metadata.id, Some(&query), ResponseCode::ServFail)
+        }
+        Err(ForwardError::Failed) => {
             state
                 .metrics
                 .record_upstream_outcome(false, state.wall_clock.unix_secs());
@@ -1563,23 +1672,149 @@ async fn process_packet(
     finalize_response(upstream_resp, is_tcp)
 }
 
-async fn forward_to_upstreams(state: &SharedState, request: &Message) -> Option<Message> {
-    let _permit = state.in_flight.try_acquire().ok()?;
+enum AnswerBlock {
+    Rebinding,
+    /// An alias in the answer is on a security list.
+    Threat(SecurityMatch),
+    /// An alias in the answer is blocked for this family.
+    Family(&'static str),
+}
+
+/// Check what an allowed name resolved to (`NK-1037`, `NK-1140`).
+///
+/// A harmless name can be an alias (CNAME) of a blocked one, so each alias is checked too. A
+/// profile that blocks by default is not applied to aliases: nobody lists those as allowed.
+fn find_answer_block(
+    state: &SharedState,
+    answers: &[Record],
+    domain: &str,
+    profile_id: Option<&ProfileId>,
+    family_checks: bool,
+) -> Option<AnswerBlock> {
+    if state.block_dns_rebinding
+        && !is_local_domain_exempt(domain)
+        && contains_rebinding_ip(answers)
+    {
+        return Some(AnswerBlock::Rebinding);
+    }
+    let now_unix = state.wall_clock.unix_secs();
+    let aliases = answers.iter().filter_map(|rec| match &rec.data {
+        RData::CNAME(target) => DomainName::from_query_labels(target.0.iter()).ok(),
+        _ => None,
+    });
+    let security = state.security.read().ok().map(|snap| Arc::clone(&snap));
+    let policy = state.policy.read().ok().map(|snap| Arc::clone(&snap));
+    for alias in aliases {
+        if let Some(found) = security
+            .as_ref()
+            .and_then(|snap| snap.evaluate_for(&alias, profile_id, now_unix))
+        {
+            return Some(AnswerBlock::Threat(found));
+        }
+        if !family_checks {
+            continue;
+        }
+        let decision = policy
+            .as_ref()
+            .map(|snap| snap.evaluate(profile_id, &alias));
+        match decision {
+            Some(decision) if !is_default_decision(&decision) => {
+                if decision.action == Action::Block {
+                    return Some(AnswerBlock::Family("Blocked by rule (alias)"));
+                }
+            }
+            _ if is_on_blocklist(state, &alias) => {
+                return Some(AnswerBlock::Family("Blocked by list (alias)"));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn record_answer_block(
+    state: &SharedState,
+    client_ip: IpAddr,
+    profile_id: Option<&ProfileId>,
+    domain: &str,
+    block: &AnswerBlock,
+) {
+    state
+        .metrics
+        .blocked_queries
+        .fetch_add(1, Ordering::Relaxed);
+    if !matches!(block, AnswerBlock::Family(_)) {
+        state
+            .metrics
+            .security_blocks
+            .fetch_add(1, Ordering::Relaxed);
+    }
+    let reason = match block {
+        AnswerBlock::Rebinding => "Blocked (DNS rebinding protection)".to_owned(),
+        AnswerBlock::Threat(found) => found.block_reason(),
+        AnswerBlock::Family(reason) => (*reason).to_owned(),
+    };
+    if let AnswerBlock::Threat(found) = block {
+        // Like other alerts, this is not recorded while activity logging is off (NK-863).
+        if state.activity_log_enabled.load(Ordering::Relaxed) {
+            if let Ok(mut alerts) = state.security_alerts.lock() {
+                let now_unix = state.wall_clock.unix_secs();
+                alerts.record(now_unix, client_ip, profile_id, found, "Blocked (alias)");
+            }
+        }
+    }
+    maybe_record_activity(state, client_ip, profile_id, domain, Action::Block, &reason);
+}
+
+fn is_default_decision(decision: &kaaval_policy::Decision) -> bool {
+    use kaaval_policy::DecisionReason::{HouseholdDefault, ProfileDefault};
+    matches!(decision.reason, ProfileDefault { .. } | HouseholdDefault)
+}
+
+fn is_on_blocklist(state: &SharedState, domain: &DomainName) -> bool {
+    state
+        .blocklist_domains
+        .read()
+        .is_ok_and(|set| kaaval_policy::lists::covers_domain(&set, domain.as_str()))
+}
+
+enum ForwardError {
+    /// Too many questions are already waiting for an upstream.
+    Busy,
+    Failed,
+}
+
+async fn forward_to_upstreams(
+    state: &SharedState,
+    request: &Message,
+) -> Result<Message, ForwardError> {
+    let _permit = state
+        .in_flight
+        .try_acquire()
+        .map_err(|_| ForwardError::Busy)?;
+
+    // Unpredictable values make it hard to forge a reply (NK-1139).
+    let mut random = [0u8; 10];
+    state
+        .random
+        .fill(&mut random)
+        .map_err(|_| ForwardError::Failed)?;
+    let (id, seed) = random.split_at(2);
+    let tx_id = u16::from_be_bytes([id[0], id[1]]);
 
     let mut outgoing = request.clone();
-    let tx_id = (state.next_upstream_id.fetch_add(1, Ordering::Relaxed) as u16).wrapping_add(1);
     outgoing.metadata.id = tx_id;
     let strict_0x20 = state.enable_0x20_randomization;
     if strict_0x20 {
         if let Some(q) = outgoing.queries.first_mut() {
-            let seed = (tx_id as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            let seed = seed.iter().fold(0, |acc, b| (acc << 8) | u64::from(*b));
             if let Some(mixed) = randomize_0x20_name(&q.name, seed) {
                 q.name = mixed;
             }
         }
     }
     let expected_query = outgoing.queries.first().cloned();
-    let wire = encode_message(&outgoing)?;
+    let wire = encode_message(&outgoing).ok_or(ForwardError::Failed)?;
 
     let attempts = usize::from(state.upstream.max_retries) + 1;
     let servers: Vec<SocketAddr> = state
@@ -1629,7 +1864,7 @@ async fn forward_to_upstreams(state: &SharedState, request: &Message) -> Option<
                         if let Ok(mut last) = state.last_upstream_server.lock() {
                             *last = Some(server);
                         }
-                        return Some(resp);
+                        return Ok(resp);
                     }
                     Err(_) => continue,
                 }
@@ -1668,7 +1903,7 @@ async fn forward_to_upstreams(state: &SharedState, request: &Message) -> Option<
                             if let Ok(mut last) = state.last_upstream_server.lock() {
                                 *last = Some(server);
                             }
-                            return Some(tcp_resp);
+                            return Ok(tcp_resp);
                         }
                         Err(_) => continue,
                     }
@@ -1683,13 +1918,13 @@ async fn forward_to_upstreams(state: &SharedState, request: &Message) -> Option<
                     if let Ok(mut last) = state.last_upstream_server.lock() {
                         *last = Some(server);
                     }
-                    return Some(resp);
+                    return Ok(resp);
                 }
                 Err(_) => continue,
             }
         }
     }
-    servfail_fallback
+    servfail_fallback.ok_or(ForwardError::Failed)
 }
 
 fn build_tls_connector(ca_cert_path: &Path) -> Result<TlsConnector, DnsError> {
@@ -1781,22 +2016,27 @@ async fn exchange_udp(
         .map_err(|_| ())?;
     sock.send_to(wire, server).await.map_err(|_| ())?;
 
-    let mut buf = vec![0u8; MAX_UDP_RECV_LEN];
-    let (len, from) = timeout(dur, sock.recv_from(&mut buf))
-        .await
-        .map_err(|_| ())?
-        .map_err(|_| ())?;
-    if from != server {
-        return Err(());
-    }
-    let msg = Message::from_bytes(&buf[..len]).map_err(|_| ())?;
-    if msg.metadata.id != expected_id
-        || msg.metadata.message_type != MessageType::Response
-        || !response_matches_question(expected_query, &msg, strict_case)
-    {
-        return Err(());
-    }
-    Ok(msg)
+    // Keep waiting after a wrong reply: a forged one must not stop the real one.
+    timeout(dur, async {
+        let mut buf = vec![0u8; MAX_UDP_RECV_LEN];
+        loop {
+            let (len, from) = sock.recv_from(&mut buf).await.map_err(|_| ())?;
+            if from != server {
+                continue;
+            }
+            let Ok(msg) = Message::from_bytes(&buf[..len]) else {
+                continue;
+            };
+            if msg.metadata.id == expected_id
+                && msg.metadata.message_type == MessageType::Response
+                && response_matches_question(expected_query, &msg, strict_case)
+            {
+                return Ok(msg);
+            }
+        }
+    })
+    .await
+    .map_err(|_| ())?
 }
 
 async fn exchange_tcp(
@@ -1860,24 +2100,13 @@ fn build_rewrite_response(request: &Message, query: &Query, ip: IpAddr, ttl: u32
     resp
 }
 
-fn build_cname_response(
-    request: &Message,
-    query: &Query,
-    target_fqdn: &str,
-    ttl: u32,
-) -> Option<Message> {
-    let target = Name::from_ascii(target_fqdn).ok()?;
+/// "This name exists, but has no record of that type."
+fn build_empty_response(request: &Message, query: &Query) -> Message {
     let mut resp = Message::response(request.metadata.id, OpCode::Query);
     resp.metadata.recursion_desired = request.metadata.recursion_desired;
     resp.metadata.recursion_available = true;
-    resp.metadata.response_code = ResponseCode::NoError;
     resp.add_query(query.clone());
-    resp.add_answer(Record::from_rdata(
-        query.name.clone(),
-        ttl,
-        RData::CNAME(CNAME(target)),
-    ));
-    Some(resp)
+    resp
 }
 
 fn build_blocked_response(request: &Message, query: &Query, mode: BlockResponseMode) -> Message {
@@ -1944,9 +2173,7 @@ fn record_seen_client(seen: &mut BTreeMap<IpAddr, i64>, client_ip: IpAddr, ts: i
         return;
     }
     if !seen.contains_key(&client_ip) && seen.len() >= MAX_SEEN_CLIENTS {
-        if let Some(oldest_ip) = seen.iter().min_by_key(|(_, &t)| t).map(|(&ip, _)| ip) {
-            seen.remove(&oldest_ip);
-        }
+        evict_oldest(seen, |&last| last);
     }
     seen.insert(client_ip, ts);
 }
@@ -1997,7 +2224,11 @@ fn record_activity_entry(
     retention_secs: i64,
     max_entries: usize,
 ) {
-    prune_activity_log(log, now_unix, retention_secs);
+    // Entries are in time order, so the expired ones are at the front.
+    let cutoff = now_unix.saturating_sub(retention_secs);
+    while log.front().is_some_and(|old| old.timestamp_unix < cutoff) {
+        log.pop_front();
+    }
     if max_entries == 0 {
         log.clear();
         return;
@@ -2049,9 +2280,9 @@ fn is_local_domain_exempt(domain: &str) -> bool {
         || d.ends_with(".arpa")
 }
 
-/// True when any A/AAAA answer record in `msg` resolves to a local/private rebinding IP.
-fn response_contains_rebinding_ip(msg: &Message) -> bool {
-    msg.answers.iter().any(|rec| match &rec.data {
+/// True when any A/AAAA record in `answers` resolves to a local/private rebinding IP.
+fn contains_rebinding_ip(answers: &[Record]) -> bool {
+    answers.iter().any(|rec| match &rec.data {
         RData::A(a) => is_rebinding_ip(IpAddr::V4(a.0)),
         RData::AAAA(aaaa) => is_rebinding_ip(IpAddr::V6(aaaa.0)),
         _ => false,
@@ -2079,9 +2310,7 @@ impl ClientRateLimiter {
             return true;
         }
         if !self.windows.contains_key(&ip) && self.windows.len() >= MAX_RATE_LIMIT_CLIENTS {
-            if let Some((&oldest, _)) = self.windows.iter().min_by_key(|(_, (t, _))| *t) {
-                self.windows.remove(&oldest);
-            }
+            evict_oldest(&mut self.windows, |(started, _)| *started);
         }
         let entry = self.windows.entry(ip).or_insert((now, 0));
         if now.saturating_duration_since(entry.0) >= Duration::from_secs(1) {
@@ -2152,11 +2381,11 @@ mod tests {
             let ip = IpAddr::V4(Ipv4Addr::new(192, 0, b, c));
             record_seen_client(&mut seen, ip, i as i64);
         }
-        assert_eq!(seen.len(), MAX_SEEN_CLIENTS);
-        // The oldest 5 entries (timestamps 0..5) should have been evicted.
+        assert!(seen.len() <= MAX_SEEN_CLIENTS);
+        // The oldest entries were evicted, and the newest are still there.
         assert!(!seen.contains_key(&IpAddr::V4(Ipv4Addr::new(192, 0, 1, 0))));
         assert!(!seen.contains_key(&IpAddr::V4(Ipv4Addr::new(192, 0, 1, 4))));
-        assert!(seen.contains_key(&IpAddr::V4(Ipv4Addr::new(192, 0, 1, 5))));
+        assert!(seen.contains_key(&IpAddr::V4(Ipv4Addr::new(192, 0, 1, 100))));
         assert!(seen.contains_key(&IpAddr::V4(Ipv4Addr::new(192, 0, 3, 16))));
     }
 
@@ -2223,17 +2452,6 @@ mod tests {
         assert!(is_filtering_paused(1_300, 1_299));
         assert!(!is_filtering_paused(1_300, 1_300));
         assert!(!is_filtering_paused(1_300, 1_301));
-    }
-
-    #[test]
-    fn build_cname_response_targets_safe_search_host() {
-        let mut req = Message::new(1, MessageType::Query, OpCode::Query);
-        let q = Query::query(Name::from_ascii("www.google.com.").unwrap(), RecordType::A);
-        req.add_query(q.clone());
-        let resp = build_cname_response(&req, &q, "forcesafesearch.google.com.", 300).unwrap();
-        assert_eq!(resp.metadata.response_code, ResponseCode::NoError);
-        assert_eq!(resp.answers.len(), 1);
-        assert!(matches!(resp.answers[0].data, RData::CNAME(_)));
     }
 
     #[test]

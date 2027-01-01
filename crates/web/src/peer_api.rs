@@ -240,30 +240,46 @@ pub(crate) async fn peer_enroll_handler(
     resp
 }
 
-pub(crate) fn load_enrollment_registry(state: &WebState) -> EnrollmentRegistry {
-    let (raw, rev) = state
-        .store
-        .lock()
+fn read_enrollment_registry(store: &kaaval_storage::Store) -> EnrollmentRegistry {
+    let rev = store.active_revision().unwrap_or(0);
+    let mut reg = store
+        .get_setting(ENROLLMENT_SETTING)
         .ok()
-        .map(|s| {
-            (
-                s.get_setting(ENROLLMENT_SETTING).ok().flatten(),
-                s.active_revision().unwrap_or(0),
-            )
-        })
-        .unwrap_or((None, 0));
-    let mut reg = raw
-        .as_deref()
-        .map(EnrollmentRegistry::deserialize)
+        .flatten()
+        .map(|raw| EnrollmentRegistry::deserialize(&raw))
         .unwrap_or_else(|| EnrollmentRegistry::new(rev));
     reg.publish_revision(rev);
     reg
 }
 
-pub(crate) fn save_enrollment_registry(state: &WebState, reg: &EnrollmentRegistry) {
-    if let Ok(mut store) = state.store.lock() {
-        let _ = store.set_setting(ENROLLMENT_SETTING, &reg.serialize());
+pub(crate) fn load_enrollment_registry(state: &WebState) -> EnrollmentRegistry {
+    match state.store.lock() {
+        Ok(store) => read_enrollment_registry(&store),
+        Err(_) => EnrollmentRegistry::new(0),
     }
+}
+
+/// Change the registry while holding the store lock, so no other request can change it between
+/// the load and the save (`NK-1134`). Fails if the change could not be saved.
+pub(crate) fn update_enrollment_registry<R>(
+    state: &WebState,
+    change: impl FnOnce(&mut EnrollmentRegistry) -> R,
+) -> Result<R, String> {
+    let mut store = state.store.lock().map_err(|_| "Store lock poisoned.")?;
+    let mut reg = read_enrollment_registry(&store);
+    let result = change(&mut reg);
+    store
+        .set_setting(ENROLLMENT_SETTING, &reg.serialize())
+        .map_err(|e| e.to_string())?;
+    Ok(result)
+}
+
+#[cfg(test)]
+pub(crate) fn save_enrollment_registry(state: &WebState, reg: &EnrollmentRegistry) {
+    let mut store = state.store.lock().unwrap();
+    store
+        .set_setting(ENROLLMENT_SETTING, &reg.serialize())
+        .unwrap();
 }
 
 fn peer_enroll_with_expected(
@@ -275,17 +291,24 @@ fn peer_enroll_with_expected(
     if let Some(resp) = verify_peer_auth(&headers, expected_opt) {
         return resp;
     }
-    let mut reg = load_enrollment_registry(&state);
     let now_unix = state.wall_clock.unix_secs().max(0) as u64;
     let raw_device_token = crate::random_token_hex();
     let credential_hash = crate::hash_session_token(&raw_device_token);
-    match reg.enroll_with_credential(
-        &req.code,
-        &req.device_id,
-        &req.software_version,
-        Some(credential_hash),
-        now_unix,
-    ) {
+    // Wrong codes are saved too, because repeated ones cancel pending codes.
+    let enrolled = update_enrollment_registry(&state, |reg| {
+        reg.enroll_with_credential(
+            &req.code,
+            &req.device_id,
+            &req.software_version,
+            Some(credential_hash),
+            now_unix,
+        )
+        .cloned()
+    });
+    let Ok(enrolled) = enrolled else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "Enrollment not saved").into_response();
+    };
+    match enrolled {
         Ok(dev) => {
             let role = match dev.role {
                 EnrolledRole::EndpointOnly => "endpoint",
@@ -299,7 +322,6 @@ fn peer_enroll_with_expected(
                 dev.applied_revision,
                 json_escape(&raw_device_token)
             );
-            save_enrollment_registry(&state, &reg);
             (
                 StatusCode::OK,
                 [(header::CONTENT_TYPE, "application/json")],
@@ -308,10 +330,6 @@ fn peer_enroll_with_expected(
                 .into_response()
         }
         Err(err) => {
-            if err == EnrollmentError::InvalidToken {
-                // Keep the count of wrong codes, which cancels pending ones.
-                save_enrollment_registry(&state, &reg);
-            }
             let status = match err {
                 EnrollmentError::InvalidToken
                 | EnrollmentError::ExpiredToken
@@ -350,18 +368,22 @@ fn peer_checkin_with_expected(
         }
         Err(resp) => return resp,
     }
-    let mut reg = load_enrollment_registry(&state);
     let now_unix = state.wall_clock.unix_secs().max(0) as u64;
-    match reg.check_in(&req.device_id, req.applied_revision, now_unix) {
-        Ok(target_rev) => {
-            save_enrollment_registry(&state, &reg);
+    let checked_in = update_enrollment_registry(&state, |reg| {
+        reg.check_in(&req.device_id, req.applied_revision, now_unix)
+            .map(|target| (target, reg.latest_revision()))
+    });
+    let Ok(checked_in) = checked_in else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "Check-in not saved").into_response();
+    };
+    match checked_in {
+        Ok((target_rev, latest_revision)) => {
             let target_json = match target_rev {
                 Some(r) => r.to_string(),
                 None => "null".to_owned(),
             };
             let body = format!(
-                "{{\"latest_revision\":{},\"update_to_revision\":{target_json}}}",
-                reg.latest_revision()
+                "{{\"latest_revision\":{latest_revision},\"update_to_revision\":{target_json}}}"
             );
             (
                 StatusCode::OK,

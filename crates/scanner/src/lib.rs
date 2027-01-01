@@ -9,6 +9,7 @@ pub mod reporting;
 pub mod schedule;
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -195,20 +196,30 @@ where
             break;
         }
 
-        let size = meta.len();
-        if size > limits.max_file_bytes {
-            push_skipped(
-                &mut report,
-                path,
-                SkippedReason::TooLarge {
-                    size,
-                    limit: limits.max_file_bytes,
-                },
-            );
+        let too_large = |size| SkippedReason::TooLarge {
+            size,
+            limit: limits.max_file_bytes,
+        };
+        // Check the opened file, because the path may point to something else by now.
+        let (file, meta) = match kaaval_signatures::open_regular_file(&path) {
+            Ok(opened) => opened,
+            Err(err) => {
+                push_skipped(
+                    &mut report,
+                    path,
+                    SkippedReason::Unreadable(err.to_string()),
+                );
+                continue;
+            }
+        };
+        if meta.len() > limits.max_file_bytes {
+            push_skipped(&mut report, path, too_large(meta.len()));
             continue;
         }
 
-        let mut file = match fs::File::open(&path) {
+        // The file can still grow while it is read.
+        let mut bounded = file.take(limits.max_file_bytes.saturating_add(1));
+        let finding = match db.match_reader(&mut bounded) {
             Ok(f) => f,
             Err(err) => {
                 push_skipped(
@@ -219,18 +230,10 @@ where
                 continue;
             }
         };
-
-        let finding = match db.match_reader(&mut file) {
-            Ok(f) => f,
-            Err(err) => {
-                push_skipped(
-                    &mut report,
-                    path,
-                    SkippedReason::Unreadable(err.to_string()),
-                );
-                continue;
-            }
-        };
+        if finding.is_none() && bounded.limit() == 0 {
+            push_skipped(&mut report, path, too_large(limits.max_file_bytes + 1));
+            continue;
+        }
 
         report.files_scanned += 1;
         on_progress(&ScanProgress {

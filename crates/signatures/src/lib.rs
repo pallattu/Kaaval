@@ -14,6 +14,49 @@ use std::path::Path;
 
 pub const FORMAT_MAGIC: &str = "KVSIG1";
 
+/// Open a regular file for reading, and return it with the metadata of the opened file.
+///
+/// Another program can swap the path between a check and the open. This refuses symlinks and
+/// special files, does not wait on a pipe, and checks that the opened file is the one it saw.
+pub fn open_regular_file(path: &Path) -> io::Result<(fs::File, fs::Metadata)> {
+    let refuse = |why: &str| io::Error::new(ErrorKind::InvalidInput, why.to_owned());
+    let before = fs::symlink_metadata(path)?;
+    if !before.is_file() {
+        return Err(refuse("not a regular file"));
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // O_NONBLOCK, which the standard library does not name.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        options.custom_flags(0o4000);
+        #[cfg(target_vendor = "apple")]
+        options.custom_flags(0x0004);
+    }
+    let file = options.open(path)?;
+    let opened = file.metadata()?;
+    if !opened.is_file() || !is_same_file(&before, &opened) {
+        return Err(refuse("the file changed while it was being opened"));
+    }
+    Ok((file, opened))
+}
+
+/// True when both describe the same file. Always true on Windows, which has no stable check.
+pub fn is_same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        a.dev() == b.dev() && a.ino() == b.ino()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (a, b);
+        true
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuleSeverity {
     Low,

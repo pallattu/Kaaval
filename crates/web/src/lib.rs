@@ -39,6 +39,7 @@ use kaaval_dns::{
     SystemWallClock, WallClock,
 };
 use kaaval_policy::DecisionReason;
+use kaaval_scheduler::LocalZone;
 use kaaval_storage::Store;
 
 pub use auth::{
@@ -177,6 +178,7 @@ pub struct WebState {
     argon2_semaphore: Arc<tokio::sync::Semaphore>,
     recovery_failures: Mutex<client::FailureLimiter>,
     enroll_failures: Mutex<client::FailureLimiter>,
+    hygiene_scan_in_progress: Arc<std::sync::atomic::AtomicBool>,
     pub diagnostics: Mutex<DiagnosticsStore>,
     pub lists: Mutex<std::collections::BTreeMap<String, kaaval_policy::lists::ManagedList>>,
     pub clock: Arc<dyn Clock>,
@@ -236,12 +238,6 @@ pub fn load_runtime_policy_state(
     let device_registry = store
         .load_device_registry_with_policy()
         .map_err(|e| format!("failed to load device registry: {e}"))?;
-    let utc_offset_secs = store
-        .get_setting(routes_v2::UTC_OFFSET_SETTING)
-        .ok()
-        .flatten()
-        .and_then(|v| v.parse::<i32>().ok())
-        .unwrap_or(0);
     let schedules = ScheduleState {
         schedules: store
             .load_schedules()
@@ -249,7 +245,7 @@ pub fn load_runtime_policy_state(
         overrides: store
             .load_overrides()
             .map_err(|e| format!("failed to load temporary overrides: {e}"))?,
-        utc_offset_secs,
+        zone: routes_v2::load_time_zone(store),
     };
     let activity_log_enabled = store
         .get_setting(routes_v2::ACTIVITY_LOG_SETTING)
@@ -372,6 +368,7 @@ impl WebState {
                     argon2_semaphore: Arc::new(tokio::sync::Semaphore::new(4)),
                     recovery_failures: Mutex::new(new_recovery_limiter()),
                     enroll_failures: Mutex::new(new_login_limiter()),
+                    hygiene_scan_in_progress: Arc::default(),
                     diagnostics: Mutex::new(DiagnosticsStore::default()),
                     lists: Mutex::new(initial_lists),
                     clock,
@@ -408,6 +405,7 @@ impl WebState {
             argon2_semaphore: Arc::new(tokio::sync::Semaphore::new(4)),
             recovery_failures: Mutex::new(new_recovery_limiter()),
             enroll_failures: Mutex::new(new_login_limiter()),
+            hygiene_scan_in_progress: Arc::default(),
             diagnostics: Mutex::new(DiagnosticsStore::default()),
             lists: Mutex::new(initial_lists),
             clock,
@@ -718,8 +716,29 @@ impl WebState {
 
     /// Offline administrator password recovery helper (clears all active sessions across processes).
     pub fn reset_admin_password(&self, new_password: &str) -> Result<(), String> {
+        self.replace_admin_password(new_password, None)
+    }
+
+    /// Set the password and end all sessions. With `recovery_hash`, first use up that recovery
+    /// code under the same lock, so one code cannot reset the password twice (`NK-1129`).
+    fn replace_admin_password(
+        &self,
+        new_password: &str,
+        recovery_hash: Option<&str>,
+    ) -> Result<(), String> {
         let hash = hash_password(new_password)?;
         let mut store = self.store.lock().map_err(|_| "store lock poisoned")?;
+        if let Some(used) = recovery_hash {
+            let current = store
+                .get_setting(auth::RECOVERY_CODE_HASH_SETTING)
+                .map_err(|e| e.to_string())?;
+            if current.as_deref() != Some(used) {
+                return Err("this recovery code was already used".to_owned());
+            }
+            store
+                .set_setting(auth::RECOVERY_CODE_HASH_SETTING, "")
+                .map_err(|e| e.to_string())?;
+        }
         let next_epoch = store
             .get_setting(auth::SESSION_EPOCH_SETTING)
             .ok()
@@ -1613,8 +1632,8 @@ fn civil_to_unix_days(year: i64, month: u32, day: u32) -> i64 {
     era * 146_097 + doe as i64 - 719_468
 }
 
-/// Parse an optional preview timestamp (`YYYY-MM-DDTHH:MM` in local UTC offset, or Unix seconds).
-fn parse_preview_time(raw: &str, utc_offset_secs: i32, fallback_unix: i64) -> Result<i64, String> {
+/// Parse an optional preview timestamp (`YYYY-MM-DDTHH:MM` in the household's time zone, or Unix seconds).
+fn parse_preview_time(raw: &str, zone: LocalZone, fallback_unix: i64) -> Result<i64, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Ok(fallback_unix);
@@ -1656,7 +1675,7 @@ fn parse_preview_time(raw: &str, utc_offset_secs: i32, fallback_unix: i64) -> Re
     let local_secs = days
         .saturating_mul(86_400)
         .saturating_add(hour * 3_600 + minute * 60);
-    Ok(local_secs.saturating_sub(i64::from(utc_offset_secs)))
+    Ok(zone.to_unix(local_secs))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1725,7 +1744,7 @@ fn evaluate_policy_preview(
     if matches!(
         dec.reason,
         DecisionReason::ProfileDefault { .. } | DecisionReason::HouseholdDefault
-    ) && blocklist_domains.contains(domain.as_str())
+    ) && kaaval_policy::lists::covers_domain(blocklist_domains, domain.as_str())
     {
         return (false, "Blocked by imported family blocklist".to_owned());
     }
@@ -1816,6 +1835,13 @@ async fn setup_submit(
             StatusCode::BAD_REQUEST,
         );
     }
+    let Ok(_permit) = state.argon2_semaphore.try_acquire() else {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            "Another setup request is in progress. Please wait a moment and try again.",
+        )
+            .into_response();
+    };
     let hash = match hash_password(&form.password) {
         Ok(h) => h,
         Err(msg) => {
@@ -1831,8 +1857,18 @@ async fn setup_submit(
             );
         }
     };
-    if let Ok(mut store) = state.store.lock() {
-        if store.set_setting(ADMIN_HASH_SETTING, &hash).is_err() {
+    // Check again under the lock that saves it: only the first of several requests may win.
+    let saved = state.store.lock().ok().and_then(|mut store| {
+        if store.get_setting(ADMIN_HASH_SETTING).ok()?.is_some() {
+            return Some(false);
+        }
+        store.set_setting(ADMIN_HASH_SETTING, &hash).ok()?;
+        Some(true)
+    });
+    match saved {
+        Some(true) => {}
+        Some(false) => return Redirect::to("/login").into_response(),
+        None => {
             return (StatusCode::INTERNAL_SERVER_ERROR, "Failed to save setup.").into_response();
         }
     }
@@ -2174,7 +2210,7 @@ async fn recovery_code_reset_submit(
             );
         }
     }
-    if let Err(err) = state.reset_admin_password(&form.new_password) {
+    if let Err(err) = state.replace_admin_password(&form.new_password, stored_hash.as_deref()) {
         return render_html(
             LoginTemplate {
                 title: "Sign in",
@@ -2188,10 +2224,6 @@ async fn recovery_code_reset_submit(
             },
             StatusCode::BAD_REQUEST,
         );
-    }
-    // Consume the one-time recovery code immediately and reset failure count.
-    if let Ok(mut store) = state.store.lock() {
-        let _ = store.set_setting(auth::RECOVERY_CODE_HASH_SETTING, "");
     }
     Redirect::to("/login?reset=ok").into_response()
 }
@@ -2280,11 +2312,11 @@ fn render_rules_page_with_preview(
     let mut preview_error = error;
     let preview_result = if !query.preview_domain.trim().is_empty() {
         let now_fallback = state.wall_clock.unix_secs();
-        let utc_offset = runtime_opt
+        let zone = runtime_opt
             .as_ref()
-            .map(|r| r.schedules.utc_offset_secs)
-            .unwrap_or(0);
-        let preview_now = match parse_preview_time(&query.preview_time, utc_offset, now_fallback) {
+            .map(|r| r.schedules.zone)
+            .unwrap_or_default();
+        let preview_now = match parse_preview_time(&query.preview_time, zone, now_fallback) {
             Ok(ts) => Some(ts),
             Err(err) => {
                 preview_error = Some(err);
@@ -2997,19 +3029,19 @@ async fn enroll_issue_submit(
     };
     let code = mobile_api::generate_pairing_token(16);
     let now_unix = state.wall_clock.unix_secs().max(0) as u64;
-    let mut reg = peer_api::load_enrollment_registry(&state);
-    reg.issue_token(&code, role, now_unix.saturating_add(900));
-    peer_api::save_enrollment_registry(&state, &reg);
-    render_status_page(
-        &state,
-        &session,
-        host,
-        in_desktop,
-        Some(format!(
-            "Single-use enrollment code (expires in 15 minutes): {code}"
-        )),
-        None,
-    )
+    let issued = peer_api::update_enrollment_registry(&state, |reg| {
+        reg.issue_token(&code, role, now_unix.saturating_add(900));
+    });
+    let (flash, error) = match issued {
+        Ok(()) => (
+            Some(format!(
+                "Single-use enrollment code (expires in 15 minutes): {code}"
+            )),
+            None,
+        ),
+        Err(err) => (None, Some(format!("Could not create a code: {err}"))),
+    };
+    render_status_page(&state, &session, host, in_desktop, flash, error)
 }
 
 async fn enroll_revoke_submit(
@@ -3026,27 +3058,14 @@ async fn enroll_revoke_submit(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("localhost");
     let in_desktop = is_desktop_app_request(&headers);
-    let mut reg = peer_api::load_enrollment_registry(&state);
-    if reg.revoke(form.device_id.trim()) {
-        peer_api::save_enrollment_registry(&state, &reg);
-        render_status_page(
-            &state,
-            &session,
-            host,
-            in_desktop,
-            Some("Enrolled computer revoked.".to_owned()),
-            None,
-        )
-    } else {
-        render_status_page(
-            &state,
-            &session,
-            host,
-            in_desktop,
-            None,
-            Some("Device not found.".to_owned()),
-        )
-    }
+    let revoked =
+        peer_api::update_enrollment_registry(&state, |reg| reg.revoke(form.device_id.trim()));
+    let (flash, error) = match revoked {
+        Ok(true) => (Some("Enrolled computer revoked.".to_owned()), None),
+        Ok(false) => (None, Some("Device not found.".to_owned())),
+        Err(err) => (None, Some(format!("Could not revoke access: {err}"))),
+    };
+    render_status_page(&state, &session, host, in_desktop, flash, error)
 }
 
 async fn mobile_pair_issue_submit(
@@ -3100,27 +3119,14 @@ async fn mobile_pair_revoke_submit(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("localhost");
     let in_desktop = is_desktop_app_request(&headers);
-    let mut reg = mobile_api::load_pairing_registry(&state);
-    if reg.revoke(form.device_id.trim()) {
-        mobile_api::save_pairing_registry(&state, &reg);
-        render_status_page(
-            &state,
-            &session,
-            host,
-            in_desktop,
-            Some("Paired phone revoked immediately.".to_owned()),
-            None,
-        )
-    } else {
-        render_status_page(
-            &state,
-            &session,
-            host,
-            in_desktop,
-            None,
-            Some("Paired phone not found.".to_owned()),
-        )
-    }
+    let revoked =
+        mobile_api::update_pairing_registry(&state, |reg| reg.revoke(form.device_id.trim()));
+    let (flash, error) = match revoked {
+        Ok(true) => (Some("Paired phone revoked immediately.".to_owned()), None),
+        Ok(false) => (None, Some("Paired phone not found.".to_owned())),
+        Err(err) => (None, Some(format!("Could not revoke access: {err}"))),
+    };
+    render_status_page(&state, &session, host, in_desktop, flash, error)
 }
 
 async fn diagnostics_update_submit(
@@ -3913,7 +3919,7 @@ mod tests {
         assert!(upd_resp.starts_with("HTTP/1.1 200"));
         assert!(upd_resp.contains("Kids Tablet"));
 
-        let tz_body = format!("csrf_token={csrf}&utc_offset_secs=-21600");
+        let tz_body = format!("csrf_token={csrf}&time_zone=America/Chicago");
         let tz_resp = raw_http(
             addr,
             &format!(
@@ -4581,7 +4587,7 @@ mod tests {
             ),
         )
         .await;
-        assert!(bad_csrf.contains("Session+check+failed"));
+        assert!(bad_csrf.starts_with("HTTP/1.1 403"), "{bad_csrf}");
 
         // Tampered checksum rejected.
         let bad_sha = post(
@@ -5241,7 +5247,7 @@ mod tests {
         assert!(!allow);
         assert!(reason.contains("blocklist"));
 
-        let bedtime_unix = parse_preview_time("2026-12-21T21:30", 0, 0).unwrap();
+        let bedtime_unix = parse_preview_time("2026-12-21T21:30", LocalZone::default(), 0).unwrap();
         let (allow, reason) = evaluate_policy_preview(
             &normal_d,
             Some(&kid),

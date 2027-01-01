@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use kaaval_core::{Action, ProfileId};
 use kaaval_devices::{DeviceRegistry, MacAddr, NeighborTable, UnknownDevicePolicy};
 use kaaval_scheduler::{
-    evaluate_schedule, local_instant_with_offset, LocalInstant, ScheduleRule, TemporaryOverride,
+    evaluate_schedule, LocalInstant, LocalZone, ScheduleRule, TemporaryOverride,
 };
 
 use crate::server::ProfileResolver;
@@ -188,12 +188,12 @@ impl ProfileResolver for DynamicProfileResolver {
 pub struct ScheduleState {
     pub schedules: Vec<ScheduleRule>,
     pub overrides: Vec<TemporaryOverride>,
-    pub utc_offset_secs: i32,
+    pub zone: LocalZone,
 }
 
 impl ScheduleState {
     pub fn evaluate_now(&self, profile_id: &ProfileId, now_unix: i64) -> Option<Action> {
-        let instant: LocalInstant = local_instant_with_offset(now_unix, self.utc_offset_secs);
+        let instant: LocalInstant = self.zone.at(now_unix);
         evaluate_schedule(profile_id, &instant, &self.overrides, &self.schedules).map(|d| match d {
             kaaval_scheduler::ScheduleDecision::Override { action, .. }
             | kaaval_scheduler::ScheduleDecision::Schedule { action, .. } => action,

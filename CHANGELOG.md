@@ -10,6 +10,8 @@ All notable changes to Kaaval are documented here.
 - If you block unknown devices, register any device that uses encrypted DNS (DoH), or it will be blocked.
 - If you run a backup DNS computer, its profiles, schedules, devices and related settings are replaced by the main computer's at the first sync.
 - If you host your own malware definitions, sign them and set `KAAVAL_DEFS_PUBKEY_HEX`.
+- Choose your time zone once on the Schedules page. Until you do, schedules do not follow daylight saving.
+- Lists you added yourself now also block subdomains of the names on them. Add an allow rule or a security exception for a subdomain you need.
 
 **Changes:**
 
@@ -27,6 +29,14 @@ All notable changes to Kaaval are documented here.
 - The newest pause or exception now replaces an older one (`NK-1152`), a change that cannot be made active is reported (`NK-1158`), and restoring a backup no longer blocks peer sync (`NK-1154`).
 - Quarantine keeps the original file if the item cannot be recorded (`NK-1153`), a definition rollback stays in place until a newer revision (`NK-1160`), and peer status shows the revision the peer reported (`NK-1159`).
 - Android widget buttons can no longer be triggered by other apps (`NK-1157`).
+- Sites that hide behind another name (CNAME) are now blocked if that other name is blocked (`NK-1140`), and lists you add yourself and the adult content pack also block subdomains (`NK-1141`).
+- Safe Search now returns working addresses (`NK-1142`), and schedules follow daylight saving once you choose a time zone (`NK-1143`).
+- DNS is harder to fool with forged replies (`NK-1139`), and one device can no longer use up all connections (`NK-1144`).
+- Setup, recovery codes, enrollment codes and phone pairing codes can be used only once, even by two requests at the same moment (`NK-1129`, `NK-1130`, `NK-1134`).
+- Quarantine actions and malware definition changes need a sign-in within the last 15 minutes (`NK-1131`). Restoring a file no longer brings back its setuid or setgid bit and refuses folders replaced by a symbolic link (`NK-1133`).
+- Malware scans check the file they opened and cannot hang on special files (`NK-1099`), and a failed scan no longer blocks the next one (`NK-1135`). Bursts of file changes are found wherever they start (`NK-1138`).
+- LAN hygiene scans now include local AI and homelab services, run faster and cannot be held up by one slow device (`NK-1097`, `NK-1098`, `NK-1100`).
+- Linux gateway rules, which are not connected to the running server yet, now end on time by themselves, survive a restart and report damaged settings (`NK-1084`, `NK-1086`, `NK-1089`, `NK-1092`).
 
 ## `0.0.6` (Pre-release)
 

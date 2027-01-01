@@ -1,5 +1,5 @@
 //! Regression tests for sessions, paired phones, enrollment and backup restore
-//! (`NK-1119`, `NK-1120`, `NK-1121`, `NK-1123`, `NK-1125` to `NK-1128`, `NK-1145`, `NK-1146`), and for changes that
+//! (`NK-1119`, `NK-1120`, `NK-1121`, `NK-1123`, `NK-1125` to `NK-1131`, `NK-1134`, `NK-1145`, `NK-1146`), and for changes that
 //! cannot take effect (`NK-1150`, `NK-1158`).
 
 use std::net::SocketAddr;
@@ -468,7 +468,8 @@ fn the_malware_pack_blocks_subdomains_of_listed_names() {
     };
     let lists = [
         list("malware-urlhaus", "wide.example\n"),
-        list("my-own-feed", "exact.example\n"),
+        list("phishing-army", "exact.example\n"),
+        list("my-own-feed", "own.example\n"),
     ]
     .into();
     let snap = crate::routes_v2::collect_security_snapshot(&lists, &[]);
@@ -477,7 +478,9 @@ fn the_malware_pack_blocks_subdomains_of_listed_names() {
             .is_some()
     };
     assert!(blocked("wide.example") && blocked("www.wide.example"));
+    // This publisher lists every host by name.
     assert!(blocked("exact.example") && !blocked("www.exact.example"));
+    assert!(blocked("www.own.example") && !blocked("notown.example"));
 }
 
 #[tokio::test]
@@ -588,4 +591,161 @@ async fn another_device_cannot_lock_the_administrator_out() {
         let resp = request(addr, "POST", "/login", "Accept: */*", "password=wrong").await;
         assert_eq!(status(&resp), expected);
     }
+}
+
+/// Send the same request several times at once.
+async fn race(addr: SocketAddr, path: &'static str, header: &str, body: &str) -> Vec<String> {
+    let tasks: Vec<_> = (0..6)
+        .map(|_| {
+            let (header, body) = (header.to_owned(), body.to_owned());
+            tokio::spawn(async move { request(addr, "POST", path, &header, &body).await })
+        })
+        .collect();
+    let mut out = Vec::new();
+    for task in tasks {
+        out.push(task.await.unwrap());
+    }
+    out
+}
+
+fn successes(responses: &[String], marker: &str) -> usize {
+    responses.iter().filter(|r| r.contains(marker)).count()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn setup_recovery_and_enrollment_codes_work_only_once() {
+    let clock = TestClock::new();
+    let (state, addr) = serve(Store::open_in_memory().unwrap(), &clock).await;
+
+    let form = format!("password={PASSWORD}&confirm_password={PASSWORD}");
+    let setups = race(addr, "/setup", "Accept: */*", &form).await;
+    assert_eq!(successes(&setups, "nk_session="), 1, "{setups:?}");
+
+    let hash = auth::hash_password(&auth::normalize_recovery_code("SYNTH-CODE-0001")).unwrap();
+    let set_code = |hash: &str| {
+        let mut store = state.store.lock().unwrap();
+        store
+            .set_setting(auth::RECOVERY_CODE_HASH_SETTING, hash)
+            .unwrap();
+    };
+    set_code(&hash);
+    // A password that is refused does not use up the code.
+    let short = "recovery_code=SYNTH-CODE-0001&new_password=x";
+    let resp = request(addr, "POST", "/login/recover", "Accept: */*", short).await;
+    assert_eq!(status(&resp), "400", "{resp}");
+    let form = "recovery_code=SYNTH-CODE-0001&new_password=another-valid-pass-1";
+    let resets = race(addr, "/login/recover", "Accept: */*", form).await;
+    assert_eq!(successes(&resets, "/login?reset=ok"), 1, "{resets:?}");
+    // The code that was checked is no longer the stored one.
+    set_code("replaced");
+    assert!(state
+        .replace_admin_password(PASSWORD, Some(hash.as_str()))
+        .is_err());
+
+    peer_api::update_enrollment_registry(&state, |reg| {
+        reg.issue_token("ONCE", EnrolledRole::HouseholdAdmin, u64::MAX);
+    })
+    .unwrap();
+    let auth = format!("Authorization: Bearer {PEER_TOKEN}");
+    let form = "code=ONCE&device_id=laptop&software_version=1";
+    let enrolled = race(addr, "/api/peer/enroll", &auth, form).await;
+    assert_eq!(successes(&enrolled, "HTTP/1.1 200"), 1, "{enrolled:?}");
+}
+
+#[test]
+fn registry_changes_made_at_once_are_all_kept() {
+    let clock = TestClock::new();
+    let store = Store::open_in_memory().unwrap();
+    let state = WebState::with_dependencies(store, DEFAULT_SESSION_TTL, false, clock, None);
+    std::thread::scope(|scope| {
+        for i in 0..16 {
+            let state = &state;
+            scope.spawn(move || {
+                peer_api::update_enrollment_registry(state, |reg| {
+                    reg.issue_token(&format!("CODE{i}"), EnrolledRole::HouseholdAdmin, u64::MAX);
+                })
+            });
+        }
+    });
+    for i in 0..16 {
+        let enrolled = peer_api::update_enrollment_registry(&state, |reg| {
+            reg.enroll_with_credential(&format!("CODE{i}"), &format!("pc{i}"), "1", None, 0)
+                .is_ok()
+        });
+        assert_eq!(enrolled, Ok(true), "{i}");
+    }
+}
+
+#[tokio::test]
+async fn endpoint_actions_check_the_origin_and_need_a_recent_sign_in() {
+    let clock = TestClock::new();
+    let (state, addr) = serve(Store::open_in_memory().unwrap(), &clock).await;
+    state.reset_admin_password(PASSWORD).unwrap();
+    let sess = login(addr).await;
+    let csrf = stored_csrf(&state);
+    let isolate = format!("csrf_token={csrf}&path=/nonexistent/file&rule_id=test");
+    let by_id = format!("csrf_token={csrf}&id=none");
+    let plain = format!("csrf_token={csrf}");
+    let sensitive = [
+        ("/endpoint/quarantine/isolate", &isolate),
+        ("/endpoint/quarantine/restore", &by_id),
+        ("/endpoint/quarantine/delete", &by_id),
+        ("/endpoint/defs/rollback", &plain),
+    ];
+
+    let foreign = format!("{sess}\r\nOrigin: http://other.example");
+    for (path, body) in sensitive
+        .into_iter()
+        .chain([("/endpoint/scan/cancel", &plain)])
+    {
+        let resp = request(addr, "POST", path, &foreign, body).await;
+        assert_eq!(status(&resp), "403", "{path}: {resp}");
+        let resp = request(addr, "POST", path, &sess, body).await;
+        assert_ne!(status(&resp), "403", "{path}: {resp}");
+    }
+    clock.advance(16);
+    for (path, body) in sensitive {
+        let resp = request(addr, "POST", path, &sess, body).await;
+        assert_eq!(status(&resp), "403", "{path}: {resp}");
+    }
+    let resp = request(addr, "POST", "/endpoint/scan/cancel", &sess, &plain).await;
+    assert_ne!(status(&resp), "403", "{resp}");
+}
+
+#[tokio::test]
+async fn schedules_keep_an_old_offset_until_a_time_zone_is_chosen() {
+    use crate::routes_v2::{load_time_zone, TIME_ZONE_SETTING, UTC_OFFSET_SETTING};
+    let clock = TestClock::new();
+    let (state, addr) = serve(Store::open_in_memory().unwrap(), &clock).await;
+    state.reset_admin_password(PASSWORD).unwrap();
+    let old = state
+        .store
+        .lock()
+        .unwrap()
+        .set_setting(UTC_OFFSET_SETTING, "-21600");
+    old.unwrap();
+    let sess = login(addr).await;
+    let csrf = stored_csrf(&state);
+    let offset = || load_time_zone(&state.store.lock().unwrap()).utc_offset_secs(1_784_169_000);
+
+    let page = request(addr, "GET", "/schedules", &sess, "").await;
+    assert!(page.contains("Choose your time zone"), "{page}");
+    assert_eq!(offset(), -6 * 3_600);
+
+    let post = |zone: &str| format!("csrf_token={csrf}&time_zone={zone}");
+    let path = "/schedules/timezone";
+    let bad = request(addr, "POST", path, &sess, &post("Mars/Base")).await;
+    assert_eq!(status(&bad), "400");
+    let ok = request(addr, "POST", path, &sess, &post("America/Chicago")).await;
+    assert_eq!(status(&ok), "303");
+    // July is daylight saving time.
+    assert_eq!(offset(), -5 * 3_600);
+    let page = request(addr, "GET", "/schedules", &sess, "").await;
+    assert!(
+        page.contains("value=\"America/Chicago\" selected"),
+        "{page}"
+    );
+    assert!(!page.contains("Choose your time zone"));
+    let saved = state.store.lock().unwrap().get_setting(TIME_ZONE_SETTING);
+    assert_eq!(saved.unwrap().as_deref(), Some("America/Chicago"));
 }

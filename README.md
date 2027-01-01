@@ -44,7 +44,7 @@ Organized around a compact left sidebar on desktop (collapsing to a single row o
 - **Devices (`All devices`, `Profiles`, `Schedules`):**
   - Local network scanner, passive DNS new-device inbox, **My device** badge, coverage attribution flags (private MAC, missing MAC, changing IPv6, shared proxy), and unknown-device policy controls.
   - Family profiles with timed allow exceptions and per-device detail pages (`/devices/{id}`).
-  - Timezone-aware schedules (daily, weekdays, weekends, overnight windows) with temporary overrides.
+  - Timezone-aware schedules (daily, weekdays, weekends, overnight windows) with temporary overrides and automatic daylight saving.
 - **Protection (`Rules & hostnames`, `Blocklists`):**
   - Explicit allow/block rules, wildcard rules, Safe Search enforcement, service groups (YouTube, TikTok, Roblox, encrypted DNS & relay bypass), and local DNS rewrites (`nas.home`, `kaaval.home`).
   - Bulk blocklist imports and opt-in threat feed sources (`file://` and CA-pinned `https://` with optional Bearer token env var), SHA-256 checks, automatic background refresh, rollback revisions, and scoped expiring security exceptions.

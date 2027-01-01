@@ -279,48 +279,141 @@ pub fn local_instant_with_offset(unix_secs: i64, utc_offset_secs: i32) -> LocalI
     }
 }
 
-/// Convert a UTC Unix timestamp into a [`LocalInstant`] for supported IANA time zones,
-/// automatically applying statutory US and EU daylight-saving transitions (NK-206).
-pub fn local_instant_in_timezone(unix_secs: i64, tz_name: &str) -> Option<LocalInstant> {
-    #[derive(Clone, Copy)]
-    enum DstRule {
-        None,
-        Us,
-        Eu,
+/// When a time zone changes its clocks.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DstRule {
+    None,
+    Us,
+    Eu,
+    /// South-east Australia: first Sunday of October to first Sunday of April.
+    Au,
+}
+
+/// An IANA time zone with its current clock-change rule.
+#[derive(Debug, Eq, PartialEq)]
+pub struct TimeZone {
+    pub name: &'static str,
+    pub label: &'static str,
+    std_offset_mins: i32,
+    rule: DstRule,
+}
+
+const fn zone(
+    name: &'static str,
+    label: &'static str,
+    std_offset_mins: i32,
+    rule: DstRule,
+) -> TimeZone {
+    TimeZone {
+        name,
+        label,
+        std_offset_mins,
+        rule,
     }
-    let (std_offset_hours, rule) = match tz_name.trim() {
-        "UTC" | "Etc/UTC" => (0, DstRule::None),
-        "America/New_York" => (-5, DstRule::Us),
-        "America/Chicago" => (-6, DstRule::Us),
-        "America/Denver" => (-7, DstRule::Us),
-        "America/Los_Angeles" => (-8, DstRule::Us),
-        "Europe/London" => (0, DstRule::Eu),
-        "Europe/Berlin" | "Europe/Paris" => (1, DstRule::Eu),
-        _ => return None,
-    };
-    let std_secs = std_offset_hours * 3_600;
-    let (year, _, _) = civil_from_days(unix_secs.div_euclid(86_400));
-    let is_dst = match rule {
-        DstRule::None => false,
-        DstRule::Us => {
-            // US DST: 2nd Sunday of March 02:00 standard time -> 1st Sunday of November 02:00 DST.
-            let march_start_day = nth_sunday_of_month(year, 3, 2);
-            let nov_end_day = nth_sunday_of_month(year, 11, 1);
-            let start_utc = march_start_day * 86_400 + 2 * 3_600 - i64::from(std_secs);
-            let end_utc = nov_end_day * 86_400 + 2 * 3_600 - i64::from(std_secs + 3_600);
-            unix_secs >= start_utc && unix_secs < end_utc
+}
+
+/// Time zones a household can choose, from west to east.
+pub const TIME_ZONES: &[TimeZone] = &[
+    zone("Pacific/Honolulu", "Hawaii", -600, DstRule::None),
+    zone("America/Anchorage", "Alaska", -540, DstRule::Us),
+    zone("America/Los_Angeles", "US Pacific", -480, DstRule::Us),
+    zone("America/Denver", "US Mountain", -420, DstRule::Us),
+    zone("America/Phoenix", "Arizona", -420, DstRule::None),
+    zone("America/Chicago", "US Central", -360, DstRule::Us),
+    zone("America/New_York", "US Eastern", -300, DstRule::Us),
+    zone("America/Halifax", "Atlantic Canada", -240, DstRule::Us),
+    zone("UTC", "UTC", 0, DstRule::None),
+    zone("Europe/London", "United Kingdom", 0, DstRule::Eu),
+    zone("Europe/Paris", "Central Europe (Paris)", 60, DstRule::Eu),
+    zone("Europe/Berlin", "Central Europe (Berlin)", 60, DstRule::Eu),
+    zone("Asia/Dubai", "Gulf", 240, DstRule::None),
+    zone("Asia/Kolkata", "India", 330, DstRule::None),
+    zone("Asia/Singapore", "Singapore", 480, DstRule::None),
+    zone("Australia/Perth", "Western Australia", 480, DstRule::None),
+    zone("Australia/Brisbane", "Queensland", 600, DstRule::None),
+    zone("Australia/Sydney", "Sydney and Melbourne", 600, DstRule::Au),
+];
+
+/// The household's clock: a named time zone, or the fixed UTC offset older versions stored.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LocalZone {
+    Named(&'static TimeZone),
+    Fixed(i32),
+}
+
+impl Default for LocalZone {
+    fn default() -> Self {
+        Self::Fixed(0)
+    }
+}
+
+impl LocalZone {
+    pub fn named(name: &str) -> Option<Self> {
+        let name = match name.trim() {
+            "Etc/UTC" => "UTC",
+            other => other,
+        };
+        TIME_ZONES.iter().find(|z| z.name == name).map(Self::Named)
+    }
+
+    /// The IANA name, or nothing for a fixed offset.
+    pub fn name(&self) -> Option<&'static str> {
+        match self {
+            Self::Named(zone) => Some(zone.name),
+            Self::Fixed(_) => None,
         }
-        DstRule::Eu => {
-            // EU DST: last Sunday of March 01:00 UTC -> last Sunday of October 01:00 UTC.
-            let march_last_day = last_sunday_of_month(year, 3);
-            let oct_last_day = last_sunday_of_month(year, 10);
-            let start_utc = march_last_day * 86_400 + 3_600;
-            let end_utc = oct_last_day * 86_400 + 3_600;
-            unix_secs >= start_utc && unix_secs < end_utc
-        }
-    };
-    let offset = if is_dst { std_secs + 3_600 } else { std_secs };
-    Some(local_instant_with_offset(unix_secs, offset))
+    }
+
+    /// Local time at `unix_secs`, with daylight saving applied for that moment.
+    pub fn at(&self, unix_secs: i64) -> LocalInstant {
+        local_instant_with_offset(unix_secs, self.utc_offset_secs(unix_secs))
+    }
+
+    /// Convert local wall-clock seconds (counted as if they were UTC) to a real timestamp.
+    pub fn to_unix(&self, local_secs: i64) -> i64 {
+        // The offset depends on the answer, so correct the first guess once.
+        let guess = local_secs - i64::from(self.utc_offset_secs(local_secs));
+        local_secs - i64::from(self.utc_offset_secs(guess))
+    }
+
+    pub fn utc_offset_secs(&self, unix_secs: i64) -> i32 {
+        let zone = match self {
+            Self::Fixed(secs) => return *secs,
+            Self::Named(zone) => zone,
+        };
+        let std_secs = zone.std_offset_mins * 60;
+        let (year, _, _) = civil_from_days(unix_secs.div_euclid(86_400));
+        // Start of the given day, plus an hour given in local standard time.
+        let local = |day: i64, hour: i64| day * 86_400 + hour * 3_600 - i64::from(std_secs);
+        let is_dst = match zone.rule {
+            DstRule::None => false,
+            DstRule::Us => {
+                // 2nd Sunday of March 02:00 standard -> 1st Sunday of November 02:00 DST.
+                let start = local(nth_sunday_of_month(year, 3, 2), 2);
+                let end = local(nth_sunday_of_month(year, 11, 1), 1);
+                (start..end).contains(&unix_secs)
+            }
+            DstRule::Eu => {
+                // Last Sunday of March 01:00 UTC -> last Sunday of October 01:00 UTC.
+                let start = last_sunday_of_month(year, 3) * 86_400 + 3_600;
+                let end = last_sunday_of_month(year, 10) * 86_400 + 3_600;
+                (start..end).contains(&unix_secs)
+            }
+            DstRule::Au => {
+                // 1st Sunday of October 02:00 standard -> 1st Sunday of April 02:00 standard.
+                let end = local(nth_sunday_of_month(year, 4, 1), 2);
+                let start = local(nth_sunday_of_month(year, 10, 1), 2);
+                unix_secs < end || unix_secs >= start
+            }
+        };
+        std_secs + if is_dst { 3_600 } else { 0 }
+    }
+}
+
+/// Convert a UTC Unix timestamp into a [`LocalInstant`] for supported IANA time zones,
+/// automatically applying daylight-saving transitions (NK-206).
+pub fn local_instant_in_timezone(unix_secs: i64, tz_name: &str) -> Option<LocalInstant> {
+    LocalZone::named(tz_name).map(|zone| zone.at(unix_secs))
 }
 
 fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
@@ -568,5 +661,36 @@ mod tests {
         assert_eq!(eu_before.utc_offset_secs, 0);
         assert_eq!(eu_after.utc_offset_secs, 3600);
         assert!(local_instant_in_timezone(0, "Invalid/Zone").is_none());
+    }
+
+    #[test]
+    fn a_bedtime_schedule_follows_the_clock_change() {
+        let chicago = LocalZone::named("America/Chicago").unwrap();
+        let bedtime = TimeWindow::new(DaySet::Daily, 21, 0, 23, 0).unwrap();
+        // 21:30 local time on 15 January and 15 July 2026.
+        let (winter, summer) = (1_768_534_200, 1_784_169_000);
+        for at in [winter, summer] {
+            assert_eq!(chicago.at(at).minute_of_day(), 21 * 60 + 30);
+            assert!(bedtime.is_active(&chicago.at(at)));
+        }
+        // The fixed offset stored by older versions is an hour off in summer.
+        assert_eq!(LocalZone::Fixed(-21_600).at(summer).hour, 20);
+        for at in [winter, summer] {
+            let local = at + i64::from(chicago.utc_offset_secs(at));
+            assert_eq!(chicago.to_unix(local), at);
+        }
+    }
+
+    #[test]
+    fn southern_and_half_hour_zones() {
+        let sydney = LocalZone::named("Australia/Sydney").unwrap();
+        // 5 April 2026 02:00 standard time is 4 April 16:00 UTC; 4 October is 3 October 16:00.
+        let (end, start) = (1_775_318_400, 1_791_043_200);
+        assert_eq!(sydney.utc_offset_secs(end - 1), 11 * 3_600);
+        assert_eq!(sydney.utc_offset_secs(end), 10 * 3_600);
+        assert_eq!(sydney.utc_offset_secs(start - 1), 10 * 3_600);
+        assert_eq!(sydney.utc_offset_secs(start), 11 * 3_600);
+        let india = LocalZone::named("Asia/Kolkata").unwrap();
+        assert_eq!(india.utc_offset_secs(end), 19_800);
     }
 }

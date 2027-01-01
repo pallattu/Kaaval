@@ -98,7 +98,7 @@ pub const CURATED_PROTECTION_PACKS: &[CuratedPack] = &[
         url: "https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/porn-only/hosts",
         min_domains: 100,
         recommended: false,
-        covers_subdomains: false,
+        covers_subdomains: true,
         unavailable: None,
     },
     CuratedPack {
@@ -142,9 +142,10 @@ pub fn migrate_saved_feed(mut feed: ThreatFeedSource) -> ThreatFeedSource {
     feed
 }
 
-/// True when blocking a name on this list must also block its subdomains.
+/// True when blocking a name on this list must also block its subdomains. Packs whose publisher
+/// lists every host by name stay exact. Lists the household added itself cover subdomains.
 pub fn list_covers_subdomains(list_id: &str) -> bool {
-    find_pack(list_id).is_some_and(|pack| pack.covers_subdomains)
+    find_pack(list_id).is_none_or(|pack| pack.covers_subdomains)
 }
 
 /// Look up a curated pack by its stable ID.
@@ -188,15 +189,12 @@ mod tests {
     #[test]
     fn packs_published_without_subdomains_block_them() {
         for pack in CURATED_PROTECTION_PACKS {
-            let wildcard_format = pack.url.contains("/wildcard/");
-            assert_eq!(
-                list_covers_subdomains(pack.id),
-                wildcard_format,
-                "{}",
-                pack.id
-            );
+            // An adult site is unwanted under any name.
+            let expected =
+                pack.url.contains("/wildcard/") || pack.category == ListCategory::AdultContent;
+            assert_eq!(list_covers_subdomains(pack.id), expected, "{}", pack.id);
         }
-        assert!(!list_covers_subdomains("my-own-feed"));
+        assert!(list_covers_subdomains("my-own-feed"));
     }
 
     #[test]

@@ -795,3 +795,252 @@ async fn forwards_and_filters_underscore_and_other_non_hostname_queries() {
     handle.shutdown();
     let _ = task.await;
 }
+
+/// An upstream that answers each UDP question with the messages `script` returns.
+async fn scripted_upstream(
+    script: impl Fn(&Message) -> Vec<Message> + Send + 'static,
+) -> SocketAddr {
+    let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let addr = sock.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut buf = vec![0u8; 4096];
+        while let Ok((len, peer)) = sock.recv_from(&mut buf).await {
+            for reply in script(&Message::from_bytes(&buf[..len]).unwrap()) {
+                let _ = sock.send_to(&encode(&reply), peer).await;
+            }
+        }
+    });
+    addr
+}
+
+fn address_reply(req: &Message) -> Message {
+    build_fake_response(req, &FakeUpstreamBehavior::default(), false)
+}
+
+async fn ask(addr: SocketAddr, name: &str, qtype: RecordType) -> Message {
+    let raw = send_udp(
+        addr,
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        &make_query(7, name, qtype),
+    )
+    .await;
+    Message::from_bytes(&raw).unwrap()
+}
+
+#[tokio::test]
+async fn forged_replies_are_ignored_and_upstream_ids_are_unpredictable() {
+    let ids = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&ids);
+    let upstream = scripted_upstream(move |req| {
+        seen.lock().unwrap().push(req.metadata.id);
+        let good = address_reply(req);
+        let mut wrong_id = good.clone();
+        wrong_id.metadata.id ^= 1;
+        let mut wrong_name = good.clone();
+        wrong_name.queries[0].name = Name::from_str("other.example.").unwrap();
+        vec![wrong_id, wrong_name, good]
+    })
+    .await;
+    let server = DnsServer::bind(
+        DnsConfig::loopback(0, vec![upstream]),
+        PolicySnapshot::allow_all(),
+    )
+    .await
+    .unwrap();
+    let handle = server.handle();
+    let task = tokio::spawn(server.serve());
+    for i in 0..8 {
+        let msg = ask(
+            handle.local_addr(),
+            &format!("host{i}.example."),
+            RecordType::A,
+        )
+        .await;
+        assert_eq!(msg.answers.len(), 1);
+    }
+    let ids = ids.lock().unwrap().clone();
+    assert_eq!(ids.len(), 8, "no retry was needed");
+    // Eight random IDs in a row have a one in 2^112 chance of being sequential.
+    assert!(!ids.windows(2).all(|w| w[1] == w[0].wrapping_add(1)));
+    handle.shutdown();
+    let _ = task.await;
+}
+
+#[tokio::test]
+async fn aliases_of_blocked_names_are_blocked_also_from_the_cache() {
+    use kaaval_policy::security::{SecuritySnapshot, ThreatCategory};
+    // `x.site.example` is an alias of `x.target.example`.
+    let upstream = scripted_upstream(|req| {
+        let name = req.queries[0].name.clone();
+        let alias = name
+            .to_ascii()
+            .to_ascii_lowercase()
+            .replace(".site.", ".target.");
+        let mut resp = Message::response(req.metadata.id, OpCode::Query);
+        resp.add_query(req.queries[0].clone());
+        let alias = Name::from_str(&alias).unwrap();
+        resp.add_answer(Record::from_rdata(
+            name,
+            60,
+            RData::CNAME(hickory_proto::rr::rdata::CNAME(alias.clone())),
+        ));
+        resp.add_answer(Record::from_rdata(
+            alias,
+            60,
+            RData::A(A(Ipv4Addr::new(198, 51, 100, 10))),
+        ));
+        vec![resp]
+    })
+    .await;
+    let rule = |id: &str, pattern: &str, action| Rule {
+        id: RuleId::new(id).unwrap(),
+        scope: RuleScope::Household,
+        pattern: DomainPattern::parse(pattern).unwrap(),
+        action,
+        note: None,
+    };
+    let policy = PolicySnapshot::new(
+        1,
+        Action::Allow,
+        [],
+        [
+            rule("no-ads", "ads.target.example", Action::Block),
+            rule("ok", "allowed.site.example", Action::Allow),
+        ],
+    )
+    .unwrap();
+    let server = DnsServer::bind(DnsConfig::loopback(0, vec![upstream]), policy)
+        .await
+        .unwrap();
+    let handle = server.handle();
+    let addr = handle.local_addr();
+    let task = tokio::spawn(server.serve());
+    let blocked = |msg: Message| msg.metadata.response_code == ResponseCode::NXDomain;
+
+    handle.update_blocklist_domains(
+        ["adult.target.example", "allowed.target.example"]
+            .map(str::to_owned)
+            .into(),
+    );
+    assert!(blocked(ask(addr, "ads.site.example.", RecordType::A).await));
+    assert!(blocked(
+        ask(addr, "adult.site.example.", RecordType::A).await
+    ));
+    // An allow rule for the requested name also covers what it points to.
+    assert!(!blocked(
+        ask(addr, "allowed.site.example.", RecordType::A).await
+    ));
+    assert!(!blocked(
+        ask(addr, "news.site.example.", RecordType::A).await
+    ));
+
+    // The cached answer is checked against a list that changed later.
+    let mut security = SecuritySnapshot::empty();
+    security.insert_threat(
+        &DomainName::parse("news.target.example").unwrap(),
+        ThreatCategory::Malware,
+        "test".to_owned(),
+        1,
+    );
+    handle.update_security(security);
+    assert!(blocked(
+        ask(addr, "news.site.example.", RecordType::A).await
+    ));
+    assert_eq!(handle.metrics().cache_hits, 1);
+
+    handle.shutdown();
+    let _ = task.await;
+}
+
+#[tokio::test]
+async fn safe_search_returns_addresses_and_leaves_other_record_types() {
+    let upstream = FakeUpstream::start(FakeUpstreamBehavior::default()).await;
+    let kid = ProfileId::new("kid").unwrap();
+    struct Everyone(ProfileId);
+    impl ProfileResolver for Everyone {
+        fn profile_for_client(&self, _: SocketAddr) -> Option<ProfileId> {
+            Some(self.0.clone())
+        }
+    }
+    let server = DnsServer::bind_with(
+        DnsConfig::loopback(0, vec![upstream.addr]),
+        PolicySnapshot::allow_all(),
+        Arc::new(Everyone(kid.clone())),
+        Arc::new(ManualClock::new(Instant::now())),
+    )
+    .await
+    .unwrap();
+    let handle = server.handle();
+    let addr = handle.local_addr();
+    handle.update_safe_search_profiles([kid].into());
+    let task = tokio::spawn(server.serve());
+
+    for _ in 0..2 {
+        let msg = ask(addr, "www.google.com.", RecordType::A).await;
+        assert_eq!(msg.queries[0].name.to_ascii(), "www.google.com.");
+        assert!(matches!(&msg.answers[0].data, RData::CNAME(target)
+            if target.0.to_ascii() == "forcesafesearch.google.com."));
+        assert!(matches!(msg.answers[1].data, RData::A(_)));
+    }
+    assert_eq!(upstream.hits.load(Ordering::SeqCst), 1, "second from cache");
+    assert!(!blocked_upstream_seen(&upstream, "www.google.com."));
+
+    let https = ask(addr, "www.google.com.", RecordType::HTTPS).await;
+    assert_eq!(https.metadata.response_code, ResponseCode::NoError);
+    assert!(https.answers.is_empty());
+    assert!(!blocked_upstream_seen(&upstream, "www.google.com."));
+    let txt = ask(addr, "www.google.com.", RecordType::TXT).await;
+    assert!(txt.answers.is_empty());
+    assert!(blocked_upstream_seen(&upstream, "www.google.com."));
+
+    handle.shutdown();
+    let _ = task.await;
+}
+
+#[tokio::test]
+async fn local_limits_are_not_reported_as_upstream_failures() {
+    let upstream = FakeUpstream::start(FakeUpstreamBehavior {
+        delay: Duration::from_millis(300),
+        ..Default::default()
+    })
+    .await;
+    let mut cfg = DnsConfig::loopback(0, vec![upstream.addr]);
+    cfg.max_in_flight = 1;
+    let server = DnsServer::bind(cfg, PolicySnapshot::allow_all())
+        .await
+        .unwrap();
+    let handle = server.handle();
+    let addr = handle.local_addr();
+    let task = tokio::spawn(server.serve());
+
+    let (a, b) = tokio::join!(
+        ask(addr, "one.example.", RecordType::A),
+        ask(addr, "two.example.", RecordType::A)
+    );
+    let failed = [a, b]
+        .iter()
+        .filter(|m| m.metadata.response_code == ResponseCode::ServFail)
+        .count();
+    assert_eq!(failed, 1);
+    let metrics = handle.metrics();
+    assert_eq!(
+        (metrics.overloaded_queries, metrics.upstream_failures),
+        (1, 0)
+    );
+
+    // One client cannot hold every TCP connection.
+    let mut open = Vec::new();
+    for _ in 0..70 {
+        open.push(TcpStream::connect(addr).await.unwrap());
+    }
+    for _ in 0..100 {
+        if handle.metrics().overloaded_queries >= 7 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(handle.metrics().overloaded_queries, 7);
+
+    handle.shutdown();
+    let _ = task.await;
+}

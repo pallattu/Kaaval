@@ -106,9 +106,7 @@ impl DnsAnomalyDetector {
 
     fn client_mut(&mut self, ip: IpAddr, now_unix: i64) -> &mut ClientAnomalyState {
         if !self.clients.contains_key(&ip) && self.clients.len() >= MAX_TRACKED_CLIENTS {
-            if let Some((&oldest_ip, _)) = self.clients.iter().min_by_key(|(_, st)| st.last_seen) {
-                self.clients.remove(&oldest_ip);
-            }
+            crate::cache::evict_oldest(&mut self.clients, |st| st.last_seen);
         }
         let st = self.clients.entry(ip).or_default();
         st.last_seen = now_unix;

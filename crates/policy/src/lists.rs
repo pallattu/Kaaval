@@ -34,6 +34,21 @@ fn is_ip_address(raw: &str) -> bool {
         .is_ok()
 }
 
+/// True if `domain` or a parent of it is listed. A listed top-level name such as `com` covers
+/// only itself, so one bad line cannot block most of the internet.
+pub fn covers_domain(listed: &BTreeSet<String>, domain: &str) -> bool {
+    let mut name = domain;
+    loop {
+        if listed.contains(name) && (name == domain || name.contains('.')) {
+            return true;
+        }
+        match name.split_once('.') {
+            Some((_, parent)) => name = parent,
+            None => return false,
+        }
+    }
+}
+
 /// Category of an optional curated list.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ListCategory {
@@ -571,5 +586,16 @@ ff02::1 ip6-allnodes
             .active()
             .unwrap()
             .matches(&DomainName::parse("a.example").unwrap()));
+    }
+
+    #[test]
+    fn listed_domains_cover_subdomains_but_not_lookalikes_or_whole_suffixes() {
+        let listed = BTreeSet::from(["bad.example".to_owned(), "test".to_owned()]);
+        for name in ["bad.example", "www.bad.example", "a.b.bad.example", "test"] {
+            assert!(covers_domain(&listed, name), "{name}");
+        }
+        for name in ["example", "notbad.example", "bad.example.org", "any.test"] {
+            assert!(!covers_domain(&listed, name), "{name}");
+        }
     }
 }

@@ -6,9 +6,10 @@
 //!
 //! Never emits `flush ruleset` and never touches the `input` chain.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+use crate::gateway::{push_set, replace_table};
 use crate::{validate_iface, FirewallError};
 
 /// Dedicated nftables table for IoT LAN-Only enforcement.
@@ -88,38 +89,43 @@ impl LanOnlyDeviceLock {
     }
 
     /// Parse TSV rows back into validated `LanOnlyDeviceLock` entries.
-    pub fn deserialize_all(raw: &str) -> Vec<LanOnlyDeviceLock> {
-        let mut out = Vec::new();
-        for line in raw.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let cols: Vec<&str> = trimmed.split('\t').collect();
-            if cols.len() != 4 {
-                continue;
-            }
-            let Ok(ip) = cols[1].parse::<IpAddr>() else {
-                continue;
-            };
-            // Unknown persisted states must not silently disable an existing lock.
-            let enabled = !(cols[2] == "0" || cols[2].eq_ignore_ascii_case("false"));
-            let until_raw = cols[3].parse::<u64>().unwrap_or(0);
-            out.push(LanOnlyDeviceLock {
-                device_id: cols[0].to_owned(),
-                ip,
-                enabled,
-                firmware_window_until_unix: (until_raw > 0).then_some(until_raw),
-            });
-        }
-        out
+    ///
+    /// One damaged row fails the whole read (`NK-1089`). Skipping it would silently unlock that
+    /// device, so the caller must keep the rules it already has.
+    pub fn deserialize_all(raw: &str) -> Result<Vec<LanOnlyDeviceLock>, FirewallError> {
+        raw.lines()
+            .enumerate()
+            .filter(|(_, line)| !line.trim().is_empty())
+            .map(|(idx, line)| {
+                Self::parse_row(line).ok_or(FirewallError::CorruptState { line: idx + 1 })
+            })
+            .collect()
+    }
+
+    fn parse_row(line: &str) -> Option<LanOnlyDeviceLock> {
+        let cols: Vec<&str> = line.split('\t').collect();
+        let [device_id, ip, enabled, until] = cols[..] else {
+            return None;
+        };
+        let until: u64 = until.trim().parse().ok()?;
+        Some(LanOnlyDeviceLock {
+            device_id: (!device_id.is_empty()).then(|| device_id.to_owned())?,
+            ip: ip.parse().ok()?,
+            enabled: match enabled {
+                "1" | "true" => true,
+                "0" | "false" => false,
+                _ => return None,
+            },
+            firmware_window_until_unix: (until > 0).then_some(until),
+        })
     }
 }
 
 /// Render a scoped, atomic `inet kaaval_iot_lock` nftables script for `now_unix`.
 ///
 /// Drops only forwarded traffic from `lan_interface` to `wan_interface` for
-/// devices currently locked (with no active firmware-update window).
+/// locked devices. An active firmware-update window is a set entry that the kernel removes when
+/// the window ends, so the device is locked again even if Kaaval is not running (`NK-1086`).
 pub fn render_lan_only_nft_script(
     lan_interface: &str,
     wan_interface: &str,
@@ -136,43 +142,40 @@ pub fn render_lan_only_nft_script(
 
     let mut blocked_v4: BTreeSet<Ipv4Addr> = BTreeSet::new();
     let mut blocked_v6: BTreeSet<Ipv6Addr> = BTreeSet::new();
-    for lock in locks {
-        if !lock.is_internet_blocked(now_unix) {
-            continue;
-        }
+    let mut window_v4: BTreeMap<Ipv4Addr, Option<u64>> = BTreeMap::new();
+    let mut window_v6: BTreeMap<Ipv6Addr, Option<u64>> = BTreeMap::new();
+    for lock in locks.iter().filter(|lock| lock.enabled) {
+        let window = lock
+            .firmware_window_until_unix
+            .and_then(|until| until.checked_sub(now_unix))
+            .filter(|secs| *secs > 0)
+            .map(|secs| secs.min(MAX_FIRMWARE_WINDOW_SECS));
         match lock.ip {
             IpAddr::V4(v4) => {
                 blocked_v4.insert(v4);
+                window_v4.extend(window.map(|secs| (v4, Some(secs))));
             }
             IpAddr::V6(v6) => {
                 blocked_v6.insert(v6);
+                window_v6.extend(window.map(|secs| (v6, Some(secs))));
             }
         }
     }
 
-    let mut out = String::new();
-    out.push_str(&format!("add table inet {NFT_IOT_LOCK_TABLE}\n"));
-    out.push_str(&format!("flush table inet {NFT_IOT_LOCK_TABLE}\n"));
-    out.push_str(&format!("table inet {NFT_IOT_LOCK_TABLE} {{\n"));
-    out.push_str("    set lan_only_v4 {\n        type ipv4_addr\n");
-    if !blocked_v4.is_empty() {
-        let elems: Vec<String> = blocked_v4.iter().map(ToString::to_string).collect();
-        out.push_str(&format!("        elements = {{ {} }}\n", elems.join(", ")));
-    }
-    out.push_str("    }\n");
-    out.push_str("    set lan_only_v6 {\n        type ipv6_addr\n");
-    if !blocked_v6.is_empty() {
-        let elems: Vec<String> = blocked_v6.iter().map(ToString::to_string).collect();
-        out.push_str(&format!("        elements = {{ {} }}\n", elems.join(", ")));
-    }
-    out.push_str("    }\n");
+    let mut out = replace_table(NFT_IOT_LOCK_TABLE);
+    let blocked_v4 = blocked_v4.into_iter().map(|ip| (ip, None)).collect();
+    push_set(&mut out, "lan_only_v4", "ipv4_addr", &blocked_v4);
+    let blocked_v6 = blocked_v6.into_iter().map(|ip| (ip, None)).collect();
+    push_set(&mut out, "lan_only_v6", "ipv6_addr", &blocked_v6);
+    push_set(&mut out, "update_window_v4", "ipv4_addr", &window_v4);
+    push_set(&mut out, "update_window_v6", "ipv6_addr", &window_v6);
     out.push_str("    chain forward {\n");
     out.push_str("        type filter hook forward priority filter; policy accept;\n");
     out.push_str(&format!(
-        "        iifname \"{lan_interface}\" oifname \"{wan_interface}\" ip saddr @lan_only_v4 drop\n"
+        "        iifname \"{lan_interface}\" oifname \"{wan_interface}\" ip saddr @lan_only_v4 ip saddr != @update_window_v4 drop\n"
     ));
     out.push_str(&format!(
-        "        iifname \"{lan_interface}\" oifname \"{wan_interface}\" ip6 saddr @lan_only_v6 drop\n"
+        "        iifname \"{lan_interface}\" oifname \"{wan_interface}\" ip6 saddr @lan_only_v6 ip6 saddr != @update_window_v6 drop\n"
     ));
     out.push_str("    }\n");
     out.push_str("}\n");
@@ -201,7 +204,9 @@ mod tests {
         let open_script =
             render_lan_only_nft_script("eth1", "eth0", std::slice::from_ref(&lock), t0 + 600)
                 .unwrap();
-        assert!(!open_script.contains("192.0.2.42"));
+        // The kernel ends the window 20 minutes later, at the time Kaaval would.
+        assert!(open_script.contains("192.0.2.42 timeout 1200s"));
+        assert!(open_script.contains("@lan_only_v4 ip saddr != @update_window_v4 drop"));
         assert!(!open_script.contains("hook input"));
 
         // Exact expiry re-locks automatically.
@@ -212,11 +217,12 @@ mod tests {
         let locked_script =
             render_lan_only_nft_script("eth1", "eth0", std::slice::from_ref(&lock), t_exp).unwrap();
         assert!(locked_script.contains("192.0.2.42"));
+        assert!(!locked_script.contains("192.0.2.42 timeout"));
         assert!(locked_script.contains("table inet kaaval_iot_lock"));
 
         // Round-trip TSV persistence.
         let encoded = LanOnlyDeviceLock::serialize_all(std::slice::from_ref(&lock));
-        let decoded = LanOnlyDeviceLock::deserialize_all(&encoded);
+        let decoded = LanOnlyDeviceLock::deserialize_all(&encoded).unwrap();
         assert_eq!(decoded, vec![lock.clone()]);
 
         // Revoking early re-locks immediately.
@@ -227,10 +233,22 @@ mod tests {
     }
 
     #[test]
-    fn malformed_enabled_state_does_not_unlock_device() {
-        let locks = LanOnlyDeviceLock::deserialize_all("cam-1\t192.0.2.42\tinvalid\t0\n");
-        assert_eq!(locks.len(), 1);
-        assert!(locks[0].is_internet_blocked(1000));
+    fn damaged_saved_locks_are_reported_instead_of_unlocking_a_device() {
+        let good = "cam-1\t192.0.2.42\t1\t0\n";
+        for bad in [
+            "cam-2\t192.0.2.43\tinvalid\t0\n",
+            "cam-2\t192.0.2.43\t1\n",
+            "cam-2\t192.0.2\t1\t0\n",
+            "cam-2\t192.0.2.43\t1\tsoon\n",
+            "\t192.0.2.43\t1\t0\n",
+        ] {
+            assert_eq!(
+                LanOnlyDeviceLock::deserialize_all(&format!("{good}{bad}")),
+                Err(FirewallError::CorruptState { line: 2 }),
+                "{bad}"
+            );
+        }
+        assert_eq!(LanOnlyDeviceLock::deserialize_all(good).unwrap().len(), 1);
     }
 
     #[test]

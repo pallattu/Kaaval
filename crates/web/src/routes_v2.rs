@@ -11,7 +11,7 @@ use kaaval_core::{Action, DomainPattern, ProfileId, Rule, RuleId, RuleScope};
 use kaaval_devices::{lookup_vendor, DeviceId, MacAddr};
 use kaaval_policy::groups::BUILTIN_SERVICE_GROUPS;
 use kaaval_policy::ProfilePolicy;
-use kaaval_scheduler::{DaySet, ScheduleRule, TemporaryOverride, TimeWindow};
+use kaaval_scheduler::{DaySet, LocalZone, ScheduleRule, TemporaryOverride, TimeWindow};
 use kaaval_storage::StoredDevice;
 
 use crate::{
@@ -34,6 +34,18 @@ use crate::verify_routes::{
 };
 
 pub const UTC_OFFSET_SETTING: &str = "utc_offset_secs";
+
+/// IANA time zone name. [`UTC_OFFSET_SETTING`] is used when this is missing or empty.
+pub const TIME_ZONE_SETTING: &str = "time_zone";
+
+/// The household's time zone, or the fixed offset an older version stored (`NK-1143`).
+pub(crate) fn load_time_zone(store: &kaaval_storage::Store) -> LocalZone {
+    let setting = |key| store.get_setting(key).ok().flatten();
+    setting(TIME_ZONE_SETTING)
+        .and_then(|name| LocalZone::named(&name))
+        .or_else(|| Some(LocalZone::Fixed(setting(UTC_OFFSET_SETTING)?.parse().ok()?)))
+        .unwrap_or_default()
+}
 pub const ACTIVITY_LOG_SETTING: &str = "activity_log_enabled";
 pub const GLOBAL_PAUSE_SETTING: &str = "filtering_paused_until_unix";
 pub const FAMILY_PAUSE_SETTING: &str = "family_restrictions_paused_until_unix";
@@ -561,54 +573,6 @@ fn format_profile_id_set(set: &std::collections::BTreeSet<ProfileId>) -> String 
         .join(",")
 }
 
-struct TzOption {
-    offset_secs: i32,
-    label: &'static str,
-}
-
-const TIMEZONE_OPTIONS: &[TzOption] = &[
-    TzOption {
-        offset_secs: -8 * 3600,
-        label: "UTC-08:00 (Pacific Standard)",
-    },
-    TzOption {
-        offset_secs: -7 * 3600,
-        label: "UTC-07:00 (Mountain Standard / PDT)",
-    },
-    TzOption {
-        offset_secs: -6 * 3600,
-        label: "UTC-06:00 (Central Standard / MDT)",
-    },
-    TzOption {
-        offset_secs: -5 * 3600,
-        label: "UTC-05:00 (Eastern Standard / CDT)",
-    },
-    TzOption {
-        offset_secs: -4 * 3600,
-        label: "UTC-04:00 (Atlantic / EDT)",
-    },
-    TzOption {
-        offset_secs: 0,
-        label: "UTC+00:00 (UTC / UK GMT)",
-    },
-    TzOption {
-        offset_secs: 3600,
-        label: "UTC+01:00 (Central Europe / BST)",
-    },
-    TzOption {
-        offset_secs: 5 * 3600 + 1800,
-        label: "UTC+05:30 (India Standard)",
-    },
-    TzOption {
-        offset_secs: 8 * 3600,
-        label: "UTC+08:00 (Singapore / AWST)",
-    },
-    TzOption {
-        offset_secs: 10 * 3600,
-        label: "UTC+10:00 (Australia East)",
-    },
-];
-
 struct HomeProfileCard {
     id: String,
     pause_status: Option<String>,
@@ -849,8 +813,8 @@ struct SchedulesTemplate {
     csrf_token: String,
     profile_ids: Vec<String>,
     schedules: Vec<ScheduleRow>,
-    tz_options: &'static [TzOption],
-    current_utc_offset_secs: i32,
+    time_zones: &'static [kaaval_scheduler::TimeZone],
+    zone: LocalZone,
     flash: Option<String>,
     error: Option<String>,
 }
@@ -993,7 +957,7 @@ pub(crate) struct CreateScheduleForm {
 #[derive(serde::Deserialize)]
 pub(crate) struct TimezoneForm {
     csrf_token: String,
-    utc_offset_secs: i32,
+    time_zone: String,
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -1026,7 +990,7 @@ pub(crate) async fn home_page(
         schedules,
         group_count,
         activity_setting_on,
-        utc_offset_secs,
+        zone,
     ) = state
         .store
         .lock()
@@ -1047,12 +1011,7 @@ pub(crate) async fn home_page(
                 .flatten()
                 .map(|v| v != "false")
                 .unwrap_or(true);
-            let tz = s
-                .get_setting(UTC_OFFSET_SETTING)
-                .ok()
-                .flatten()
-                .and_then(|v| v.parse::<i32>().ok())
-                .unwrap_or(0);
+            let tz = load_time_zone(&s);
             (devs, rc, rev, pr, ov, sc, gc, act_on, tz)
         })
         .unwrap_or_else(|_| {
@@ -1065,7 +1024,7 @@ pub(crate) async fn home_page(
                 Vec::new(),
                 0,
                 true,
-                0,
+                LocalZone::default(),
             )
         });
 
@@ -1314,14 +1273,14 @@ pub(crate) async fn home_page(
         .collect();
 
     let global_pause_remaining = load_global_pause_remaining(&state, now_unix);
-    let next_schedule_label = next_schedule_event_label(&schedules, now_unix, utc_offset_secs);
+    let next_schedule_label = next_schedule_event_label(&schedules, now_unix, zone);
     let active_restrictions_count = count_active_restrictions(
         rule_count,
         group_count,
         &schedules,
         global_pause_remaining.is_some(),
         now_unix,
-        utc_offset_secs,
+        zone,
     );
 
     let peer_token_set = std::env::var(crate::peer_api::PEER_TOKEN_ENV)
@@ -1570,12 +1529,12 @@ pub(crate) fn count_active_restrictions(
     schedules: &[kaaval_scheduler::ScheduleRule],
     global_paused: bool,
     now_unix: i64,
-    utc_offset_secs: i32,
+    zone: LocalZone,
 ) -> usize {
     if global_paused {
         return 0;
     }
-    let instant = kaaval_scheduler::local_instant_with_offset(now_unix, utc_offset_secs);
+    let instant = zone.at(now_unix);
     let active_schedules = schedules
         .iter()
         .filter(|s| s.window.is_active(&instant))
@@ -1589,7 +1548,7 @@ pub(crate) fn count_active_restrictions(
 pub(crate) fn next_schedule_event_label(
     schedules: &[kaaval_scheduler::ScheduleRule],
     now_unix: i64,
-    utc_offset_secs: i32,
+    zone: LocalZone,
 ) -> String {
     if schedules.is_empty() {
         return "None scheduled".to_owned();
@@ -1597,7 +1556,7 @@ pub(crate) fn next_schedule_event_label(
     let mut best: Option<(i64, &kaaval_scheduler::ScheduleRule, u16, &'static str)> = None;
     for day_offset in 0..8i64 {
         let probe_unix = now_unix.saturating_add(day_offset * 86_400);
-        let day_instant = kaaval_scheduler::local_instant_with_offset(probe_unix, utc_offset_secs);
+        let day_instant = zone.at(probe_unix);
         let cur_min = i64::from(day_instant.minute_of_day());
         for sched in schedules {
             if sched.window.days.matches(day_instant.weekday) {
@@ -2773,7 +2732,7 @@ fn render_device_detail(
     error: Option<String>,
     status: StatusCode,
 ) -> Response {
-    let (devices, profile_ids, utc_offset_secs) = state
+    let (devices, profile_ids, zone) = state
         .store
         .lock()
         .map(|s| {
@@ -2784,12 +2743,7 @@ fn render_device_detail(
                 .into_iter()
                 .map(|p| p.id.to_string())
                 .collect::<Vec<_>>();
-            let offset = s
-                .get_setting(UTC_OFFSET_SETTING)
-                .ok()
-                .flatten()
-                .and_then(|v| v.parse::<i32>().ok())
-                .unwrap_or(0);
+            let offset = load_time_zone(&s);
             (devs, pids, offset)
         })
         .unwrap_or_default();
@@ -2859,8 +2813,14 @@ fn render_device_detail(
     };
 
     let now_unix = state.wall_clock.unix_secs();
-    let (lan_only_enabled, firmware_window_until) =
+    let (lan_only_enabled, firmware_window_until, lan_only_damaged) =
         load_iot_lan_lock_for(state, &dev.id.to_string());
+    let error = error.or_else(|| {
+        lan_only_damaged.then(|| {
+            "The saved LAN-Only setting of this device is damaged, so it counts as locked. Turn LAN-Only on or off again to repair it."
+                .to_owned()
+        })
+    });
     let now_u64 = now_unix.max(0) as u64;
     let firmware_window_active =
         lan_only_enabled && firmware_window_until.is_some_and(|until| now_u64 < until);
@@ -2910,7 +2870,7 @@ fn render_device_detail(
         .into_iter()
         .take(40)
         .map(|e| ActivityRow {
-            time_label: format_unix_hhmmss(e.timestamp_unix, utc_offset_secs),
+            time_label: format_unix_hhmmss(e.timestamp_unix, zone),
             age_label: format_relative_age(e.timestamp_unix, now_unix),
             client_ip: e.client_ip.to_string(),
             client_mac: dev.mac.map(|m| m.to_string()).unwrap_or_default(),
@@ -3245,8 +3205,26 @@ pub(crate) async fn devices_hygiene_scan_submit(
         ..kaaval_devices::LanHygieneConfig::default()
     };
 
-    let scan_res =
-        tokio::task::spawn_blocking(move || kaaval_devices::scan_lan_hygiene(&cfg, &targets)).await;
+    if state
+        .hygiene_scan_in_progress
+        .swap(true, std::sync::atomic::Ordering::SeqCst)
+    {
+        return render_devices_page(
+            &state,
+            &session,
+            None,
+            Some("A LAN hygiene scan is already running. Wait for it to finish.".to_owned()),
+            StatusCode::CONFLICT,
+        );
+    }
+    let running =
+        crate::endpoint_routes::ClearFlagOnDrop(Arc::clone(&state.hygiene_scan_in_progress));
+    let scan_res = tokio::task::spawn_blocking(move || {
+        // Held by the scan itself, which keeps running if the browser disconnects.
+        let _running = running;
+        kaaval_devices::scan_lan_hygiene(&cfg, &targets)
+    })
+    .await;
     let now_unix = state.wall_clock.unix_secs();
     match scan_res {
         Ok(Ok(findings)) => {
@@ -3289,59 +3267,95 @@ struct StoredIotLock {
     firmware_window_until_unix: Option<u64>,
 }
 
-fn parse_iot_locks(raw: &str) -> Vec<StoredIotLock> {
-    let mut out = Vec::new();
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let cols: Vec<&str> = trimmed.split('\t').collect();
-        if cols.len() != 4 {
-            continue;
-        }
-        let Ok(ip) = cols[1].parse::<IpAddr>() else {
-            continue;
-        };
-        let enabled = cols[2] == "1" || cols[2].eq_ignore_ascii_case("true");
-        let until_raw = cols[3].parse::<u64>().unwrap_or(0);
-        out.push(StoredIotLock {
-            device_id: cols[0].to_owned(),
-            ip,
-            enabled,
-            firmware_window_until_unix: (until_raw > 0).then_some(until_raw),
-        });
-    }
-    out
+/// Saved LAN-Only locks. Damaged rows are kept and count as locked, so damage never unlocks a
+/// device. Saving the setting for that device again repairs its row (`NK-1089`).
+struct StoredIotLocks {
+    locks: Vec<StoredIotLock>,
+    damaged: Vec<String>,
 }
 
-fn serialize_iot_locks(locks: &[StoredIotLock]) -> String {
-    let mut out = String::new();
-    for lock in locks {
-        let until = lock.firmware_window_until_unix.unwrap_or(0);
-        out.push_str(&format!(
-            "{}\t{}\t{}\t{}\n",
-            lock.device_id.replace(['\t', '\n', '\r'], ""),
-            lock.ip,
-            if lock.enabled { "1" } else { "0" },
-            until
-        ));
-    }
-    out
+fn parse_iot_lock_row(line: &str) -> Option<StoredIotLock> {
+    let cols: Vec<&str> = line.split('\t').collect();
+    let [device_id, ip, enabled, until] = cols[..] else {
+        return None;
+    };
+    let until: u64 = until.trim().parse().ok()?;
+    Some(StoredIotLock {
+        device_id: device_id.to_owned(),
+        ip: ip.parse().ok()?,
+        enabled: match enabled {
+            "1" | "true" => true,
+            "0" | "false" => false,
+            _ => return None,
+        },
+        firmware_window_until_unix: (until > 0).then_some(until),
+    })
 }
 
-fn load_iot_lan_lock_for(state: &WebState, device_id: &str) -> (bool, Option<u64>) {
+impl StoredIotLocks {
+    fn parse(raw: &str) -> Self {
+        let (mut locks, mut damaged) = (Vec::new(), Vec::new());
+        for line in raw.lines().filter(|line| !line.trim().is_empty()) {
+            match parse_iot_lock_row(line) {
+                Some(lock) => locks.push(lock),
+                None => damaged.push(line.to_owned()),
+            }
+        }
+        Self { locks, damaged }
+    }
+
+    fn is_damaged(&self, device_id: &str) -> bool {
+        self.damaged
+            .iter()
+            .any(|line| line.split('\t').next() == Some(device_id))
+    }
+
+    /// Replace everything stored for `device_id`.
+    fn set(&mut self, device_id: &str, lock: Option<StoredIotLock>) {
+        self.locks.retain(|l| l.device_id != device_id);
+        self.damaged
+            .retain(|line| line.split('\t').next() != Some(device_id));
+        self.locks.extend(lock);
+    }
+
+    fn serialize(&self) -> String {
+        let mut out = String::new();
+        for lock in &self.locks {
+            out.push_str(&format!(
+                "{}\t{}\t{}\t{}\n",
+                lock.device_id.replace(['\t', '\n', '\r'], ""),
+                lock.ip,
+                if lock.enabled { "1" } else { "0" },
+                lock.firmware_window_until_unix.unwrap_or(0)
+            ));
+        }
+        for line in &self.damaged {
+            out.push_str(line);
+            out.push('\n');
+        }
+        out
+    }
+}
+
+/// Whether the device is locked, when its update window ends, and whether its row is damaged.
+fn load_iot_lan_lock_for(state: &WebState, device_id: &str) -> (bool, Option<u64>, bool) {
     let raw = state
         .store
         .lock()
         .ok()
         .and_then(|s| s.get_setting(IOT_LAN_ONLY_LOCKS_SETTING).ok().flatten())
         .unwrap_or_default();
-    parse_iot_locks(&raw)
+    let stored = StoredIotLocks::parse(&raw);
+    if stored.is_damaged(device_id) {
+        return (true, None, true);
+    }
+    stored
+        .locks
         .into_iter()
         .find(|l| l.device_id == device_id)
-        .map(|l| (l.enabled, l.firmware_window_until_unix))
-        .unwrap_or((false, None))
+        .map_or((false, None, false), |l| {
+            (l.enabled, l.firmware_window_until_unix, false)
+        })
 }
 
 #[derive(serde::Deserialize)]
@@ -3398,17 +3412,15 @@ pub(crate) async fn toggle_device_lan_only_submit(
                 .get_setting(IOT_LAN_ONLY_LOCKS_SETTING)
                 .map_err(|e| e.to_string())?
                 .unwrap_or_default();
-            let mut locks = parse_iot_locks(&raw);
-            locks.retain(|l| l.device_id != id);
-            if enable {
-                locks.push(StoredIotLock {
-                    device_id: id.clone(),
-                    ip: dev.ip,
-                    enabled: true,
-                    firmware_window_until_unix: None,
-                });
-            }
-            s.set_setting(IOT_LAN_ONLY_LOCKS_SETTING, &serialize_iot_locks(&locks))
+            let mut stored = StoredIotLocks::parse(&raw);
+            let lock = enable.then(|| StoredIotLock {
+                device_id: id.clone(),
+                ip: dev.ip,
+                enabled: true,
+                firmware_window_until_unix: None,
+            });
+            stored.set(&id, lock);
+            s.set_setting(IOT_LAN_ONLY_LOCKS_SETTING, &stored.serialize())
                 .map_err(|e| e.to_string())
         });
 
@@ -3482,28 +3494,16 @@ pub(crate) async fn device_firmware_window_submit(
                 .get_setting(IOT_LAN_ONLY_LOCKS_SETTING)
                 .map_err(|e| e.to_string())?
                 .unwrap_or_default();
-            let mut locks = parse_iot_locks(&raw);
-            let mut entry =
-                locks
-                    .iter()
-                    .find(|l| l.device_id == id)
-                    .cloned()
-                    .unwrap_or(StoredIotLock {
-                        device_id: id.clone(),
-                        ip: dev.ip,
-                        enabled: true,
-                        firmware_window_until_unix: None,
-                    });
-            entry.enabled = true;
-            entry.ip = dev.ip;
-            entry.firmware_window_until_unix = if action == "allow" {
-                Some(now_u64.saturating_add(duration_secs))
-            } else {
-                None
+            let mut stored = StoredIotLocks::parse(&raw);
+            let lock = StoredIotLock {
+                device_id: id.clone(),
+                ip: dev.ip,
+                enabled: true,
+                firmware_window_until_unix: (action == "allow")
+                    .then(|| now_u64.saturating_add(duration_secs)),
             };
-            locks.retain(|l| l.device_id != id);
-            locks.push(entry);
-            s.set_setting(IOT_LAN_ONLY_LOCKS_SETTING, &serialize_iot_locks(&locks))
+            stored.set(&id, Some(lock));
+            s.set_setting(IOT_LAN_ONLY_LOCKS_SETTING, &stored.serialize())
                 .map_err(|e| e.to_string())
         });
 
@@ -3626,16 +3626,11 @@ fn render_schedules_page(
     error: Option<String>,
     status: StatusCode,
 ) -> Response {
-    let (profiles, schedules, current_utc_offset_secs) = state
+    let (profiles, schedules, zone) = state
         .store
         .lock()
         .map(|s| {
-            let offset = s
-                .get_setting(UTC_OFFSET_SETTING)
-                .ok()
-                .flatten()
-                .and_then(|v| v.parse::<i32>().ok())
-                .unwrap_or(0);
+            let offset = load_time_zone(&s);
             (
                 s.load_profiles()
                     .unwrap_or_default()
@@ -3683,8 +3678,8 @@ fn render_schedules_page(
             csrf_token: session.csrf_token.clone(),
             profile_ids: profiles,
             schedules: rows,
-            tz_options: TIMEZONE_OPTIONS,
-            current_utc_offset_secs,
+            time_zones: kaaval_scheduler::TIME_ZONES,
+            zone,
             flash,
             error,
         },
@@ -3697,12 +3692,35 @@ pub(crate) async fn timezone_submit(
     headers: HeaderMap,
     Form(form): Form<TimezoneForm>,
 ) -> Response {
-    if let Err(resp) = validate_mutation(&state, &headers, &form.csrf_token) {
-        return resp;
-    }
-    let clamped = form.utc_offset_secs.clamp(-12 * 3600, 14 * 3600);
-    if let Ok(mut store) = state.store.lock() {
-        let _ = store.set_setting(UTC_OFFSET_SETTING, &clamped.to_string());
+    let session = match validate_mutation(&state, &headers, &form.csrf_token) {
+        Ok(session) => session,
+        Err(resp) => return resp,
+    };
+    let Some(zone) = LocalZone::named(&form.time_zone) else {
+        return render_schedules_page(
+            &state,
+            &session,
+            None,
+            Some("Choose a time zone from the list.".to_owned()),
+            StatusCode::BAD_REQUEST,
+        );
+    };
+    // The offset keeps an older version or an older backup computer close to right.
+    let offset = zone.utc_offset_secs(state.wall_clock.unix_secs());
+    let saved = state.store.lock().is_ok_and(|mut store| {
+        store
+            .set_setting(UTC_OFFSET_SETTING, &offset.to_string())
+            .and_then(|()| store.set_setting(TIME_ZONE_SETTING, zone.name().unwrap_or_default()))
+            .is_ok()
+    });
+    if !saved {
+        return render_schedules_page(
+            &state,
+            &session,
+            None,
+            Some("Could not save the time zone.".to_owned()),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        );
     }
     state.sync_live_state();
     Redirect::to("/schedules").into_response()
@@ -4731,8 +4749,8 @@ pub(crate) fn format_relative_age(ts_unix: i64, now_unix: i64) -> String {
     }
 }
 
-fn format_unix_hhmmss(unix_secs: i64, utc_offset_secs: i32) -> String {
-    let local = unix_secs.saturating_add(i64::from(utc_offset_secs));
+fn format_unix_hhmmss(unix_secs: i64, zone: LocalZone) -> String {
+    let local = unix_secs.saturating_add(i64::from(zone.utc_offset_secs(unix_secs)));
     let secs_in_day = local.rem_euclid(86_400);
     let hour = secs_in_day / 3_600;
     let min = (secs_in_day % 3_600) / 60;
@@ -4780,17 +4798,12 @@ fn render_activity_page(
         .unwrap_or_default();
     let total_count = raw_entries.len();
 
-    let (devices, utc_offset_secs) = state
+    let (devices, zone) = state
         .store
         .lock()
         .map(|s| {
             let devs = s.load_devices().unwrap_or_default();
-            let offset = s
-                .get_setting(UTC_OFFSET_SETTING)
-                .ok()
-                .flatten()
-                .and_then(|v| v.parse::<i32>().ok())
-                .unwrap_or(0);
+            let offset = load_time_zone(&s);
             (devs, offset)
         })
         .unwrap_or_default();
@@ -4903,14 +4916,14 @@ fn render_activity_page(
         .saturating_mul(100)
         .checked_div(filtered_total)
         .unwrap_or(0);
-    let grouped_entries = group_activity_by_domain(&filtered, now_unix, utc_offset_secs);
+    let grouped_entries = group_activity_by_domain(&filtered, now_unix, zone);
     let grouped_by_device = group_activity_by_device(
         &filtered,
         &device_names,
         &device_macs,
         self_ip,
         now_unix,
-        utc_offset_secs,
+        zone,
     );
 
     let entries: Vec<ActivityRow> = filtered
@@ -4932,7 +4945,7 @@ fn render_activity_page(
             };
             let client_mac = device_macs.get(&e.client_ip).cloned().unwrap_or_default();
             ActivityRow {
-                time_label: format_unix_hhmmss(e.timestamp_unix, utc_offset_secs),
+                time_label: format_unix_hhmmss(e.timestamp_unix, zone),
                 age_label: format_relative_age(e.timestamp_unix, now_unix),
                 client_ip: e.client_ip.to_string(),
                 client_mac,
@@ -6634,17 +6647,12 @@ pub(crate) async fn alerts_page(
         .as_ref()
         .map(|h| h.activity_log_enabled())
         .unwrap_or_else(|| load_activity_enabled(&state));
-    let (devices, utc_offset_secs) = state
+    let (devices, zone) = state
         .store
         .lock()
         .map(|s| {
             let devs = s.load_devices().unwrap_or_default();
-            let offset = s
-                .get_setting(UTC_OFFSET_SETTING)
-                .ok()
-                .flatten()
-                .and_then(|v| v.parse::<i32>().ok())
-                .unwrap_or(0);
+            let offset = load_time_zone(&s);
             (devs, offset)
         })
         .unwrap_or_default();
@@ -6684,8 +6692,8 @@ pub(crate) async fn alerts_page(
                 action_taken: a.action_taken,
                 recommended_step: a.recommended_step,
                 count: a.count,
-                first_seen_label: format_unix_hhmmss(a.first_seen_unix, utc_offset_secs),
-                last_seen_label: format_unix_hhmmss(a.last_seen_unix, utc_offset_secs),
+                first_seen_label: format_unix_hhmmss(a.first_seen_unix, zone),
+                last_seen_label: format_unix_hhmmss(a.last_seen_unix, zone),
                 last_age_label: format_relative_age(a.last_seen_unix, now_unix),
                 status_key,
                 status_label: a.status.as_str(),
@@ -7125,7 +7133,7 @@ pub(crate) async fn global_pause_submit(
 fn group_activity_by_domain(
     entries: &[kaaval_dns::ActivityEntry],
     now_unix: i64,
-    utc_offset_secs: i32,
+    zone: LocalZone,
 ) -> Vec<GroupedActivityRow> {
     let mut map: std::collections::BTreeMap<String, (usize, usize, i64, String, bool, String)> =
         std::collections::BTreeMap::new();
@@ -7161,7 +7169,7 @@ fn group_activity_by_domain(
                     domain,
                     hit_count,
                     blocked_count,
-                    last_time_label: format_unix_hhmmss(last_ts, utc_offset_secs),
+                    last_time_label: format_unix_hhmmss(last_ts, zone),
                     last_age_label: format_relative_age(last_ts, now_unix),
                     profile_id,
                     is_allow,
@@ -7184,7 +7192,7 @@ fn group_activity_by_device(
     device_macs: &std::collections::BTreeMap<IpAddr, String>,
     self_ip: Option<IpAddr>,
     now_unix: i64,
-    utc_offset_secs: i32,
+    zone: LocalZone,
 ) -> Vec<GroupedDeviceActivityRow> {
     struct Acc {
         allowed: usize,
@@ -7238,7 +7246,7 @@ fn group_activity_by_device(
                 total_count: acc.allowed.saturating_add(acc.blocked),
                 unique_domains,
                 top_domains,
-                last_time_label: format_unix_hhmmss(acc.last_ts, utc_offset_secs),
+                last_time_label: format_unix_hhmmss(acc.last_ts, zone),
                 last_age_label: format_relative_age(acc.last_ts, now_unix),
             }
         })
@@ -7463,23 +7471,48 @@ mod activity_tests {
         ];
         // At 12:00 UTC, 14:30 comes before 22:00; neither window is active yet.
         let noon_utc = 12 * 3_600;
-        assert!(super::next_schedule_event_label(&schedules, noon_utc, 0).contains("14:30"));
+        assert!(
+            super::next_schedule_event_label(&schedules, noon_utc, LocalZone::default())
+                .contains("14:30")
+        );
         assert_eq!(
-            super::count_active_restrictions(2, 1, &schedules, false, noon_utc, 0),
+            super::count_active_restrictions(
+                2,
+                1,
+                &schedules,
+                false,
+                noon_utc,
+                LocalZone::default()
+            ),
             3
         );
         // At 15:00 UTC, the 14:30-16:00 window is active, so its end (16:00) is the next event.
         let three_pm_utc = 15 * 3_600;
         assert_eq!(
-            super::count_active_restrictions(2, 1, &schedules, false, three_pm_utc, 0),
+            super::count_active_restrictions(
+                2,
+                1,
+                &schedules,
+                false,
+                three_pm_utc,
+                LocalZone::default()
+            ),
             4
         );
         assert!(
-            super::next_schedule_event_label(&schedules, three_pm_utc, 0).contains("ends 16:00")
+            super::next_schedule_event_label(&schedules, three_pm_utc, LocalZone::default())
+                .contains("ends 16:00")
         );
         // During global family pause, active family restrictions report 0.
         assert_eq!(
-            super::count_active_restrictions(2, 1, &schedules, true, three_pm_utc, 0),
+            super::count_active_restrictions(
+                2,
+                1,
+                &schedules,
+                true,
+                three_pm_utc,
+                LocalZone::default()
+            ),
             0
         );
         // Overnight schedule end resolves to the next morning (07:00) when evaluated at 23:00.
@@ -7491,8 +7524,21 @@ mod activity_tests {
         }];
         let eleven_pm_utc = 23 * 3_600;
         assert!(
-            super::next_schedule_event_label(&overnight, eleven_pm_utc, 0).contains("ends 07:00")
+            super::next_schedule_event_label(&overnight, eleven_pm_utc, LocalZone::default())
+                .contains("ends 07:00")
         );
+    }
+
+    #[test]
+    fn damaged_lan_only_rows_stay_locked_until_saved_again() {
+        let raw = "cam\t192.0.2.5\t1\t0\ntv\t192.0.2.6\tmaybe\t0\nbulb\t192.0\n";
+        let mut stored = super::StoredIotLocks::parse(raw);
+        assert!(stored.is_damaged("tv") && stored.is_damaged("bulb") && !stored.is_damaged("cam"));
+        // Changing another device keeps them.
+        stored.set("cam", None);
+        assert_eq!(stored.serialize(), "tv\t192.0.2.6\tmaybe\t0\nbulb\t192.0\n");
+        stored.set("tv", None);
+        assert!(!stored.is_damaged("tv"));
     }
 
     #[test]
@@ -7612,7 +7658,7 @@ mod activity_tests {
             &macs,
             Some("192.0.2.20".parse().unwrap()),
             160,
-            0,
+            LocalZone::default(),
         );
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].label, "Kids iPad");
@@ -7657,7 +7703,7 @@ mod activity_tests {
                 mk(1_010, "example.com", Action::Allow),
             ],
             1_060,
-            0,
+            LocalZone::default(),
         );
         assert_eq!(grouped[0].domain, "chatgpt.com");
         assert_eq!(grouped[0].hit_count, 2);

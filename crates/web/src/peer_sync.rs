@@ -375,7 +375,8 @@ const GROUPS_FIELD: &str = "service_groups_tsv";
 const SCHEDULES_FIELD: &str = "schedules_tsv";
 const DEVICES_FIELD: &str = "devices_tsv";
 const UNKNOWN_POLICY_FIELD: &str = "unknown_device_policy";
-const HOUSEHOLD_FIELDS: [&str; 7] = [
+const TIME_ZONE_FIELD: &str = "time_zone";
+const HOUSEHOLD_FIELDS: [&str; 8] = [
     GROUPS_FIELD,
     SCHEDULES_FIELD,
     DEVICES_FIELD,
@@ -383,10 +384,11 @@ const HOUSEHOLD_FIELDS: [&str; 7] = [
     "safe_search",
     "local_rewrites",
     "utc_offset",
+    TIME_ZONE_FIELD,
 ];
 
 /// Snapshot fields that map directly to one stored setting.
-const SETTING_FIELDS: [(&str, &str); 4] = [
+const SETTING_FIELDS: [(&str, &str); 5] = [
     (
         UNKNOWN_POLICY_FIELD,
         crate::routes_v2::UNKNOWN_DEVICE_POLICY_SETTING,
@@ -394,6 +396,7 @@ const SETTING_FIELDS: [(&str, &str); 4] = [
     ("safe_search", crate::routes_v2::SAFE_SEARCH_SETTING),
     ("local_rewrites", crate::routes_v2::LOCAL_REWRITES_SETTING),
     ("utc_offset", crate::routes_v2::UTC_OFFSET_SETTING),
+    (TIME_ZONE_FIELD, crate::routes_v2::TIME_ZONE_SETTING),
 ];
 
 fn action_name(action: Action) -> &'static str {
@@ -872,6 +875,9 @@ pub fn apply_remote_snapshot_to_store(
     for (field, setting) in SETTING_FIELDS {
         if let Some(value) = snapshot.household.get(field) {
             settings.push((setting, value));
+        } else if field == TIME_ZONE_FIELD && snapshot.household.contains_key("utc_offset") {
+            // An older primary sends only its offset, which a zone stored here would override.
+            settings.push((setting, ""));
         }
     }
     // One transaction: a rejected snapshot leaves the last working policy untouched.
@@ -1269,6 +1275,7 @@ K+ths5OUE2iBcKDCct/8bYGdiMd4QogiVGG4LMb+WIxqqlzMV5AVBMOe
             (crate::routes_v2::SAFE_SEARCH_SETTING, "kids"),
             (crate::routes_v2::UNKNOWN_DEVICE_POLICY_SETTING, "block_all"),
             (crate::routes_v2::UTC_OFFSET_SETTING, "-18000"),
+            (crate::routes_v2::TIME_ZONE_SETTING, "America/New_York"),
         ] {
             primary.set_setting(setting, value).unwrap();
         }

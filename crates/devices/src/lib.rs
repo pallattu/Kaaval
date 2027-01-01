@@ -705,6 +705,40 @@ fn sanitize_id_part(raw: &str) -> String {
         .collect()
 }
 
+/// Run `work` on every item with at most `workers` threads, keeping the input order.
+/// An item whose work panicked gives `None`.
+pub(crate) fn parallel_map<T: Sync, R: Send>(
+    items: &[T],
+    workers: usize,
+    work: impl Fn(&T) -> R + Sync,
+) -> Vec<Option<R>> {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let next = AtomicUsize::new(0);
+    let (next, work) = (&next, &work);
+    let mut out: Vec<Option<R>> = items.iter().map(|_| None).collect();
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers.min(items.len()))
+            .map(|_| {
+                scope.spawn(move || {
+                    let mut done = Vec::new();
+                    while let Some((i, item)) = {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        items.get(i).map(|item| (i, item))
+                    } {
+                        done.push((i, catch_unwind(AssertUnwindSafe(|| work(item))).ok()));
+                    }
+                    done
+                })
+            })
+            .collect();
+        for (i, result) in handles.into_iter().filter_map(|h| h.join().ok()).flatten() {
+            out[i] = result;
+        }
+    });
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1178,5 +1212,20 @@ malformed line\n";
             .unwrap();
         assert!(!laptop.can_manage_household);
         assert!(laptop.endpoint_file_scan_capable);
+    }
+
+    #[test]
+    fn parallel_map_keeps_order_and_limits_threads() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (running, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let items: Vec<usize> = (0..40).collect();
+        let out = parallel_map(&items, 4, |&i| {
+            most.fetch_max(running.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            running.fetch_sub(1, Ordering::SeqCst);
+            i * 2
+        });
+        assert_eq!(out, (0..40).map(|i| Some(i * 2)).collect::<Vec<_>>());
+        assert!(most.load(Ordering::SeqCst) <= 4);
     }
 }

@@ -621,6 +621,15 @@ pub(crate) enum ScheduledScanTick {
     Completed { missed_after_sleep: bool },
 }
 
+/// Clears a "running" flag when work ends, even if it panics (`NK-1135`).
+pub(crate) struct ClearFlagOnDrop(pub Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for ClearFlagOnDrop {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// Execute at most one due scheduled endpoint scan (NK-1015).
 /// Uses an explicit clock and battery flag so tests run deterministically without sleeping.
 pub(crate) fn run_scheduled_endpoint_scan_tick(
@@ -654,13 +663,7 @@ pub(crate) fn run_scheduled_endpoint_scan_tick(
     {
         return ScheduledScanTick::AlreadyRunning;
     }
-    struct ScanInProgressGuard<'a>(&'a std::sync::atomic::AtomicBool);
-    impl Drop for ScanInProgressGuard<'_> {
-        fn drop(&mut self) {
-            self.0.store(false, std::sync::atomic::Ordering::SeqCst);
-        }
-    }
-    let _in_progress_guard = ScanInProgressGuard(&state.endpoint_scan_in_progress);
+    let _in_progress_guard = ClearFlagOnDrop(Arc::clone(&state.endpoint_scan_in_progress));
     let Some(defs_path) = endpoint_defs_path(state) else {
         return ScheduledScanTick::DefinitionsMissing;
     };
@@ -753,11 +756,11 @@ pub(crate) async fn endpoint_schedule_submit(
     if !state.is_configured() {
         return Redirect::to("/setup").into_response();
     }
-    let Some(session) = current_session(&state, &headers) else {
+    if current_session(&state, &headers).is_none() {
         return Redirect::to("/login").into_response();
-    };
-    if !crate::constant_time_eq(session.csrf_token.as_bytes(), form.csrf_token.as_bytes()) {
-        return Redirect::to("/endpoint?error=Session+check+failed").into_response();
+    }
+    if let Err(resp) = crate::validate_mutation(&state, &headers, &form.csrf_token) {
+        return resp;
     }
     let enabled = form.enabled == "yes";
     let hours = form.interval_hours.clamp(1, 168);
@@ -792,11 +795,11 @@ pub(crate) async fn endpoint_scan_submit(
     if !state.is_configured() {
         return Redirect::to("/setup").into_response();
     }
-    let Some(session) = current_session(&state, &headers) else {
+    if current_session(&state, &headers).is_none() {
         return Redirect::to("/login").into_response();
-    };
-    if !crate::constant_time_eq(session.csrf_token.as_bytes(), form.csrf_token.as_bytes()) {
-        return Redirect::to("/endpoint?error=Session+check+failed").into_response();
+    }
+    if let Err(resp) = crate::validate_mutation(&state, &headers, &form.csrf_token) {
+        return resp;
     }
     let target = form.path.trim().to_owned();
     if target.is_empty() {
@@ -825,10 +828,8 @@ pub(crate) async fn endpoint_scan_submit(
     state
         .endpoint_scan_cancel
         .store(false, std::sync::atomic::Ordering::Relaxed);
+    let running = ClearFlagOnDrop(Arc::clone(&state.endpoint_scan_in_progress));
     if !std::path::Path::new(&sig_path).is_file() {
-        state
-            .endpoint_scan_in_progress
-            .store(false, std::sync::atomic::Ordering::SeqCst);
         return Redirect::to(
             "/endpoint?error=Scanning+unavailable:+definition+database+file+not+found",
         )
@@ -845,10 +846,10 @@ pub(crate) async fn endpoint_scan_submit(
     let cancel = Arc::clone(&state.endpoint_scan_cancel);
     let progress_arc = Arc::clone(&state.endpoint_scan_progress);
     let summary_arc = Arc::clone(&state.last_endpoint_scan);
-    let running_arc = Arc::clone(&state.endpoint_scan_in_progress);
     let target_bg = target.clone();
 
     tokio::task::spawn_blocking(move || {
+        let _running = running;
         let started = std::time::Instant::now();
         let db = match kaaval_signatures::SignatureDb::load_file(std::path::Path::new(&sig_path)) {
             Ok(db) => db,
@@ -872,7 +873,6 @@ pub(crate) async fn endpoint_scan_submit(
                         status_label: format!("Scanning unavailable: {e}"),
                     });
                 }
-                running_arc.store(false, std::sync::atomic::Ordering::SeqCst);
                 return;
             }
         };
@@ -990,7 +990,6 @@ pub(crate) async fn endpoint_scan_submit(
         if let Ok(mut pg) = progress_arc.lock() {
             *pg = None;
         }
-        running_arc.store(false, std::sync::atomic::Ordering::SeqCst);
     });
 
     Redirect::to(&format!(
@@ -1041,7 +1040,7 @@ fn collect_heuristics_bounded(
             continue;
         }
         seen += 1;
-        let Ok(mut f) = std::fs::File::open(&path) else {
+        let Ok((mut f, _)) = kaaval_signatures::open_regular_file(&path) else {
             continue;
         };
         let mut buf = vec![0u8; sample_bytes];
@@ -1076,11 +1075,11 @@ pub(crate) async fn endpoint_scan_cancel_submit(
     if !state.is_configured() {
         return Redirect::to("/setup").into_response();
     }
-    let Some(session) = current_session(&state, &headers) else {
+    if current_session(&state, &headers).is_none() {
         return Redirect::to("/login").into_response();
-    };
-    if !crate::constant_time_eq(session.csrf_token.as_bytes(), form.csrf_token.as_bytes()) {
-        return Redirect::to("/endpoint?error=Session+check+failed").into_response();
+    }
+    if let Err(resp) = crate::validate_mutation(&state, &headers, &form.csrf_token) {
+        return resp;
     }
     state
         .endpoint_scan_cancel
@@ -1096,11 +1095,11 @@ pub(crate) async fn endpoint_defs_update_submit(
     if !state.is_configured() {
         return Redirect::to("/setup").into_response();
     }
-    let Some(session) = current_session(&state, &headers) else {
+    if current_session(&state, &headers).is_none() {
         return Redirect::to("/login").into_response();
-    };
-    if !crate::constant_time_eq(session.csrf_token.as_bytes(), form.csrf_token.as_bytes()) {
-        return Redirect::to("/endpoint?error=Session+check+failed").into_response();
+    }
+    if let Err(resp) = crate::validate_recent_mutation(&state, &headers, &form.csrf_token) {
+        return resp;
     }
     let Some(active_path) = endpoint_defs_path(&state) else {
         return Redirect::to("/endpoint?error=Local+definition+storage+is+not+configured")
@@ -1356,11 +1355,11 @@ pub(crate) async fn endpoint_defs_check_submit(
     if !state.is_configured() {
         return Redirect::to("/setup").into_response();
     }
-    let Some(session) = current_session(&state, &headers) else {
+    if current_session(&state, &headers).is_none() {
         return Redirect::to("/login").into_response();
-    };
-    if !crate::constant_time_eq(session.csrf_token.as_bytes(), form.csrf_token.as_bytes()) {
-        return Redirect::to("/endpoint?error=Session+check+failed").into_response();
+    }
+    if let Err(resp) = crate::validate_mutation(&state, &headers, &form.csrf_token) {
+        return resp;
     }
     let result = sync_definitions_from_manifest(&state, DEFAULT_DEFS_MANIFEST_URL, None).await;
     defs_sync_response(result)
@@ -1402,11 +1401,11 @@ pub(crate) async fn endpoint_defs_remote_submit(
     if !state.is_configured() {
         return Redirect::to("/setup").into_response();
     }
-    let Some(session) = current_session(&state, &headers) else {
+    if current_session(&state, &headers).is_none() {
         return Redirect::to("/login").into_response();
-    };
-    if !crate::constant_time_eq(session.csrf_token.as_bytes(), form.csrf_token.as_bytes()) {
-        return Redirect::to("/endpoint?error=Session+check+failed").into_response();
+    }
+    if let Err(resp) = crate::validate_recent_mutation(&state, &headers, &form.csrf_token) {
+        return resp;
     }
     let ca_path = Some(form.ca_path.trim())
         .filter(|path| !path.is_empty())
@@ -1422,11 +1421,11 @@ pub(crate) async fn endpoint_defs_rollback_submit(
     if !state.is_configured() {
         return Redirect::to("/setup").into_response();
     }
-    let Some(session) = current_session(&state, &headers) else {
+    if current_session(&state, &headers).is_none() {
         return Redirect::to("/login").into_response();
-    };
-    if !crate::constant_time_eq(session.csrf_token.as_bytes(), form.csrf_token.as_bytes()) {
-        return Redirect::to("/endpoint?error=Session+check+failed").into_response();
+    }
+    if let Err(resp) = crate::validate_recent_mutation(&state, &headers, &form.csrf_token) {
+        return resp;
     }
     let Some(active_path) = endpoint_defs_path(&state) else {
         return Redirect::to("/endpoint?error=Local+definition+storage+is+not+configured")
@@ -1456,11 +1455,11 @@ pub(crate) async fn endpoint_quarantine_isolate_submit(
     if !state.is_configured() {
         return Redirect::to("/setup").into_response();
     }
-    let Some(session) = current_session(&state, &headers) else {
+    if current_session(&state, &headers).is_none() {
         return Redirect::to("/login").into_response();
-    };
-    if !crate::constant_time_eq(session.csrf_token.as_bytes(), form.csrf_token.as_bytes()) {
-        return Redirect::to("/endpoint?error=Session+check+failed").into_response();
+    }
+    if let Err(resp) = crate::validate_recent_mutation(&state, &headers, &form.csrf_token) {
+        return resp;
     }
     if form.confirm != "yes" {
         return Redirect::to("/endpoint?error=Confirm+before+moving+a+file+to+quarantine")
@@ -1501,11 +1500,11 @@ pub(crate) async fn endpoint_quarantine_restore_submit(
     if !state.is_configured() {
         return Redirect::to("/setup").into_response();
     }
-    let Some(session) = current_session(&state, &headers) else {
+    if current_session(&state, &headers).is_none() {
         return Redirect::to("/login").into_response();
-    };
-    if !crate::constant_time_eq(session.csrf_token.as_bytes(), form.csrf_token.as_bytes()) {
-        return Redirect::to("/endpoint?error=Session+check+failed").into_response();
+    }
+    if let Err(resp) = crate::validate_recent_mutation(&state, &headers, &form.csrf_token) {
+        return resp;
     }
     if form.confirm != "yes" {
         return Redirect::to("/endpoint?error=Confirm+before+restoring+a+quarantined+file")
@@ -1542,11 +1541,11 @@ pub(crate) async fn endpoint_quarantine_delete_submit(
     if !state.is_configured() {
         return Redirect::to("/setup").into_response();
     }
-    let Some(session) = current_session(&state, &headers) else {
+    if current_session(&state, &headers).is_none() {
         return Redirect::to("/login").into_response();
-    };
-    if !crate::constant_time_eq(session.csrf_token.as_bytes(), form.csrf_token.as_bytes()) {
-        return Redirect::to("/endpoint?error=Session+check+failed").into_response();
+    }
+    if let Err(resp) = crate::validate_recent_mutation(&state, &headers, &form.csrf_token) {
+        return resp;
     }
     if form.confirm != "yes" {
         return Redirect::to(

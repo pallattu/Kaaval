@@ -44,20 +44,44 @@ pub(crate) struct MobilePauseForm {
     minutes: i64,
 }
 
-pub(crate) fn load_pairing_registry(state: &WebState) -> AdminPairingRegistry {
-    state
-        .store
-        .lock()
+fn read_pairing_registry(store: &kaaval_storage::Store) -> AdminPairingRegistry {
+    store
+        .get_setting(PAIRED_ADMINS_SETTING)
         .ok()
-        .and_then(|s| s.get_setting(PAIRED_ADMINS_SETTING).ok().flatten())
+        .flatten()
         .map(|raw| AdminPairingRegistry::deserialize(&raw))
         .unwrap_or_default()
 }
 
+pub(crate) fn load_pairing_registry(state: &WebState) -> AdminPairingRegistry {
+    state
+        .store
+        .lock()
+        .map(|store| read_pairing_registry(&store))
+        .unwrap_or_default()
+}
+
+/// Change the registry while holding the store lock, so a code cannot be redeemed twice and a
+/// revocation cannot be undone (`NK-1134`). Fails if the change could not be saved.
+pub(crate) fn update_pairing_registry<R>(
+    state: &WebState,
+    change: impl FnOnce(&mut AdminPairingRegistry) -> R,
+) -> Result<R, String> {
+    let mut store = state.store.lock().map_err(|_| "Store lock poisoned.")?;
+    let mut reg = read_pairing_registry(&store);
+    let result = change(&mut reg);
+    store
+        .set_setting(PAIRED_ADMINS_SETTING, &reg.serialize())
+        .map_err(|e| e.to_string())?;
+    Ok(result)
+}
+
+#[cfg(test)]
 pub(crate) fn save_pairing_registry(state: &WebState, reg: &AdminPairingRegistry) {
-    if let Ok(mut store) = state.store.lock() {
-        let _ = store.set_setting(PAIRED_ADMINS_SETTING, &reg.serialize());
-    }
+    let mut store = state.store.lock().unwrap();
+    store
+        .set_setting(PAIRED_ADMINS_SETTING, &reg.serialize())
+        .unwrap();
 }
 
 /// Active LAN TLS certificate SHA-256 fingerprint, when TLS is configured.
@@ -94,9 +118,10 @@ pub(crate) fn issue_mobile_pairing_qr(state: &WebState, request_host: &str) -> I
     let host_id = NodeId::new(&state.node_id).unwrap_or_else(|| NodeId::new("kaaval").unwrap());
     let stored_fp = host_fp.as_deref().unwrap_or("no-tls");
 
-    let mut reg = load_pairing_registry(state);
-    reg.issue_invite(&code, host_id, stored_fp, now_unix, MOBILE_PAIRING_TTL_SECS);
-    save_pairing_registry(state, &reg);
+    // A code that could not be saved is never accepted, so showing it is harmless.
+    let _ = update_pairing_registry(state, |reg| {
+        reg.issue_invite(&code, host_id, stored_fp, now_unix, MOBILE_PAIRING_TTL_SECS);
+    });
 
     let (pairing_uri, qr_svg) = match host_fp.as_deref() {
         Some(fp) => match build_pairing_uri(trimmed_host, fp, &code) {
@@ -186,18 +211,27 @@ pub(crate) async fn pair_redeem_handler(
     let raw_token = random_token_hex();
     let token_hash = hash_session_token(&raw_token);
     let now_unix = state.wall_clock.unix_secs().max(0) as u64;
-    let mut reg = load_pairing_registry(&state);
-
-    match reg.redeem_pending_invite(
-        form.code.trim(),
-        form.host_fingerprint.trim(),
-        PairingClaim {
-            device_id: device_id.to_owned(),
-            label: label.to_owned(),
-            credential_fingerprint: token_hash,
-        },
-        now_unix,
-    ) {
+    // Failed attempts are saved too, because repeated ones cancel pending codes.
+    let redeemed = update_pairing_registry(&state, |reg| {
+        reg.redeem_pending_invite(
+            form.code.trim(),
+            form.host_fingerprint.trim(),
+            PairingClaim {
+                device_id: device_id.to_owned(),
+                label: label.to_owned(),
+                credential_fingerprint: token_hash,
+            },
+            now_unix,
+        )
+        .cloned()
+    });
+    let Ok(redeemed) = redeemed else {
+        return json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "{\"error\":\"pairing_not_saved\"}".to_owned(),
+        );
+    };
+    match redeemed {
         Ok(dev) => {
             let body = format!(
                 "{{\"device_id\":\"{}\",\"label\":\"{}\",\"token\":\"{}\",\"enrolled_as_resolver\":{}}}",
@@ -206,12 +240,9 @@ pub(crate) async fn pair_redeem_handler(
                 json_escape(&raw_token),
                 dev.enrolled_as_resolver,
             );
-            save_pairing_registry(&state, &reg);
             json_response(StatusCode::OK, body)
         }
         Err(err) => {
-            // Persist incremented failed_attempts and any burned invitations.
-            save_pairing_registry(&state, &reg);
             let (status, code) = match err {
                 ClusterError::InvalidPairingCode => (StatusCode::FORBIDDEN, "invalid_code"),
                 ClusterError::PairingCodeExpired => (StatusCode::FORBIDDEN, "expired_code"),

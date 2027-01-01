@@ -529,21 +529,17 @@ fn probe_subnet_tcp(
 }
 
 fn enrich_mdns_names(devices: &mut [DiscoveredDevice]) {
+    const LOOKUP_WORKERS: usize = 16;
     let ips: Vec<IpAddr> = devices.iter().map(|d| d.ip).collect();
-    let handles: Vec<_> = ips
-        .into_iter()
-        .map(|ip| {
-            thread::spawn(move || {
-                let direct = match ip {
-                    IpAddr::V4(v4) => mdns_ptr_lookup(v4),
-                    IpAddr::V6(_) => None,
-                };
-                direct.or_else(|| os_hostname_lookup(ip))
-            })
-        })
-        .collect();
-    for (dev, handle) in devices.iter_mut().zip(handles) {
-        if let Ok(Some(hostname)) = handle.join() {
+    let names = crate::parallel_map(&ips, LOOKUP_WORKERS, |&ip| {
+        let direct = match ip {
+            IpAddr::V4(v4) => mdns_ptr_lookup(v4),
+            IpAddr::V6(_) => None,
+        };
+        direct.or_else(|| os_hostname_lookup(ip))
+    });
+    for (dev, name) in devices.iter_mut().zip(names) {
+        if let Some(Some(hostname)) = name {
             let clean = hostname
                 .trim_end_matches('.')
                 .trim_end_matches(".local")

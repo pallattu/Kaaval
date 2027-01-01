@@ -7,7 +7,7 @@
 use std::fmt;
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const MAX_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_TARGETS_LIMIT: usize = 256;
@@ -15,7 +15,12 @@ const MAX_BANNER_BYTES: usize = 256;
 const MAX_HTTP_HEAD_BYTES: usize = 1024;
 const MAX_UPNP_DESC_BYTES: usize = 2048;
 
-pub const DEFAULT_HYGIENE_PORTS: &[u16] = &[23, 80, 445, 554, 1883, 5000, 8000, 49152];
+pub const DEFAULT_HYGIENE_PORTS: &[u16] = &[
+    23, 80, 445, 554, 1234, 1883, 2375, 3000, 5000, 8000, 8123, 8188, 11434, 49152,
+];
+
+/// Targets probed at once. Every probe has its own time limit, so this bounds the whole scan.
+const SCAN_WORKERS: usize = 8;
 
 /// Well-known Smart-TV and IoT telemetry / Automatic Content Recognition (ACR)
 /// domain suffixes used for per-device outbound "phone-home" visibility (`NK-1064`).
@@ -202,12 +207,20 @@ pub struct HygieneFinding {
 pub enum HygieneError {
     OptInRequired,
     PublicAddressDisallowed(IpAddr),
-    TooManyTargets { count: usize, max: usize },
+    TooManyTargets {
+        count: usize,
+        max: usize,
+    },
+    /// A check crashed, so a device without findings may not be clean.
+    Incomplete,
 }
 
 impl fmt::Display for HygieneError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Incomplete => {
+                f.write_str("a check failed unexpectedly, so the results are incomplete")
+            }
             Self::OptInRequired => {
                 f.write_str("LAN hygiene scanning is opt-in and disabled by default")
             }
@@ -268,20 +281,17 @@ pub fn scan_lan_hygiene(
         }
     }
 
-    let mut findings = Vec::new();
-    for target in targets {
+    let results = crate::parallel_map(targets, SCAN_WORKERS, |target| {
         let probes: Vec<PortProbe> = target
             .ports
             .iter()
             .filter_map(|&port| ProbeRole::for_port(port).map(|role| PortProbe { port, role }))
             .collect();
-        findings.extend(probe_target_with_roles(
-            config,
-            target.ip,
-            &target.label,
-            target.is_router,
-            &probes,
-        )?);
+        probe_target_with_roles(config, target.ip, &target.label, target.is_router, &probes)
+    });
+    let mut findings = Vec::new();
+    for result in results {
+        findings.extend(result.ok_or(HygieneError::Incomplete)??);
     }
     Ok(findings)
 }
@@ -575,7 +585,7 @@ fn probe_http_admin(
         return None;
     }
     let mut buf = vec![0u8; MAX_HTTP_HEAD_BYTES];
-    let n = read_bounded(&mut stream, &mut buf);
+    let n = read_bounded(&mut stream, &mut buf, read_timeout);
     if n == 0 {
         return None;
     }
@@ -611,7 +621,7 @@ fn probe_upnp_igd(
         return false;
     }
     let mut buf = vec![0u8; MAX_UPNP_DESC_BYTES];
-    let n = read_bounded(&mut stream, &mut buf);
+    let n = read_bounded(&mut stream, &mut buf, read_timeout);
     if n == 0 {
         return false;
     }
@@ -631,7 +641,7 @@ fn probe_rtsp(addr: SocketAddr, connect_timeout: Duration, read_timeout: Duratio
         return false;
     }
     let mut buf = [0u8; MAX_BANNER_BYTES];
-    let n = read_bounded(&mut stream, &mut buf);
+    let n = read_bounded(&mut stream, &mut buf, read_timeout);
     if n == 0 {
         return false;
     }
@@ -656,7 +666,7 @@ fn probe_onvif(
         return false;
     }
     let mut buf = vec![0u8; MAX_HTTP_HEAD_BYTES];
-    let n = read_bounded(&mut stream, &mut buf);
+    let n = read_bounded(&mut stream, &mut buf, read_timeout);
     if n == 0 {
         return false;
     }
@@ -712,9 +722,16 @@ fn probe_http_unauth_ok(
     matches!(parse_http_status(&head), Some(200))
 }
 
-fn read_bounded(stream: &mut TcpStream, buf: &mut [u8]) -> usize {
+/// Read until `buf` is full, the peer closes or `limit` passes in total, so a device that sends
+/// one byte at a time cannot hold up the scan.
+fn read_bounded(stream: &mut TcpStream, buf: &mut [u8], limit: Duration) -> usize {
+    let deadline = Instant::now() + limit;
     let mut total = 0usize;
     while total < buf.len() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || stream.set_read_timeout(Some(left)).is_err() {
+            break;
+        }
         match stream.read(&mut buf[total..]) {
             Ok(0) => break,
             Ok(n) => total += n,
@@ -1036,5 +1053,36 @@ mod tests {
                 && f.detail.contains("ComfyUI")
         }));
         assert!(!findings.iter().any(|f| f.port == Some(ha_auth)));
+    }
+
+    #[test]
+    fn default_ports_cover_every_probe() {
+        let target = HygieneTarget::new("192.168.1.5".parse().unwrap(), "Server", false);
+        for port in [1234, 2375, 3000, 8123, 8188, 11434] {
+            assert!(target.ports.contains(&port), "{port}");
+        }
+        assert!(target
+            .ports
+            .iter()
+            .all(|p| ProbeRole::for_port(*p).is_some()));
+    }
+
+    #[test]
+    fn a_device_that_drips_bytes_cannot_stall_a_probe() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let drip = std::thread::spawn(move || {
+            let (mut peer, _) = listener.accept().unwrap();
+            while peer.write_all(b"x").is_ok() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let mut stream = TcpStream::connect(addr).unwrap();
+        let started = Instant::now();
+        let n = read_bounded(&mut stream, &mut [0u8; 1024], Duration::from_millis(200));
+        assert!(n > 0 && n < 1024);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        drop(stream);
+        drip.join().unwrap();
     }
 }

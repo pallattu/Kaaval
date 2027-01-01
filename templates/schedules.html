@@ -20,10 +20,13 @@
   <form class="inline-row" method="post" action="/schedules/timezone" aria-labelledby="tz-heading">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <div class="field">
-      <label for="utc_offset_secs">Local time zone offset</label>
-      <select id="utc_offset_secs" name="utc_offset_secs">
-        {% for opt in tz_options %}
-        <option value="{{ opt.offset_secs }}"{% if opt.offset_secs == current_utc_offset_secs %} selected{% endif %}>{{ opt.label }}</option>
+      <label for="time_zone">Time zone (daylight saving is automatic)</label>
+      <select id="time_zone" name="time_zone" required>
+        {% if zone.name().is_none() %}
+        <option value="" selected>Choose your time zone</option>
+        {% endif %}
+        {% for tz in time_zones %}
+        <option value="{{ tz.name }}"{% if zone.name() == Some(tz.name) %} selected{% endif %}>{{ tz.label }} ({{ tz.name }})</option>
         {% endfor %}
       </select>
     </div>

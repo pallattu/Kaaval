@@ -1,6 +1,6 @@
 //! Bounded TTL-aware DNS record cache with an injectable clock.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
 use hickory_proto::rr::{DNSClass, Record, RecordType};
@@ -38,6 +38,8 @@ struct CacheEntry {
     inserted_at: Instant,
     expires_at: Instant,
     original_ttl: u32,
+    /// Insertion number, which identifies the entry in both indexes.
+    seq: u64,
 }
 
 /// Bounded in-memory DNS response cache that respects record TTLs.
@@ -45,7 +47,10 @@ pub struct DnsCache {
     max_entries: usize,
     max_ttl: Duration,
     entries: HashMap<CacheKey, CacheEntry>,
-    order: VecDeque<CacheKey>,
+    /// Keys in insertion order, and the same entries by expiry, so eviction needs no scan.
+    order: BTreeMap<u64, CacheKey>,
+    by_expiry: BTreeSet<(Instant, u64)>,
+    next_seq: u64,
 }
 
 impl DnsCache {
@@ -54,7 +59,9 @@ impl DnsCache {
             max_entries,
             max_ttl,
             entries: HashMap::new(),
-            order: VecDeque::new(),
+            order: BTreeMap::new(),
+            by_expiry: BTreeSet::new(),
+            next_seq: 0,
         }
     }
 
@@ -65,8 +72,7 @@ impl DnsCache {
         }
         let expired = now >= self.entries.get(key)?.expires_at;
         if expired {
-            self.entries.remove(key);
-            self.order.retain(|k| k != key);
+            self.remove(key);
             return None;
         }
 
@@ -76,8 +82,7 @@ impl DnsCache {
             .original_ttl
             .saturating_sub(elapsed.as_secs().min(u64::from(u32::MAX)) as u32);
         if remaining_secs == 0 {
-            self.entries.remove(key);
-            self.order.retain(|k| k != key);
+            self.remove(key);
             return None;
         }
 
@@ -114,20 +119,24 @@ impl DnsCache {
             return;
         }
 
-        if self.entries.contains_key(&key) {
-            self.order.retain(|k| k != &key);
-        } else if self.entries.len() >= self.max_entries {
+        self.remove(&key);
+        if self.entries.len() >= self.max_entries {
             self.evict_one(now);
         }
 
-        self.order.push_back(key.clone());
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        let expires_at = now + Duration::from_secs(u64::from(capped_secs));
+        self.order.insert(seq, key.clone());
+        self.by_expiry.insert((expires_at, seq));
         self.entries.insert(
             key,
             CacheEntry {
                 answers,
                 inserted_at: now,
-                expires_at: now + Duration::from_secs(u64::from(capped_secs)),
+                expires_at,
                 original_ttl: capped_secs,
+                seq,
             },
         );
     }
@@ -143,22 +152,42 @@ impl DnsCache {
     pub fn clear(&mut self) {
         self.entries.clear();
         self.order.clear();
+        self.by_expiry.clear();
     }
 
+    fn remove(&mut self, key: &CacheKey) {
+        if let Some(entry) = self.entries.remove(key) {
+            self.order.remove(&entry.seq);
+            self.by_expiry.remove(&(entry.expires_at, entry.seq));
+        }
+    }
+
+    /// Drop an expired entry if there is one, or else the oldest.
     fn evict_one(&mut self, now: Instant) {
-        let mut expired_key = None;
-        for key in &self.order {
-            if let Some(entry) = self.entries.get(key) {
-                if now >= entry.expires_at {
-                    expired_key = Some(key.clone());
-                    break;
-                }
-            }
-        }
-        let target = expired_key.or_else(|| self.order.front().cloned());
+        let expired = self
+            .by_expiry
+            .first()
+            .filter(|(expires_at, _)| now >= *expires_at)
+            .and_then(|(_, seq)| self.order.get(seq));
+        let target = expired.or_else(|| self.order.values().next()).cloned();
         if let Some(key) = target {
-            self.entries.remove(&key);
-            self.order.retain(|k| k != &key);
+            self.remove(&key);
         }
+    }
+}
+
+/// Make room in a full per-client map by dropping the eighth of it seen longest ago. Dropping
+/// several at once keeps the average cost per new client constant.
+pub(crate) fn evict_oldest<K: Ord + Clone, V, T: Ord + Copy>(
+    map: &mut BTreeMap<K, V>,
+    age: impl Fn(&V) -> T,
+) {
+    let mut ages: Vec<(T, K)> = map.iter().map(|(k, v)| (age(v), k.clone())).collect();
+    let count = (ages.len() / 8).max(1);
+    if count < ages.len() {
+        ages.select_nth_unstable(count - 1);
+    }
+    for (_, key) in ages.into_iter().take(count) {
+        map.remove(&key);
     }
 }

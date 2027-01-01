@@ -164,6 +164,14 @@ pub enum FirewallError {
     InvalidPort(u16),
     ExecutorFailed(String),
     HealthCheckFailed,
+    /// The previous rules could not be restored, so the active rules are unknown.
+    RecoveryFailed(String),
+    /// Saved state could not be read. `line` counts from 1.
+    CorruptState {
+        line: usize,
+    },
+    /// State could not be read from or written to disk.
+    StateFile(String),
 }
 
 impl fmt::Display for FirewallError {
@@ -175,6 +183,14 @@ impl fmt::Display for FirewallError {
             Self::HealthCheckFailed => {
                 f.write_str("post-change health check failed; previous ruleset restored")
             }
+            Self::RecoveryFailed(msg) => write!(
+                f,
+                "restoring the previous firewall rules failed, so the active rules are unknown: {msg}"
+            ),
+            Self::CorruptState { line } => {
+                write!(f, "saved firewall state is damaged at line {line}")
+            }
+            Self::StateFile(msg) => write!(f, "firewall state file: {msg}"),
         }
     }
 }
