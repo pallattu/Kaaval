@@ -5225,9 +5225,13 @@ pub(crate) fn collect_security_snapshot(
                 ListCategory::AdultContent | ListCategory::Educational => None,
             };
             if let Some(cat) = threat_cat {
-                for d in active.domains() {
-                    if active.matches(d) {
-                        snap.insert_threat(d, cat, list_id.clone(), active.metadata.version);
+                let covers_subdomains = crate::feed_catalog::list_covers_subdomains(list_id);
+                let version = active.metadata.version;
+                for d in active.domains().iter().filter(|d| active.matches(d)) {
+                    if covers_subdomains {
+                        snap.insert_threat_with_subdomains(d, cat, list_id.clone(), version);
+                    } else {
+                        snap.insert_threat(d, cat, list_id.clone(), version);
                     }
                 }
             }
@@ -5336,7 +5340,7 @@ fn render_lists_page(
                 let snap = collect_security_snapshot(&map, &raw_exceptions);
                 match snap.threat_for(&d) {
                     Some(m) => Some(format!(
-                        "Impact preview: '{}' currently matches {} (source '{}', rev {}). Adding an exception relaxes only this exact domain until expiry. If an upstream filtering DNS provider still blocks it, this exception cannot unblock it.",
+                        "Impact preview: '{}' currently matches {} (source '{}', rev {}). Adding an exception relaxes this domain, and any subdomains blocked with it, until expiry. If an upstream filtering DNS provider still blocks it, this exception cannot unblock it.",
                         d.as_str(),
                         m.category,
                         m.source,
@@ -5533,13 +5537,13 @@ pub(crate) async fn toggle_catalog_pack_submit(
         );
     };
     let enable = matches!(form.enabled.trim(), "true" | "1" | "on");
-    if let (true, Some(reason)) = (enable, pack.unavailable) {
+    if let (true, Some(message)) = (enable, pack.enable_error()) {
         return render_lists_page(
             &state,
             &session,
             "",
             None,
-            Some(format!("'{}' is unavailable. {reason}", pack.display_name)),
+            Some(message),
             StatusCode::CONFLICT,
         );
     }

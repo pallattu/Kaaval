@@ -339,12 +339,12 @@ pub fn deserialize_feed_sources(raw: &str) -> Vec<ThreatFeedSource> {
         let token_env = (parts.len() == 14)
             .then(|| unescape_field(parts[13]))
             .filter(|v| !v.is_empty());
-        out.push(ThreatFeedSource {
+        out.push(crate::feed_catalog::migrate_saved_feed(ThreatFeedSource {
             id: unescape_field(parts[0]),
             display_name: unescape_field(parts[1]),
             category,
             license: unescape_field(parts[3]),
-            url: crate::feed_catalog::current_feed_url(&unescape_field(parts[4])).to_owned(),
+            url: unescape_field(parts[4]),
             expected_sha256: (!sha.is_empty()).then_some(sha),
             refresh_interval_secs,
             max_age_secs,
@@ -354,7 +354,7 @@ pub fn deserialize_feed_sources(raw: &str) -> Vec<ThreatFeedSource> {
             last_error: (!err.is_empty()).then_some(err),
             ca_cert_path: ca_cert,
             bearer_token_env: token_env,
-        });
+        }));
     }
     out
 }

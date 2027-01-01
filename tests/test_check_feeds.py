@@ -19,7 +19,10 @@ class CheckFeedsTests(unittest.TestCase):
         packs = check_feeds.parse_catalog(source)
         self.assertEqual(len(packs), source.count("    CuratedPack {\n"))
         self.assertTrue(all(p["url"].startswith("https://") for p in packs))
-        self.assertIn("malware-urlhaus", [p["id"] for p in packs if not p["available"]])
+        self.assertTrue(all(p["available"] for p in packs))
+        withdrawn = source.replace("unavailable: None", 'unavailable: Some("closed")', 1)
+        flags = [p["available"] for p in check_feeds.parse_catalog(withdrawn)]
+        self.assertEqual(flags, [False] + [True] * (len(packs) - 1))
 
     def test_counts_domains_but_not_error_pages(self) -> None:
         text = "# note\n0.0.0.0 ads.example\nunder_score.example\n0.0.0.0 0.0.0.0\n\n"

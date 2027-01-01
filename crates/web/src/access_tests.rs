@@ -449,17 +449,33 @@ async fn a_saved_change_that_cannot_be_loaded_is_reported() {
     assert!(!home.contains("Recent changes are not active."));
 }
 
-#[tokio::test]
-async fn a_withdrawn_protection_pack_cannot_be_enabled() {
-    let clock = TestClock::new();
-    let (state, addr) = serve(Store::open_in_memory().unwrap(), &clock).await;
-    state.reset_admin_password(PASSWORD).unwrap();
-    let sess = login(addr).await;
-    let form = format!(
-        "csrf_token={}&id=malware-urlhaus&enabled=true",
-        stored_csrf(&state)
-    );
-    let resp = request(addr, "POST", "/lists/catalog/toggle", &sess, &form).await;
-    assert_eq!(status(&resp), "409", "{resp}");
-    assert!(resp.contains("Unavailable"));
+#[test]
+fn the_malware_pack_blocks_subdomains_of_listed_names() {
+    use kaaval_policy::lists::{ListCategory, ListMetadata, ManagedList, ValidatedList};
+    let list = |id: &str, domains: &str| {
+        let metadata = ListMetadata {
+            id: id.to_owned(),
+            category: ListCategory::Malware,
+            source_name: "fixture".to_owned(),
+            license: "CC0-1.0".to_owned(),
+            version: 1,
+            updated_at_unix: 0,
+            max_age_secs: 60,
+        };
+        let mut managed = ManagedList::default();
+        managed.apply(ValidatedList::parse(metadata, domains, []).unwrap());
+        (id.to_owned(), managed)
+    };
+    let lists = [
+        list("malware-urlhaus", "wide.example\n"),
+        list("my-own-feed", "exact.example\n"),
+    ]
+    .into();
+    let snap = crate::routes_v2::collect_security_snapshot(&lists, &[]);
+    let blocked = |raw: &str| {
+        snap.evaluate(&kaaval_core::DomainName::parse(raw).unwrap(), 0)
+            .is_some()
+    };
+    assert!(blocked("wide.example") && blocked("www.wide.example"));
+    assert!(blocked("exact.example") && !blocked("www.exact.example"));
 }

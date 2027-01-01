@@ -16,11 +16,19 @@ pub struct CuratedPack {
     pub url: &'static str,
     pub min_domains: usize,
     pub recommended: bool,
+    /// True when the publisher leaves subdomains out of the list because blocking them is implied.
+    pub covers_subdomains: bool,
     /// Why the pack cannot be downloaded right now, if its publisher withdrew the feed.
     pub unavailable: Option<&'static str>,
 }
 
 impl CuratedPack {
+    /// Message shown when someone tries to enable a pack whose publisher withdrew it.
+    pub fn enable_error(&self) -> Option<String> {
+        self.unavailable
+            .map(|reason| format!("'{}' is unavailable. {reason}", self.display_name))
+    }
+
     /// Convert this catalog entry into an enabled [`ThreatFeedSource`].
     pub fn to_feed_source(self, ca_cert_path: Option<String>) -> ThreatFeedSource {
         ThreatFeedSource {
@@ -45,17 +53,17 @@ impl CuratedPack {
 /// Built-in curated catalog of open-licensed public blocklists.
 pub const CURATED_PROTECTION_PACKS: &[CuratedPack] = &[
     CuratedPack {
+        // The ID predates the switch from URLhaus. Saved settings and lists use it, so it stays.
         id: "malware-urlhaus",
         display_name: "Malware & Ransomware Shield",
-        description: "Blocks active malware downloads and ransomware hosts (URLhaus by abuse.ch).",
+        description: "Blocks sites linked to malware, phishing, and scams (HaGeZi Threat Intelligence Feeds, mini).",
         category: ListCategory::Malware,
-        license: "abuse.ch Terms of Use",
-        url: "https://urlhaus.abuse.ch/downloads/hostfile/",
-        min_domains: 10,
+        license: "GPL-3.0",
+        url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/tif.mini-onlydomains.txt",
+        min_domains: 10_000,
         recommended: true,
-        unavailable: Some(
-            "abuse.ch now requires an account for this data, and its terms do not allow repackaged copies.",
-        ),
+        covers_subdomains: true,
+        unavailable: None,
     },
     CuratedPack {
         id: "phishing-army",
@@ -66,6 +74,7 @@ pub const CURATED_PROTECTION_PACKS: &[CuratedPack] = &[
         url: "https://phishing.army/download/phishing_army_blocklist_extended.txt",
         min_domains: 50,
         recommended: true,
+        covers_subdomains: false,
         unavailable: None,
     },
     CuratedPack {
@@ -77,6 +86,7 @@ pub const CURATED_PROTECTION_PACKS: &[CuratedPack] = &[
         url: "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts",
         min_domains: 100,
         recommended: true,
+        covers_subdomains: false,
         unavailable: None,
     },
     CuratedPack {
@@ -88,6 +98,7 @@ pub const CURATED_PROTECTION_PACKS: &[CuratedPack] = &[
         url: "https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/porn-only/hosts",
         min_domains: 100,
         recommended: false,
+        covers_subdomains: false,
         unavailable: None,
     },
     CuratedPack {
@@ -95,26 +106,45 @@ pub const CURATED_PROTECTION_PACKS: &[CuratedPack] = &[
         display_name: "Smart-TV & IoT Telemetry",
         description: "Optional blocklist reducing Smart-TV ACR tracking and IoT phone-home metrics.",
         category: ListCategory::MaliciousDomains,
-        license: "GPL-3.0-or-later",
+        license: "GPL-3.0",
         url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/native.samsung-onlydomains.txt",
         min_domains: 20,
         recommended: false,
+        covers_subdomains: true,
         unavailable: None,
     },
 ];
 
-/// Addresses a publisher moved. Packs enabled before the move have the old one saved.
-const MOVED_FEEDS: &[(&str, &str)] = &[(
-    "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/domains/native.samsung.txt",
-    "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/native.samsung-onlydomains.txt",
-)];
+/// Old addresses of packs whose source moved or was replaced. Enabled packs have them saved.
+const REPLACED_FEED_URLS: &[(&str, &str)] = &[
+    (
+        "smart-tv-telemetry",
+        "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/domains/native.samsung.txt",
+    ),
+    (
+        "malware-urlhaus",
+        "https://urlhaus.abuse.ch/downloads/hostfile/",
+    ),
+];
 
-/// Return the current address for a saved feed URL.
-pub fn current_feed_url(saved: &str) -> &str {
-    MOVED_FEEDS
+/// Point a saved pack at its current source. The refresh runs again because the list changed.
+pub fn migrate_saved_feed(mut feed: ThreatFeedSource) -> ThreatFeedSource {
+    let replaced = REPLACED_FEED_URLS
         .iter()
-        .find(|(old, _)| *old == saved)
-        .map_or(saved, |(_, new)| new)
+        .any(|(id, url)| *id == feed.id && *url == feed.url);
+    if let (true, Some(pack)) = (replaced, find_pack(&feed.id)) {
+        feed.url = pack.url.to_owned();
+        feed.license = pack.license.to_owned();
+        feed.min_domains = pack.min_domains;
+        feed.last_success_unix = 0;
+        feed.last_error = None;
+    }
+    feed
+}
+
+/// True when blocking a name on this list must also block its subdomains.
+pub fn list_covers_subdomains(list_id: &str) -> bool {
+    find_pack(list_id).is_some_and(|pack| pack.covers_subdomains)
 }
 
 /// Look up a curated pack by its stable ID.
@@ -127,15 +157,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn moved_feeds_resolve_to_a_current_catalog_address() {
-        for (old, new) in MOVED_FEEDS {
-            assert_eq!(current_feed_url(old), *new);
-            assert!(CURATED_PROTECTION_PACKS.iter().any(|p| p.url == *new));
+    fn saved_packs_move_to_their_current_source_but_custom_feeds_do_not() {
+        for (id, old_url) in REPLACED_FEED_URLS {
+            let pack = find_pack(id).unwrap();
+            let mut saved = pack.to_feed_source(None);
+            saved.url = (*old_url).to_owned();
+            saved.license = "old".to_owned();
+            saved.last_success_unix = 5;
+            saved.enabled = false;
+            let mut expected = pack.to_feed_source(None);
+            expected.enabled = false;
+            assert_eq!(migrate_saved_feed(saved.clone()), expected);
+
+            saved.id = "my-own-feed".to_owned();
+            assert_eq!(migrate_saved_feed(saved.clone()), saved);
         }
+    }
+
+    #[test]
+    fn a_withdrawn_pack_explains_why_it_cannot_be_enabled() {
+        let mut pack = *find_pack("malware-urlhaus").unwrap();
+        assert_eq!(pack.enable_error(), None);
+        pack.unavailable = Some("The publisher closed it.");
         assert_eq!(
-            current_feed_url("https://feed.example/list.txt"),
-            "https://feed.example/list.txt"
+            pack.enable_error().unwrap(),
+            "'Malware & Ransomware Shield' is unavailable. The publisher closed it."
         );
+    }
+
+    #[test]
+    fn packs_published_without_subdomains_block_them() {
+        for pack in CURATED_PROTECTION_PACKS {
+            let wildcard_format = pack.url.contains("/wildcard/");
+            assert_eq!(
+                list_covers_subdomains(pack.id),
+                wildcard_format,
+                "{}",
+                pack.id
+            );
+        }
+        assert!(!list_covers_subdomains("my-own-feed"));
     }
 
     #[test]

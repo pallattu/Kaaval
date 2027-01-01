@@ -42,6 +42,8 @@ pub struct ThreatEntry {
     pub category: ThreatCategory,
     pub source: String,
     pub revision: u64,
+    /// True when the source list leaves subdomains out because blocking them is implied.
+    pub covers_subdomains: bool,
 }
 
 /// Winning household security decision returned when a domain matches a threat list.
@@ -63,7 +65,9 @@ impl SecurityMatch {
     }
 }
 
-/// Time-limited administrator exception relaxing an exact security domain match.
+/// Time-limited administrator exception relaxing a security match for a domain.
+///
+/// It also relaxes subdomains that are blocked only because this domain, or a parent of it, is listed.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SecurityException {
     pub domain: DomainName,
@@ -112,17 +116,72 @@ impl SecuritySnapshot {
         source: impl Into<String>,
         revision: u64,
     ) {
+        self.insert_entry(domain, category, source.into(), revision, false);
+    }
+
+    /// Insert a threat domain that also blocks every subdomain below it.
+    pub fn insert_threat_with_subdomains(
+        &mut self,
+        domain: &DomainName,
+        category: ThreatCategory,
+        source: impl Into<String>,
+        revision: u64,
+    ) {
+        self.insert_entry(domain, category, source.into(), revision, true);
+    }
+
+    fn insert_entry(
+        &mut self,
+        domain: &DomainName,
+        category: ThreatCategory,
+        source: String,
+        revision: u64,
+        covers_subdomains: bool,
+    ) {
+        // An exact entry from another list must not narrow a wider one.
+        if !covers_subdomains
+            && self
+                .threats
+                .get(domain.as_str())
+                .is_some_and(|entry| entry.covers_subdomains)
+        {
+            return;
+        }
         self.threats.insert(
             domain.as_str().to_owned(),
             ThreatEntry {
                 category,
-                source: source.into(),
+                source,
                 revision,
+                covers_subdomains,
             },
         );
     }
 
-    /// Insert an explicit time-limited security exception for an exact domain and scope.
+    /// Find the closest listed name that blocks `key`: itself, or a parent covering subdomains.
+    fn covering_threat<'a>(&self, key: &'a str) -> Option<(&'a str, &ThreatEntry)> {
+        let mut name = key;
+        loop {
+            if let Some(entry) = self.threats.get(name) {
+                if name == key || entry.covers_subdomains {
+                    return Some((name, entry));
+                }
+            }
+            name = name.split_once('.')?.1;
+        }
+    }
+
+    fn is_exempt(&self, name: &str, profile_id: Option<&ProfileId>, now_unix: i64) -> bool {
+        let active = |scope: String| {
+            self.exceptions
+                .get(&(name.to_owned(), scope))
+                .is_some_and(|exc| exc.is_active(now_unix))
+        };
+        active("household".to_owned())
+            || profile_id.is_some_and(|id| active(format!("profile:{id}")))
+    }
+
+    /// Insert an explicit time-limited security exception for a domain and scope.
     pub fn insert_exception(&mut self, exception: SecurityException) {
         self.exceptions.insert(
             (exception.domain.as_str().to_owned(), exception.scope_key()),
@@ -133,7 +192,7 @@ impl SecuritySnapshot {
     /// Evaluate a domain against household security rules using an explicit clock.
     ///
     /// Returns `Some(SecurityMatch)` if the domain is blocked by security (unless an
-    /// active, unexpired exact security exception applies to this scope).
+    /// active, unexpired security exception applies to this scope).
     pub fn evaluate(&self, domain: &DomainName, now_unix: i64) -> Option<SecurityMatch> {
         self.evaluate_for(domain, None, now_unix)
     }
@@ -146,21 +205,19 @@ impl SecuritySnapshot {
         now_unix: i64,
     ) -> Option<SecurityMatch> {
         let key = domain.as_str();
-        let household_key = (key.to_owned(), "household".to_owned());
-        let household_exempted = self
-            .exceptions
-            .get(&household_key)
-            .is_some_and(|exc| exc.is_active(now_unix));
-        let profile_exempted = profile_id.is_some_and(|id| {
-            self.exceptions
-                .get(&(key.to_owned(), format!("profile:{id}")))
-                .is_some_and(|exc| exc.is_active(now_unix))
-        });
-        let exempted = household_exempted || profile_exempted;
-        if exempted {
-            return None;
+        let (listed, entry) = self.covering_threat(key)?;
+        // An exception for the name itself, or for any parent up to the listed name, applies.
+        let mut name = key;
+        loop {
+            if self.is_exempt(name, profile_id, now_unix) {
+                return None;
+            }
+            if name == listed {
+                break;
+            }
+            name = name.split_once('.')?.1;
         }
-        self.threats.get(key).map(|entry| SecurityMatch {
+        Some(SecurityMatch {
             domain: key.to_owned(),
             category: entry.category,
             source: entry.source.clone(),
@@ -171,7 +228,7 @@ impl SecuritySnapshot {
     /// Look up the matching threat entry regardless of exceptions (for impact preview).
     pub fn threat_for(&self, domain: &DomainName) -> Option<SecurityMatch> {
         let key = domain.as_str();
-        self.threats.get(key).map(|entry| SecurityMatch {
+        self.covering_threat(key).map(|(_, entry)| SecurityMatch {
             domain: key.to_owned(),
             category: entry.category,
             source: entry.source.clone(),
@@ -272,5 +329,49 @@ mod tests {
         assert!(snap.evaluate_for(&threat, None, 1_500).is_some());
         // Automatically re-blocked for adult after expiry.
         assert!(snap.evaluate_for(&threat, Some(&adult), 2_000).is_some());
+    }
+
+    #[test]
+    fn lists_without_subdomains_block_them_and_exceptions_still_apply() {
+        let name = |raw: &str| DomainName::parse(raw).unwrap();
+        let mut snap = SecuritySnapshot::empty();
+        snap.insert_threat_with_subdomains(
+            &name("bad.example"),
+            ThreatCategory::Malware,
+            "wide",
+            2,
+        );
+        // The same name on an exact list does not narrow the wider entry.
+        snap.insert_threat(&name("bad.example"), ThreatCategory::Phishing, "exact", 1);
+
+        for blocked in ["bad.example", "www.bad.example", "a.b.bad.example"] {
+            let hit = snap.evaluate(&name(blocked), 0).unwrap();
+            assert_eq!(
+                (hit.domain.as_str(), hit.source.as_str()),
+                (blocked, "wide")
+            );
+            assert!(snap.threat_for(&name(blocked)).is_some());
+        }
+        for allowed in ["example", "notbad.example", "bad.example.test"] {
+            assert!(snap.evaluate(&name(allowed), 0).is_none(), "{allowed}");
+        }
+
+        let exception = |domain: &str| SecurityException {
+            domain: name(domain),
+            scope: RuleScope::Household,
+            reason: "reviewed".to_owned(),
+            expires_at_unix: 100,
+        };
+        // A subdomain exception frees only that branch.
+        snap.insert_exception(exception("b.bad.example"));
+        assert!(snap.evaluate(&name("a.b.bad.example"), 99).is_none());
+        assert!(snap.evaluate(&name("www.bad.example"), 99).is_some());
+        // An exception above the listed name does not apply.
+        snap.insert_exception(exception("example"));
+        assert!(snap.evaluate(&name("www.bad.example"), 99).is_some());
+        // An exception for the listed name frees everything it blocked, until it expires.
+        snap.insert_exception(exception("bad.example"));
+        assert!(snap.evaluate(&name("www.bad.example"), 99).is_none());
+        assert!(snap.evaluate(&name("www.bad.example"), 100).is_some());
     }
 }
