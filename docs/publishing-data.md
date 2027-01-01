@@ -1,4 +1,4 @@
-# Publish refreshed definitions and Threat Radar data
+# Publish refreshed definitions, Threat Radar data and download links
 
 `defs-refresh.yml` and `radar-refresh.yml` build new data every day. Their `publish` jobs commit it to `main`, and Cloudflare Pages deploys it. Publishing has been on since 2027-01-01. Repeat this setup to replace a key.
 
@@ -27,6 +27,12 @@
    ```
 
 5. Run both workflows once from the **Actions** tab, then delete `~/kaaval-publish` and move the signing key to offline storage.
+
+## Website download links
+
+After a release is published, `release.yml` runs `site-release.yml`. It takes the newest published release, including pre-releases, writes its version to `site/data/release.json`, rebuilds the site and commits it to `main` with the same deploy key. It stops if the version is older than the one shown, or if a file that the page links to is missing. The release itself is not affected.
+
+To retry, run **Website download links** from the **Actions** tab.
 
 ## Checks before publishing
 

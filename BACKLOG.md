@@ -205,6 +205,7 @@ A full source review found the issues below. Each item is open until a regressio
 - [x] **NK-1159** **P2 · Show the revision a peer reports.** `EnrollmentRegistry::check_in` records the latest revision when a device reports an older one, and `dns_healthy` is always true. *(The reported revision is stored and the badge now says "Policy up to date", because check-ins carry no DNS health.)*
 - [x] **NK-1160** **P2 · Keep a definition rollback in place.** The 6-hour updater reinstalls the revision that was rolled back. Pin it until a newer revision is published. *(Tested in `crates/updater/src/lib.rs` and `crates/web/src/endpoint_routes.rs`.)*
 - [x] **NK-1161** **P2 · Forward DNS root queries.** A query for `.` still returns FormErr because `DomainName` cannot represent the root. *(The root is represented as `.` for queries only. Tested in `crates/dns/tests/forwarder.rs`.)*
+- [x] **NK-1162** **P2 · Update website download links automatically.** The links were changed by hand after each release. *(A job after each release checks its files, updates `site/data/release.json`, rebuilds the site and publishes it. See `docs/publishing-data.md`.)*
 
 ### P1 · Medium severity: security and auth
 

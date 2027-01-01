@@ -1,0 +1,34 @@
+name: Website download links
+# Runs after each release (called by release.yml). Run it by hand to retry.
+# Setup: docs/publishing-data.md
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    if: vars.KAAVAL_PUBLISH_DATA == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: publish-data
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          ssh-key: ${{ secrets.KAAVAL_PUBLISH_DEPLOY_KEY }}
+      - name: Point the site at the newest published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(gh release list --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName')"
+          gh release view "$tag" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/assets.txt"
+          python3 scripts/set_site_release.py "$tag" "$RUNNER_TEMP/assets.txt"
+      - name: Rebuild, check and publish the site to main
+        run: |
+          python3 scripts/build_site.py
+          python3 tests/verify_site.py
+          scripts/publish_data.sh "data: update website download links" site

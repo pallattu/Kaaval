@@ -138,3 +138,8 @@ jobs:
               --generate-notes \
               --prerelease
           fi
+
+  website:
+    needs: publish
+    uses: ./.github/workflows/site-release.yml
+    secrets: inherit
