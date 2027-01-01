@@ -28,3 +28,30 @@ jobs:
           name: radar-site-snapshot
           path: site/
           retention-days: 7
+
+  # Off until the repository variable KAAVAL_PUBLISH_DATA is "true".
+  # Setup: docs/publishing-data.md
+  publish:
+    needs: snapshot
+    if: vars.KAAVAL_PUBLISH_DATA == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: publish-data
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          ssh-key: ${{ secrets.KAAVAL_PUBLISH_DEPLOY_KEY }}
+      - uses: actions/download-artifact@v7
+        with:
+          name: radar-site-snapshot
+          path: ${{ runner.temp }}/radar
+      - name: Rebuild the site from the snapshot and publish to main
+        env:
+          SNAPSHOT: ${{ runner.temp }}/radar/data/advisories.json
+        run: |
+          cp "$SNAPSHOT" site/data/advisories.json
+          python3 scripts/build_site.py
+          python3 tests/verify_site.py
+          scripts/publish_data.sh "data: refresh Threat Radar snapshot" site

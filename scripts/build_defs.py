@@ -17,6 +17,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 from pathlib import Path
 
@@ -26,6 +27,55 @@ DEFAULT_URLS = [
     "https://raw.githubusercontent.com/romainmarcoux/malicious-hash/main/full-hash-sha256-aa.txt",
     "https://raw.githubusercontent.com/romainmarcoux/malicious-hash/main/full-hash-sha256-ab.txt",
 ]
+
+
+def fetch_text(url: str, attempts: int = 3) -> str:
+    """Download a hash list, retrying because a slow mirror should not skip a daily refresh."""
+    req = urllib.request.Request(url, headers={"User-Agent": "Kaaval-Defs-Builder/0.1"})
+    for attempt in range(1, attempts + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:  # nosec B310
+                return resp.read().decode("utf-8", errors="ignore")
+        except OSError as err:
+            if attempt == attempts:
+                raise
+            print(f"Download attempt {attempt} failed ({err}); retrying.", file=sys.stderr)
+            time.sleep(5 * attempt)
+    raise AssertionError("unreachable")
+
+
+def verify_release(db_path: Path, manifest_path: Path, now_unix: int) -> list[str]:
+    """List reasons why a built database and manifest must not be published."""
+    payload = db_path.read_bytes()
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    problems = []
+    if hashlib.sha256(payload).hexdigest() != manifest.get("sha256"):
+        problems.append("manifest sha256 does not match the database")
+    if f"\nrevision={manifest.get('revision')}\n".encode() not in payload[:512]:
+        problems.append("manifest revision does not match the database")
+    if int(manifest.get("expiresUnix") or 0) <= now_unix:
+        problems.append("manifest has no future expiry")
+    try:
+        pub = bytes.fromhex(manifest.get("ed25519PublicKey", ""))
+        sig = bytes.fromhex(manifest.get("ed25519Signature", ""))
+    except ValueError:
+        pub = sig = b""
+    if len(pub) != 32 or len(sig) != 64:
+        problems.append("manifest is not signed; set KAAVAL_DEFS_SIGNING_KEY_PEM")
+        return problems
+    with tempfile.TemporaryDirectory(prefix="kaaval-verify-") as tmp:
+        key, msg, sig_file = (Path(tmp) / name for name in ("pub.der", "msg", "sig"))
+        key.write_bytes(bytes.fromhex("302a300506032b6570032100") + pub)
+        msg.write_bytes(manifest_signing_payload(manifest))
+        sig_file.write_bytes(sig)
+        result = subprocess.run(
+            ["openssl", "pkeyutl", "-verify", "-pubin", "-keyform", "DER", "-inkey", str(key),
+             "-rawin", "-in", str(msg), "-sigfile", str(sig_file)],
+            capture_output=True,
+        )
+    if result.returncode != 0:
+        problems.append("manifest signature is invalid")
+    return problems
 
 
 def extract_sha256_lines(text: str) -> list[str]:
@@ -160,12 +210,20 @@ def main() -> int:
     parser.add_argument("--max-hashes", type=int, default=50_000, help="Maximum feed hashes to embed.")
     parser.add_argument("--reviewed", type=Path, help="Optional allowlist file of reviewed SHA-256 hashes (NK-965).")
     parser.add_argument("--retired", type=Path, help="Optional file of retired/false-positive SHA-256 hashes (NK-965).")
-    parser.add_argument("--out-db", type=Path, required=True, help="Output KVSIG1 file path.")
-    parser.add_argument("--out-manifest", type=Path, required=True, help="Output JSON manifest path.")
+    parser.add_argument("--out-db", type=Path, help="Output KVSIG1 file path.")
+    parser.add_argument("--out-manifest", type=Path, help="Output JSON manifest path.")
     parser.add_argument("--signing-key", type=Path, help="Optional Ed25519 PEM private key to sign the manifest (NK-952).")
     parser.add_argument("--expires-days", type=int, default=7, help="Days until signed manifest expires (anti-freeze, NK-1043).")
     parser.add_argument("--now", default=None, help="Explicit UTC ISO-8601 timestamp.")
+    parser.add_argument("--verify", type=Path, nargs=2, metavar=("DB", "MANIFEST"), help="Check a signed release instead of building one (NK-1151).")
     args = parser.parse_args()
+    if args.verify:
+        problems = verify_release(*args.verify, int(dt.datetime.now(dt.timezone.utc).timestamp()))
+        for problem in problems:
+            print(f"Refusing to publish: {problem}", file=sys.stderr)
+        return 1 if problems else 0
+    if not args.out_db or not args.out_manifest:
+        parser.error("--out-db and --out-manifest are required")
 
     now_iso = args.now or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     hashes: list[str] = []
@@ -176,10 +234,7 @@ def main() -> int:
         source_label = "offline-fixture"
     elif args.live:
         for url in DEFAULT_URLS:
-            req = urllib.request.Request(url, headers={"User-Agent": "Kaaval-Defs-Builder/0.1"})
-            with urllib.request.urlopen(req, timeout=25) as resp:  # nosec B310
-                text = resp.read().decode("utf-8", errors="ignore")
-            hashes.extend(extract_sha256_lines(text))
+            hashes.extend(extract_sha256_lines(fetch_text(url)))
         if len(hashes) < 1000:
             print(f"Refusing unexpectedly small hash list: {len(hashes)}", file=sys.stderr)
             return 1

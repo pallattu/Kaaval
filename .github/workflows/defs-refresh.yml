@@ -44,3 +44,33 @@ jobs:
           name: kaaval-defs
           path: defs-out/
           retention-days: 14
+
+  # Off until the repository variable KAAVAL_PUBLISH_DATA is "true".
+  # Setup: docs/publishing-data.md
+  publish:
+    needs: definitions
+    if: vars.KAAVAL_PUBLISH_DATA == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: publish-data
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          ssh-key: ${{ secrets.KAAVAL_PUBLISH_DEPLOY_KEY }}
+      - uses: actions/download-artifact@v7
+        with:
+          name: kaaval-defs
+          path: ${{ runner.temp }}/defs
+      - name: Require a signed manifest that matches the database
+        env:
+          DEFS: ${{ runner.temp }}/defs
+        run: python3 scripts/build_defs.py --verify "$DEFS/kaaval.kvsig" "$DEFS/kaaval-defs.json"
+      - name: Publish to main
+        env:
+          DEFS: ${{ runner.temp }}/defs
+        run: |
+          cp "$DEFS/kaaval.kvsig" "$DEFS/kaaval-defs.json" site/data/
+          scripts/publish_data.sh "data: refresh endpoint definitions" \
+            site/data/kaaval.kvsig site/data/kaaval-defs.json

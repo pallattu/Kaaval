@@ -49,12 +49,12 @@ pub const CURATED_PROTECTION_PACKS: &[CuratedPack] = &[
         display_name: "Malware & Ransomware Shield",
         description: "Blocks active malware downloads and ransomware hosts (URLhaus by abuse.ch).",
         category: ListCategory::Malware,
-        license: "CC0-1.0",
+        license: "abuse.ch Terms of Use",
         url: "https://urlhaus.abuse.ch/downloads/hostfile/",
         min_domains: 10,
         recommended: true,
         unavailable: Some(
-            "abuse.ch closed its public download in October 2026 and now requires an account key.",
+            "abuse.ch now requires an account for this data, and its terms do not allow repackaged copies.",
         ),
     },
     CuratedPack {

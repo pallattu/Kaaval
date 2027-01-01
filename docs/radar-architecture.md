@@ -43,8 +43,7 @@ Missing severity ratings are reported as `unknown` (never artificially elevated)
   - **CISA KEV** (public domain, US Government)
   - **OSV.dev API** (CC-BY-4.0, preserving upstream IDs and links)
   - **OpenSSF Malicious Packages (`MAL-*`)** (Apache-2.0 / OSV format, preserving withdrawal status)
-  - **URLhaus** (CC0-1.0, abuse.ch)
   - **Malicious SHA-256 hashes** (`romainmarcoux/malicious-hash`, MIT license)
-- **Excluded from redistribution:** Any proprietary, rate-limited, or non-redistributable commercial feeds. FIRST EPSS scores may be displayed with dated attribution on the public Threat Radar but are not bundled as blocking household rules because predictions are not confirmed exploitation.
+- **Excluded from redistribution:** URLhaus (the abuse.ch Terms of Use updated on 21 October 2026 require an account and forbid derivative works without consent). Any proprietary, rate-limited, or non-redistributable commercial feeds. FIRST EPSS scores may be displayed with dated attribution on the public Threat Radar but are not bundled as blocking household rules because predictions are not confirmed exploitation.
 - **Integrity, rollback, and offline safety:** Optional household feeds must pass SHA-256 checksum verification (and Ed25519 signature verification for endpoint `kaaval.kvsig` definitions) before atomic activation. Malformed, truncated, unsigned, or tampered updates are rejected and roll back cleanly to the last known-good revision so local DNS filtering and offline endpoint scanning continue without interruption. Household browsing data is never uploaded during feed refreshes.
 - **Developer integration:** `scripts/ci_summary.py` provides an offline stdlib CLI summarizing local package lists against a local `advisories.json` snapshot without uploading manifests or source code. Covered offline by `tests/test_ci_summary.py`.

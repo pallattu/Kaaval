@@ -101,6 +101,42 @@ class BuildDefsTests(unittest.TestCase):
                 capture_output=True,
             )
 
+    def test_release_check_requires_a_matching_unexpired_signature(self) -> None:
+        if not shutil.which("openssl"):
+            self.skipTest("openssl not available")
+        with tempfile.TemporaryDirectory() as tmp:
+            db, out, key = (Path(tmp) / n for n in ("db", "manifest", "key.pem"))
+            made = subprocess.run(
+                ["openssl", "genpkey", "-algorithm", "ed25519", "-out", str(key)], capture_output=True
+            )
+            if made.returncode != 0:
+                self.skipTest("openssl lacks Ed25519")
+            payload, manifest = build_defs.build_kvsig(
+                hashes=["a" * 64],
+                revision=7,
+                updated_iso="2027-01-01T00:00:00Z",
+                source_label="t",
+                expires_days=7,
+            )
+            db.write_bytes(payload)
+            expires = manifest["expiresUnix"]
+
+            def problems(now: int = expires - 1, **changes: object) -> list[str]:
+                out.write_text(build_defs.json.dumps({**manifest, **changes}), encoding="utf-8")
+                return build_defs.verify_release(db, out, now)
+
+            self.assertIn("not signed", problems()[0])
+            try:
+                pub, sig = build_defs.sign_manifest_ed25519(manifest, key)
+            except subprocess.CalledProcessError:
+                self.skipTest("openssl cannot sign raw Ed25519 input")
+            manifest.update(ed25519PublicKey=pub, ed25519Signature=sig)
+            self.assertEqual(problems(), [])
+            self.assertIn("no future expiry", problems(now=expires)[0])
+            self.assertIn("signature is invalid", problems(expiresUnix=expires + 1)[0])
+            db.write_bytes(payload + b"h\t" + b"b" * 64 + b"\n")
+            self.assertIn("sha256", problems()[0])
+
 
 if __name__ == "__main__":
     unittest.main()
