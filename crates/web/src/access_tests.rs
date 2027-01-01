@@ -1,5 +1,5 @@
 //! Regression tests for sessions, paired phones, enrollment and backup restore
-//! (`NK-1119`, `NK-1120`, `NK-1121`, `NK-1126`, `NK-1145`, `NK-1146`), and for changes that
+//! (`NK-1119`, `NK-1120`, `NK-1121`, `NK-1123`, `NK-1125` to `NK-1128`, `NK-1145`, `NK-1146`), and for changes that
 //! cannot take effect (`NK-1150`, `NK-1158`).
 
 use std::net::SocketAddr;
@@ -88,7 +88,7 @@ async fn serve(store: Store, clock: &Arc<TestClock>) -> (Arc<WebState>, SocketAd
     let addr = listener.local_addr().unwrap();
     let app = build_router(Arc::clone(&state));
     tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
+        let _ = crate::serve_listener(listener, app).await;
     });
     (state, addr)
 }
@@ -478,4 +478,114 @@ fn the_malware_pack_blocks_subdomains_of_listed_names() {
     };
     assert!(blocked("wide.example") && blocked("www.wide.example"));
     assert!(blocked("exact.example") && !blocked("www.exact.example"));
+}
+
+#[tokio::test]
+async fn editing_a_rule_keeps_who_it_applies_to() {
+    use kaaval_core::{Action, DomainPattern, ProfileId, Rule, RuleId, RuleScope};
+    use kaaval_policy::ProfilePolicy;
+    let clock = TestClock::new();
+    let (state, addr) = serve(Store::open_in_memory().unwrap(), &clock).await;
+    state.reset_admin_password(PASSWORD).unwrap();
+    let kids = ProfileId::new("kids").unwrap();
+    {
+        let mut store = state.store.lock().unwrap();
+        store
+            .upsert_profile(ProfilePolicy {
+                id: kids.clone(),
+                default_action: Action::Allow,
+            })
+            .unwrap();
+        store
+            .upsert_rule(Rule {
+                id: RuleId::new("kids-video").unwrap(),
+                scope: RuleScope::Profile(kids.clone()),
+                pattern: DomainPattern::parse("video.example").unwrap(),
+                action: Action::Block,
+                note: None,
+            })
+            .unwrap();
+    }
+    let sess = login(addr).await;
+    let form = format!(
+        "csrf_token={}&pattern=games.example&action=block&note=changed",
+        stored_csrf(&state)
+    );
+    let resp = request(addr, "POST", "/rules/kids-video/edit", &sess, &form).await;
+    assert_eq!(status(&resp), "200", "{resp}");
+    let snapshot = state.store.lock().unwrap().load_active_snapshot().unwrap();
+    assert_eq!(snapshot.rules().len(), 1);
+    assert_eq!(snapshot.rules()[0].scope, RuleScope::Profile(kids));
+    assert_eq!(snapshot.rules()[0].pattern.to_string(), "games.example");
+
+    // Editing a rule that was deleted meanwhile does not bring it back.
+    let resp = request(addr, "POST", "/rules/gone/edit", &sess, &form).await;
+    assert_eq!(status(&resp), "404", "{resp}");
+    let snapshot = state.store.lock().unwrap().load_active_snapshot().unwrap();
+    assert_eq!(snapshot.rules().len(), 1);
+}
+
+#[tokio::test]
+async fn backup_download_needs_a_recent_sign_in_and_csrf_token() {
+    let clock = TestClock::new();
+    let (state, addr) = serve(Store::open_in_memory().unwrap(), &clock).await;
+    state.reset_admin_password(PASSWORD).unwrap();
+    let sess = login(addr).await;
+    let form = format!("csrf_token={}", stored_csrf(&state));
+    let path = "/backup/download";
+
+    assert_eq!(status(&request(addr, "GET", path, &sess, "").await), "405");
+    let forged = request(addr, "POST", path, &sess, "csrf_token=wrong").await;
+    assert_eq!(status(&forged), "403");
+    let ok = request(addr, "POST", path, &sess, &form).await;
+    assert_eq!(status(&ok), "200");
+    assert!(ok.contains("SQLite format 3"));
+
+    clock.advance(16);
+    let stale = request(addr, "POST", path, &sess, &form).await;
+    assert_eq!(status(&stale), "403", "{stale}");
+}
+
+#[tokio::test]
+async fn wrong_enrollment_codes_cancel_the_pending_one_and_are_limited() {
+    let clock = TestClock::new();
+    let (state, addr) = serve(Store::open_in_memory().unwrap(), &clock).await;
+    let mut reg = EnrollmentRegistry::new(0);
+    reg.issue_token("RIGHT", EnrolledRole::HouseholdAdmin, u64::MAX);
+    peer_api::save_enrollment_registry(&state, &reg);
+    let auth = format!("Authorization: Bearer {PEER_TOKEN}");
+    let path = "/api/peer/enroll";
+    let wrong = "code=WRONG&device_id=laptop&software_version=1";
+    let right = "code=RIGHT&device_id=laptop&software_version=1";
+
+    for _ in 0..5 {
+        let resp = request(addr, "POST", path, &auth, wrong).await;
+        assert_eq!(status(&resp), "403", "{resp}");
+    }
+    let resp = request(addr, "POST", path, &auth, right).await;
+    assert_eq!(status(&resp), "429", "{resp}");
+    clock.advance(15);
+    let resp = request(addr, "POST", path, &auth, right).await;
+    assert_eq!(status(&resp), "403", "{resp}");
+    assert!(resp.contains("TokenAlreadyUsed"), "{resp}");
+}
+
+#[tokio::test]
+async fn another_device_cannot_lock_the_administrator_out() {
+    let clock = TestClock::new();
+    let (state, addr) = serve(Store::open_in_memory().unwrap(), &clock).await;
+    state.reset_admin_password(PASSWORD).unwrap();
+    let attacker = crate::client::ClientAddr(Some("192.0.2.66:5000".parse().unwrap()));
+    let now = kaaval_dns::WallClock::unix_secs(&*clock);
+    {
+        let mut limiter = state.login_failures.lock().unwrap();
+        while limiter.begin_attempt(attacker, now) {}
+    }
+    assert!(signed_in(addr, &login(addr).await).await);
+
+    // This device is still limited by its own wrong guesses.
+    for expected in ["401", "401", "401", "401", "401", "429"] {
+        let resp = request(addr, "POST", "/login", "Accept: */*", "password=wrong").await;
+        assert_eq!(status(&resp), expected);
+    }
 }

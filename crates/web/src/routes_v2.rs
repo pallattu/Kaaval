@@ -6783,37 +6783,50 @@ pub(crate) async fn clear_alerts_submit(
     Redirect::to("/alerts").into_response()
 }
 
-pub(crate) async fn backup_download_handler(
-    State(state): State<Arc<WebState>>,
-    headers: HeaderMap,
-) -> Response {
-    if !state.is_configured() {
-        return Redirect::to("/setup").into_response();
+/// Directory only this user can open. It is removed with its contents when dropped.
+struct PrivateTempDir(std::path::PathBuf);
+
+impl PrivateTempDir {
+    fn create() -> std::io::Result<Self> {
+        let name = format!("kaaval-backup-{}", crate::random_token_hex());
+        let path = std::env::temp_dir().join(name);
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        // Fails if the path exists, so nobody else can prepare it.
+        builder.create(&path)?;
+        Ok(Self(path))
     }
-    if current_session(&state, &headers).is_none() {
-        return Redirect::to("/login").into_response();
+}
+
+impl Drop for PrivateTempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
     }
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or(0);
-    let tmp_path = std::env::temp_dir().join(format!("nk-bak-{}-{nanos}.db", std::process::id()));
-    let backup_res = state
+}
+
+fn backup_bytes(state: &WebState) -> Result<Vec<u8>, String> {
+    let dir = PrivateTempDir::create().map_err(|e| e.to_string())?;
+    let path = dir.0.join("kaaval-backup.db");
+    state
         .store
         .lock()
-        .map_err(|_| "Store lock poisoned.".to_owned())
-        .and_then(|s| s.backup_to(&tmp_path).map_err(|e| e.to_string()));
-    if let Err(err) = backup_res {
-        let _ = std::fs::remove_file(&tmp_path);
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Backup failed: {err}"),
-        )
-            .into_response();
+        .map_err(|_| "Store lock poisoned.".to_owned())?
+        .backup_to(&path)
+        .map_err(|e| e.to_string())?;
+    std::fs::read(&path).map_err(|e| e.to_string())
+}
+
+/// Backups hold password and session hashes, so downloading one needs a recent sign-in.
+pub(crate) async fn backup_download_submit(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<CsrfForm>,
+) -> Response {
+    if let Err(resp) = crate::validate_recent_mutation(&state, &headers, &form.csrf_token) {
+        return resp;
     }
-    let bytes = std::fs::read(&tmp_path);
-    let _ = std::fs::remove_file(&tmp_path);
-    match bytes {
+    match backup_bytes(&state) {
         Ok(data) => (
             StatusCode::OK,
             [
@@ -6828,7 +6841,7 @@ pub(crate) async fn backup_download_handler(
             .into_response(),
         Err(err) => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Failed to read backup snapshot: {err}"),
+            format!("Backup failed: {err}"),
         )
             .into_response(),
     }

@@ -6,6 +6,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::pairing::MAX_PAIRING_ATTEMPTS;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EnrolledRole {
     EndpointOnly,
@@ -56,6 +58,8 @@ pub struct EnrollmentToken {
     pub role: EnrolledRole,
     pub expires_at_unix: u64,
     pub used: bool,
+    /// Wrong codes entered while this one was pending. Too many cancel it.
+    pub failed_attempts: u32,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -120,6 +124,7 @@ impl EnrollmentRegistry {
                 role,
                 expires_at_unix,
                 used: false,
+                failed_attempts: 0,
             },
         );
     }
@@ -149,10 +154,14 @@ impl EnrollmentRegistry {
         if !valid_software_version(software_version) {
             return Err(EnrollmentError::InvalidField("software_version"));
         }
-        let tok = self
+        let matching = self
             .tokens
-            .get_mut(code)
-            .ok_or(EnrollmentError::InvalidToken)?;
+            .values_mut()
+            .find(|tok| crate::constant_time_eq(tok.code.as_bytes(), code.as_bytes()));
+        let Some(tok) = matching else {
+            self.record_wrong_code(now_unix);
+            return Err(EnrollmentError::InvalidToken);
+        };
         if tok.used {
             return Err(EnrollmentError::TokenAlreadyUsed);
         }
@@ -172,6 +181,16 @@ impl EnrollmentRegistry {
         };
         self.devices.insert(device_id.to_owned(), entry);
         Ok(self.devices.get(device_id).unwrap())
+    }
+
+    /// Cancel pending codes after repeated wrong guesses. The caller must save the registry.
+    fn record_wrong_code(&mut self, now_unix: u64) {
+        for tok in self.tokens.values_mut() {
+            if !tok.used && now_unix < tok.expires_at_unix {
+                tok.failed_attempts = tok.failed_attempts.saturating_add(1);
+                tok.used = tok.failed_attempts >= MAX_PAIRING_ATTEMPTS;
+            }
+        }
     }
 
     /// Look up an active (non-revoked) device matching a SHA-256 credential hash.
@@ -277,10 +296,11 @@ impl EnrollmentRegistry {
             };
             let _ = writeln!(
                 out,
-                "TOK\t{}\t{role}\t{}\t{}",
+                "TOK\t{}\t{role}\t{}\t{}\t{}",
                 tsv_field(&t.code),
                 t.expires_at_unix,
-                t.used
+                t.used,
+                t.failed_attempts
             );
         }
         out
@@ -335,8 +355,9 @@ fn parse_device_row(parts: &[&str]) -> Option<EnrolledDevice> {
     })
 }
 
+/// Parse a `TOK` row; rows from before failed attempts were counted have 5 columns.
 fn parse_token_row(parts: &[&str]) -> Option<EnrollmentToken> {
-    if parts.len() != 5 {
+    if parts.len() != 5 && parts.len() != 6 {
         return None;
     }
     Some(EnrollmentToken {
@@ -344,6 +365,7 @@ fn parse_token_row(parts: &[&str]) -> Option<EnrollmentToken> {
         role: parse_role(parts[2])?,
         expires_at_unix: parts[3].parse().ok()?,
         used: parts[4].parse().ok()?,
+        failed_attempts: parts.get(5).map_or(Some(0), |n| n.parse().ok())?,
     })
 }
 
@@ -478,5 +500,30 @@ mod tests {
         let devices: Vec<_> = restored.devices().collect();
         assert_eq!(devices.len(), 1);
         assert!(devices[0].revoked);
+    }
+
+    #[test]
+    fn repeated_wrong_codes_cancel_pending_ones_across_restarts() {
+        let mut reg = EnrollmentRegistry::new(1);
+        reg.issue_token("RIGHT", EnrolledRole::HouseholdAdmin, 2_000);
+        for _ in 0..MAX_PAIRING_ATTEMPTS - 1 {
+            assert_eq!(
+                reg.enroll("WRONG", "laptop", "1", 100).unwrap_err(),
+                EnrollmentError::InvalidToken
+            );
+            reg = EnrollmentRegistry::deserialize(&reg.serialize());
+        }
+        // One guess left: the right code still works.
+        let mut last_chance = EnrollmentRegistry::deserialize(&reg.serialize());
+        assert!(last_chance.enroll("RIGHT", "laptop", "1", 100).is_ok());
+
+        let _ = reg.enroll("WRONG", "laptop", "1", 100);
+        assert_eq!(
+            reg.enroll("RIGHT", "laptop", "1", 100).unwrap_err(),
+            EnrollmentError::TokenAlreadyUsed
+        );
+        // Rows saved by an older release still load.
+        let mut old = EnrollmentRegistry::deserialize("TOK\tOLD\tendpoint\t2000\tfalse\n");
+        assert!(old.enroll("OLD", "laptop", "1", 100).is_ok());
     }
 }

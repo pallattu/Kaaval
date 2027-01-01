@@ -63,7 +63,9 @@ jobs:
       - name: Check dependency licenses and generate CycloneDX SBOM (NK-501)
         if: runner.os != 'Windows'
         shell: bash
-        run: python3 scripts/generate_sbom.py --check-licenses --out target/kaaval-sbom.cdx.json
+        run: |
+          python3 scripts/generate_sbom.py --check-licenses --out target/kaaval-sbom.cdx.json
+          python3 scripts/build_third_party_licenses.py --check
       - name: Run simulated DNS recovery tests (NK-1023)
         if: runner.os != 'Windows'
         shell: bash

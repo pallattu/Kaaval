@@ -55,6 +55,8 @@ for helper in \
   fi
 done
 
+cp "$REPO_ROOT/LICENSE" "$REPO_ROOT/docs/THIRD_PARTY_NOTICES.md" "$REPO_ROOT/docs/THIRD_PARTY_LICENSES.txt" "$RESOURCES_DIR/"
+
 # Prefer explicit APPLE_SIGN_IDENTITY, then Developer ID Application, then Apple Development, then ad-hoc.
 SIGN_ID="${APPLE_SIGN_IDENTITY:-}"
 if [[ -z "$SIGN_ID" ]]; then

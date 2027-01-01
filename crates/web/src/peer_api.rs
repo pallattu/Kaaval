@@ -210,11 +210,34 @@ fn peer_snapshot_with_expected(
 
 pub(crate) async fn peer_enroll_handler(
     State(state): State<Arc<WebState>>,
+    client: crate::client::ClientAddr,
     headers: HeaderMap,
     Form(req): Form<EnrollRequest>,
 ) -> Response {
     let expected = resolve_peer_token(&state);
-    peer_enroll_with_expected(state, headers, req, expected.as_deref())
+    if let Some(resp) = verify_peer_auth(&headers, expected.as_deref()) {
+        return resp;
+    }
+    // Repeated wrong codes cancel pending ones, so also stop one client from doing that forever.
+    let now_unix = state.wall_clock.unix_secs();
+    let may_try = state
+        .enroll_failures
+        .lock()
+        .is_ok_and(|mut limiter| limiter.begin_attempt(client, now_unix));
+    if !may_try {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many failed enrollment attempts. Wait 15 minutes and try again.",
+        )
+            .into_response();
+    }
+    let resp = peer_enroll_with_expected(Arc::clone(&state), headers, req, expected.as_deref());
+    if resp.status().is_success() {
+        if let Ok(mut limiter) = state.enroll_failures.lock() {
+            limiter.succeeded(client);
+        }
+    }
+    resp
 }
 
 pub(crate) fn load_enrollment_registry(state: &WebState) -> EnrollmentRegistry {
@@ -285,6 +308,10 @@ fn peer_enroll_with_expected(
                 .into_response()
         }
         Err(err) => {
+            if err == EnrollmentError::InvalidToken {
+                // Keep the count of wrong codes, which cancels pending ones.
+                save_enrollment_registry(&state, &reg);
+            }
             let status = match err {
                 EnrollmentError::InvalidToken
                 | EnrollmentError::ExpiredToken

@@ -54,6 +54,7 @@ install -m755 "$REPO_ROOT/packaging/raspberry-pi/install-pi.sh" "$STAGE_DIR/inst
 install -m755 "$REPO_ROOT/packaging/raspberry-pi/uninstall-pi.sh" "$STAGE_DIR/uninstall-pi.sh"
 install -m755 "$REPO_ROOT/packaging/helpers/host-dns.sh" "$STAGE_DIR/helpers/host-dns.sh"
 install -m644 "$REPO_ROOT/LICENSE" "$STAGE_DIR/LICENSE"
+install -m644 "$REPO_ROOT/docs/THIRD_PARTY_NOTICES.md" "$REPO_ROOT/docs/THIRD_PARTY_LICENSES.txt" "$STAGE_DIR/"
 install -m644 "$REPO_ROOT/docs/raspberry-pi.md" "$STAGE_DIR/README-PI.md"
 
 tar -czf "$OUT_TAR" -C "$DIST_DIR" "$BUNDLE_NAME"

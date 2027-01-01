@@ -44,7 +44,7 @@ jobs:
         run: |
           mkdir -p dist/${{ matrix.artifact }}
           cp target/${{ matrix.target }}/release/kaaval dist/${{ matrix.artifact }}/
-          cp LICENSE README.md docs/setup-guide.md docs/packaging.md docs/recovery.md dist/${{ matrix.artifact }}/
+          cp LICENSE docs/THIRD_PARTY_NOTICES.md docs/THIRD_PARTY_LICENSES.txt README.md docs/setup-guide.md docs/packaging.md docs/recovery.md dist/${{ matrix.artifact }}/
           if [[ "${{ runner.os }}" == "Linux" ]]; then
             mkdir -p dist/${{ matrix.artifact }}/helpers
             install -m755 packaging/raspberry-pi/install-pi.sh dist/${{ matrix.artifact }}/install-pi.sh

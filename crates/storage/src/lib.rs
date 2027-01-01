@@ -114,6 +114,31 @@ impl From<std::io::Error> for StorageError {
     }
 }
 
+/// Create a database file, or tighten an existing one, so only its owner can read it (`NK-1124`).
+///
+/// It holds password, session, passkey and enrollment secrets. SQLite gives new `-wal` and
+/// `-shm` files the same mode as the database; ones left by an older release are tightened here.
+fn restrict_to_owner(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(path)?;
+        for suffix in ["", "-wal", "-shm"] {
+            let mut file = path.as_os_str().to_owned();
+            file.push(suffix);
+            // Only the owner may change the mode. Another permitted user can still open it.
+            let _ = std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
 /// Persistent SQLite store for Kaaval policy revisions and local settings.
 ///
 /// No raw browsing history is stored in this database.
@@ -129,6 +154,7 @@ impl Store {
                 std::fs::create_dir_all(parent)?;
             }
         }
+        restrict_to_owner(path)?;
         let conn = Connection::open(path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "FULL")?;
@@ -358,6 +384,7 @@ impl Store {
                 std::fs::create_dir_all(parent)?;
             }
         }
+        restrict_to_owner(dest_path)?;
         let mut dest = Connection::open(dest_path)?;
         {
             let backup = Backup::new(&self.conn, &mut dest)?;
@@ -872,5 +899,39 @@ mod tests {
                 .action,
             Action::Block // profile default is now Block
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn databases_and_backups_are_readable_only_by_their_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("kaaval-db-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mode = |name: &str| {
+            let meta = std::fs::metadata(dir.join(name)).unwrap();
+            meta.permissions().mode() & 0o777
+        };
+        let loosen = |name: &str| {
+            let perms = std::fs::Permissions::from_mode(0o644);
+            std::fs::set_permissions(dir.join(name), perms).unwrap();
+        };
+
+        let store = Store::open(&dir.join("main.db")).unwrap();
+        for name in ["main.db", "main.db-wal", "main.db-shm"] {
+            assert_eq!(mode(name), 0o600, "{name}");
+            loosen(name);
+        }
+        // An install from an older release is tightened when it next opens.
+        let _second = Store::open(&dir.join("main.db")).unwrap();
+        for name in ["main.db", "main.db-wal", "main.db-shm"] {
+            assert_eq!(mode(name), 0o600, "{name}");
+        }
+
+        std::fs::write(dir.join("backup.db"), b"").unwrap();
+        loosen("backup.db");
+        store.backup_to(&dir.join("backup.db")).unwrap();
+        assert_eq!(mode("backup.db"), 0o600);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

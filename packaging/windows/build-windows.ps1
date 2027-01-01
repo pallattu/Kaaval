@@ -31,7 +31,7 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot "Install-Kaaval.cmd") -Destinati
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot "install-windows.ps1") -Destination $stageDir
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot "uninstall-windows.ps1") -Destination $stageDir
 
-foreach ($doc in @("LICENSE", "README.md", "docs\setup-guide.md", "docs\packaging.md", "docs\recovery.md")) {
+foreach ($doc in @("LICENSE", "docs\THIRD_PARTY_NOTICES.md", "docs\THIRD_PARTY_LICENSES.txt", "README.md", "docs\setup-guide.md", "docs\packaging.md", "docs\recovery.md")) {
     Copy-Item -LiteralPath (Join-Path $repoRoot $doc) -Destination $stageDir
 }
 

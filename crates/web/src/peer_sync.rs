@@ -1016,7 +1016,18 @@ K+ths5OUE2iBcKDCct/8bYGdiMd4QogiVGG4LMb+WIxqqlzMV5AVBMOe
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let primary_router = build_router(Arc::clone(&primary_state));
+        // NK-1122: the TLS listener must record the client address for DoH and sign-in limits.
+        let clients = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&clients);
+        let primary_router =
+            build_router(Arc::clone(&primary_state)).layer(axum::middleware::from_fn(
+                move |client: crate::client::ClientAddr,
+                      req: axum::extract::Request,
+                      next: axum::middleware::Next| {
+                    seen.lock().unwrap().push(client.0);
+                    next.run(req)
+                },
+            ));
         let cert_c = cert_path.clone();
         let key_c = key_path.clone();
         let primary_srv = tokio::spawn(async move {
@@ -1059,6 +1070,16 @@ K+ths5OUE2iBcKDCct/8bYGdiMd4QogiVGG4LMb+WIxqqlzMV5AVBMOe
         let out1 = sync_from_primary_once(&backup_state, &good_cfg)
             .await
             .expect("pinned sync succeeds");
+        {
+            let clients = clients.lock().unwrap();
+            let is_client = |c: &Option<std::net::SocketAddr>| {
+                c.is_some_and(|c| c.ip().is_loopback() && c.port() != 0 && c != addr)
+            };
+            assert!(
+                !clients.is_empty() && clients.iter().all(is_client),
+                "{clients:?}"
+            );
+        }
         assert!(out1.updated);
         assert_eq!(out1.rule_count, 2);
 

@@ -24,6 +24,7 @@ mkdir -p \
   "$PKG_DIR/usr/local/bin" \
   "$PKG_DIR/usr/local/share/kaaval" \
   "$PKG_DIR/usr/local/share/applications" \
+  "$PKG_DIR/usr/share/doc/kaaval" \
   "$PKG_DIR/lib/systemd/system"
 
 install -m755 "$BIN_PATH" "$PKG_DIR/usr/local/bin/kaaval"
@@ -33,6 +34,9 @@ install -m644 "$REPO_ROOT/apps/linux/kaaval.desktop" "$PKG_DIR/usr/local/share/a
 if [[ -f "$REPO_ROOT/packaging/systemd/kaaval.service" ]]; then
   install -m644 "$REPO_ROOT/packaging/systemd/kaaval.service" "$PKG_DIR/lib/systemd/system/kaaval.service"
 fi
+
+install -m644 "$REPO_ROOT/LICENSE" "$PKG_DIR/usr/share/doc/kaaval/copyright"
+install -m644 "$REPO_ROOT/docs/THIRD_PARTY_NOTICES.md" "$REPO_ROOT/docs/THIRD_PARTY_LICENSES.txt" "$PKG_DIR/usr/share/doc/kaaval/"
 
 cat > "$PKG_DIR/DEBIAN/control" <<EOF
 Package: kaaval

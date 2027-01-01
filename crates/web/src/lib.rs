@@ -1,6 +1,7 @@
 //! Serve the administration dashboard and handle authenticated requests.
 
 mod auth;
+mod client;
 mod diagnostics;
 pub mod doh;
 mod endpoint_routes;
@@ -172,9 +173,10 @@ pub struct WebState {
     pub node_id: String,
     pub sessions: Mutex<SessionStore>,
     session_epoch: std::sync::atomic::AtomicU64,
-    login_failures: Mutex<(u32, i64)>,
+    login_failures: Mutex<client::FailureLimiter>,
     argon2_semaphore: Arc<tokio::sync::Semaphore>,
-    recovery_failures: Mutex<(u32, i64)>,
+    recovery_failures: Mutex<client::FailureLimiter>,
+    enroll_failures: Mutex<client::FailureLimiter>,
     pub diagnostics: Mutex<DiagnosticsStore>,
     pub lists: Mutex<std::collections::BTreeMap<String, kaaval_policy::lists::ManagedList>>,
     pub clock: Arc<dyn Clock>,
@@ -366,9 +368,10 @@ impl WebState {
                     node_id: generated,
                     sessions: Mutex::new(SessionStore::new(session_ttl)),
                     session_epoch: std::sync::atomic::AtomicU64::new(initial_epoch),
-                    login_failures: Mutex::new((0, 0)),
+                    login_failures: Mutex::new(new_login_limiter()),
                     argon2_semaphore: Arc::new(tokio::sync::Semaphore::new(4)),
-                    recovery_failures: Mutex::new((0, 0)),
+                    recovery_failures: Mutex::new(new_recovery_limiter()),
+                    enroll_failures: Mutex::new(new_login_limiter()),
                     diagnostics: Mutex::new(DiagnosticsStore::default()),
                     lists: Mutex::new(initial_lists),
                     clock,
@@ -401,9 +404,10 @@ impl WebState {
             node_id,
             sessions: Mutex::new(SessionStore::new(session_ttl)),
             session_epoch: std::sync::atomic::AtomicU64::new(initial_epoch),
-            login_failures: Mutex::new((0, 0)),
+            login_failures: Mutex::new(new_login_limiter()),
             argon2_semaphore: Arc::new(tokio::sync::Semaphore::new(4)),
-            recovery_failures: Mutex::new((0, 0)),
+            recovery_failures: Mutex::new(new_recovery_limiter()),
+            enroll_failures: Mutex::new(new_login_limiter()),
             diagnostics: Mutex::new(DiagnosticsStore::default()),
             lists: Mutex::new(initial_lists),
             clock,
@@ -891,12 +895,24 @@ pub fn restore_backup(
     store.restore_from_with_settings(backup_path, &settings)
 }
 
+fn new_login_limiter() -> client::FailureLimiter {
+    client::FailureLimiter::new(auth::LOGIN_MAX_FAILURES, auth::LOGIN_LOCKOUT_SECS)
+}
+
+fn new_recovery_limiter() -> client::FailureLimiter {
+    client::FailureLimiter::new(auth::RECOVERY_MAX_FAILURES, auth::RECOVERY_LOCKOUT_SECS)
+}
+
 /// Serve the dashboard router on an already-bound TCP listener.
 pub async fn serve_listener(
     listener: tokio::net::TcpListener,
     router: Router,
 ) -> std::io::Result<()> {
-    axum::serve(listener, router).await
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await
 }
 
 /// Replace a success response when the change was saved but could not be made active.
@@ -1130,7 +1146,7 @@ pub fn build_router(state: Arc<WebState>) -> Router {
             "/api/mobile/session",
             post(mobile_api::mobile_session_handler),
         )
-        .route("/backup/download", get(routes_v2::backup_download_handler))
+        .route("/backup/download", post(routes_v2::backup_download_submit))
         .route("/backup/restore", post(routes_v2::backup_restore_submit))
         .route("/api/peer/status", get(peer_api::peer_status_handler))
         .route("/api/peer/snapshot", get(peer_api::peer_snapshot_handler))
@@ -1895,6 +1911,7 @@ async fn login_page(
 
 async fn login_submit(
     State(state): State<Arc<WebState>>,
+    client: client::ClientAddr,
     headers: HeaderMap,
     Form(form): Form<LoginForm>,
 ) -> Response {
@@ -1909,26 +1926,6 @@ async fn login_submit(
     }
     let host_val = host.unwrap_or("");
     let now_unix = state.wall_clock.unix_secs();
-    if let Ok(guard) = state.login_failures.lock() {
-        if guard.1 > now_unix {
-            return render_html(
-                LoginTemplate {
-                    title: "Sign in",
-                    authenticated: false,
-                    active_nav: "",
-                    csrf_token: String::new(),
-                    passkey_host_eligible: passkeys::is_passkey_rp_host_eligible(host_val),
-                    desktop_app: is_desktop_app_request(&headers),
-                    reset_notice: None,
-                    error: Some(
-                        "Too many failed sign-in attempts. Wait 15 minutes and try again."
-                            .to_owned(),
-                    ),
-                },
-                StatusCode::TOO_MANY_REQUESTS,
-            );
-        }
-    }
     let Ok(_permit) = state.argon2_semaphore.try_acquire() else {
         return render_html(
             LoginTemplate {
@@ -1947,6 +1944,27 @@ async fn login_submit(
             StatusCode::TOO_MANY_REQUESTS,
         );
     };
+    let may_try = state
+        .login_failures
+        .lock()
+        .is_ok_and(|mut limiter| limiter.begin_attempt(client, now_unix));
+    if !may_try {
+        return render_html(
+            LoginTemplate {
+                title: "Sign in",
+                authenticated: false,
+                active_nav: "",
+                csrf_token: String::new(),
+                passkey_host_eligible: passkeys::is_passkey_rp_host_eligible(host_val),
+                desktop_app: is_desktop_app_request(&headers),
+                reset_notice: None,
+                error: Some(
+                    "Too many failed sign-in attempts. Wait 15 minutes and try again.".to_owned(),
+                ),
+            },
+            StatusCode::TOO_MANY_REQUESTS,
+        );
+    }
     let stored_hash = state
         .store
         .lock()
@@ -1956,13 +1974,6 @@ async fn login_submit(
         .as_deref()
         .is_some_and(|h| verify_password(&form.password, h));
     if !valid {
-        if let Ok(mut guard) = state.login_failures.lock() {
-            guard.0 = guard.0.saturating_add(1);
-            if guard.0 >= auth::LOGIN_MAX_FAILURES {
-                guard.1 = now_unix.saturating_add(auth::LOGIN_LOCKOUT_SECS);
-                guard.0 = 0;
-            }
-        }
         return render_html(
             LoginTemplate {
                 title: "Sign in",
@@ -1977,8 +1988,8 @@ async fn login_submit(
             StatusCode::UNAUTHORIZED,
         );
     }
-    if let Ok(mut guard) = state.login_failures.lock() {
-        *guard = (0, 0);
+    if let Ok(mut limiter) = state.login_failures.lock() {
+        limiter.succeeded(client);
     }
     let now = state.clock.now();
     let session = state.sessions.lock().unwrap().create(now);
@@ -2073,6 +2084,7 @@ async fn recovery_code_revoke_submit(
 
 async fn recovery_code_reset_submit(
     State(state): State<Arc<WebState>>,
+    client: client::ClientAddr,
     headers: HeaderMap,
     Form(form): Form<RecoveryResetForm>,
 ) -> Response {
@@ -2084,9 +2096,19 @@ async fn recovery_code_reset_submit(
     }
     let host = passkeys::strip_host_port(raw_host.unwrap_or("localhost"));
     let now_unix = state.wall_clock.unix_secs();
-    if let Ok(guard) = state.recovery_failures.lock() {
-        if guard.0 >= auth::RECOVERY_MAX_FAILURES && now_unix < guard.1 {
-            return render_html(
+    let Ok(_permit) = state.argon2_semaphore.try_acquire() else {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many sign-in attempts in progress. Please wait a moment and try again.",
+        )
+            .into_response();
+    };
+    let may_try = state
+        .recovery_failures
+        .lock()
+        .is_ok_and(|mut limiter| limiter.begin_attempt(client, now_unix));
+    if !may_try {
+        return render_html(
                 LoginTemplate {
                     title: "Sign in",
                     authenticated: false,
@@ -2102,7 +2124,6 @@ async fn recovery_code_reset_submit(
                 },
                 StatusCode::TOO_MANY_REQUESTS,
             );
-        }
     }
     let stored_hash = state
         .store
@@ -2119,16 +2140,6 @@ async fn recovery_code_reset_submit(
         .as_deref()
         .is_some_and(|h| verify_password(&normalized, h));
     if !ok {
-        if let Ok(mut guard) = state.recovery_failures.lock() {
-            if now_unix >= guard.1 {
-                *guard = (1, now_unix.saturating_add(auth::RECOVERY_LOCKOUT_SECS));
-            } else {
-                guard.0 = guard.0.saturating_add(1);
-                if guard.0 >= auth::RECOVERY_MAX_FAILURES {
-                    guard.1 = now_unix.saturating_add(auth::RECOVERY_LOCKOUT_SECS);
-                }
-            }
-        }
         return render_html(
             LoginTemplate {
                 title: "Sign in",
@@ -2142,6 +2153,9 @@ async fn recovery_code_reset_submit(
             },
             StatusCode::UNAUTHORIZED,
         );
+    }
+    if let Ok(mut limiter) = state.recovery_failures.lock() {
+        limiter.succeeded(client);
     }
     if let Some(confirm) = form.confirm_password.as_deref() {
         if confirm != form.new_password {
@@ -2178,9 +2192,6 @@ async fn recovery_code_reset_submit(
     // Consume the one-time recovery code immediately and reset failure count.
     if let Ok(mut store) = state.store.lock() {
         let _ = store.set_setting(auth::RECOVERY_CODE_HASH_SETTING, "");
-    }
-    if let Ok(mut guard) = state.recovery_failures.lock() {
-        *guard = (0, 0);
     }
     Redirect::to("/login?reset=ok").into_response()
 }
@@ -2563,20 +2574,29 @@ async fn edit_rule_submit(
             StatusCode::BAD_REQUEST,
         );
     };
-    let updated_rule = Rule {
-        id: rule_id.clone(),
-        scope: RuleScope::Household,
-        pattern,
-        action,
-        note: trimmed_note(&form.note),
-    };
+    let note = trimmed_note(&form.note);
     let result = state
         .store
         .lock()
         .map_err(|_| "Store lock poisoned.".to_owned())
-        .and_then(|mut s| s.upsert_rule(updated_rule).map_err(|e| e.to_string()));
+        .and_then(|mut s| {
+            // Keep who the rule applies to. The form only edits the pattern, action and note.
+            let snapshot = s.load_active_snapshot().map_err(|e| e.to_string())?;
+            let Some(existing) = snapshot.rules().iter().find(|r| r.id == rule_id) else {
+                return Ok(None);
+            };
+            let updated = Rule {
+                id: rule_id.clone(),
+                scope: existing.scope.clone(),
+                pattern,
+                action,
+                note,
+            };
+            s.upsert_rule(updated).map(Some).map_err(|e| e.to_string())
+        });
     match result {
-        Ok(snapshot) => {
+        Ok(None) => (StatusCode::NOT_FOUND, "Rule not found.").into_response(),
+        Ok(Some(snapshot)) => {
             state.sync_dns_policy(snapshot);
             render_rules_page(
                 &state,
@@ -2975,11 +2995,7 @@ async fn enroll_issue_submit(
             );
         }
     };
-    use rand_core::RngCore as _;
-    let mut bytes = [0u8; 4];
-    rand_core::OsRng.fill_bytes(&mut bytes);
-    let num = u32::from_be_bytes(bytes) % 1_000_000;
-    let code = format!("{:03}-{:03}", num / 1000, num % 1000);
+    let code = mobile_api::generate_pairing_token(16);
     let now_unix = state.wall_clock.unix_secs().max(0) as u64;
     let mut reg = peer_api::load_enrollment_registry(&state);
     reg.issue_token(&code, role, now_unix.saturating_add(900));
@@ -4102,15 +4118,16 @@ mod tests {
         // NK-709: Backup download requires auth and returns a valid SQLite snapshot.
         let bak_unauth = raw_http(
             addr,
-            &format!("GET /backup/download HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"),
+            &format!("POST /backup/download HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 12\r\nConnection: close\r\n\r\ncsrf_token=x"),
         )
         .await;
-        assert!(bak_unauth.starts_with("HTTP/1.1 303"));
+        assert!(bak_unauth.starts_with("HTTP/1.1 401"));
 
         let bak_ok = raw_http(
             addr,
             &format!(
-                "GET /backup/download HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+                "POST /backup/download HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\ncsrf_token={csrf}",
+                "csrf_token=".len() + csrf.len()
             ),
         )
         .await;
@@ -5622,7 +5639,7 @@ mod tests {
         assert!(locked.starts_with("HTTP/1.1 429"));
 
         // Clear lockout for the consume-once verification.
-        *state.recovery_failures.lock().unwrap() = (0, 0);
+        *state.recovery_failures.lock().unwrap() = new_recovery_limiter();
 
         // Valid code2 resets password, ends existing sessions, and consumes itself.
         let ok = post(
@@ -7737,7 +7754,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let srv = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
+            let _ = serve_listener(listener, app).await;
         });
 
         let post_login = |pw: &str| {

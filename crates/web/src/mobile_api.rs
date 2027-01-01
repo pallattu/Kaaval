@@ -66,7 +66,7 @@ pub fn active_tls_fingerprint(state: &WebState) -> Option<String> {
     crate::tls::cert_sha256_fingerprint(cert_path).ok()
 }
 
-fn generate_pairing_token(len: usize) -> String {
+pub(crate) fn generate_pairing_token(len: usize) -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     let mut bytes = vec![0u8; len];
     use rand_core::RngCore as _;

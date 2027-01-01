@@ -4,7 +4,7 @@
 //! family profiles, schedules, rebinding protection, RRL, anomaly detection, and caching match
 //! UDP/TCP/DoT identically.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use axum::body::Bytes;
@@ -12,6 +12,7 @@ use axum::extract::{Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 
+use crate::client::ClientAddr;
 use crate::{AuthenticatedAdmin, WebState};
 
 const MAX_DOH_QUERY_BYTES: usize = 65_535;
@@ -78,13 +79,21 @@ fn dns_wire_response(resp: Vec<u8>) -> Response {
         .into_response()
 }
 
-fn loopback_peer() -> SocketAddr {
-    SocketAddr::from((Ipv4Addr::LOCALHOST, 0))
+/// Answer as the connected device, so its profile, limits and activity apply (`NK-1122`).
+async fn answer_query(handle: &kaaval_dns::DnsHandle, client: ClientAddr, wire: &[u8]) -> Response {
+    let Some(peer) = client.0 else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "Client address unknown").into_response();
+    };
+    match handle.process_wire_query(peer, wire).await {
+        Some(resp) => dns_wire_response(resp),
+        None => StatusCode::BAD_REQUEST.into_response(),
+    }
 }
 
 /// `POST /dns-query`: RFC 8484 DNS-over-HTTPS binary wire query.
 pub(crate) async fn doh_post_handler(
     State(state): State<Arc<WebState>>,
+    client: ClientAddr,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -106,15 +115,13 @@ pub(crate) async fn doh_post_handler(
     if body.is_empty() || body.len() > MAX_DOH_QUERY_BYTES {
         return (StatusCode::BAD_REQUEST, "Invalid DNS message length").into_response();
     }
-    match handle.process_wire_query(loopback_peer(), &body).await {
-        Some(resp) => dns_wire_response(resp),
-        None => StatusCode::BAD_REQUEST.into_response(),
-    }
+    answer_query(handle, client, &body).await
 }
 
 /// `GET /dns-query?dns=<base64url>`: RFC 8484 DNS-over-HTTPS GET query.
 pub(crate) async fn doh_get_handler(
     State(state): State<Arc<WebState>>,
+    client: ClientAddr,
     Query(query): Query<DohGetQuery>,
 ) -> Response {
     let Some(ref handle) = state.dns_handle else {
@@ -126,10 +133,7 @@ pub(crate) async fn doh_get_handler(
     if wire.is_empty() || wire.len() > MAX_DOH_GET_BYTES {
         return (StatusCode::BAD_REQUEST, "Invalid DNS message length").into_response();
     }
-    match handle.process_wire_query(loopback_peer(), &wire).await {
-        Some(resp) => dns_wire_response(resp),
-        None => StatusCode::BAD_REQUEST.into_response(),
-    }
+    answer_query(handle, client, &wire).await
 }
 
 fn xml_escape(s: &str) -> String {
@@ -281,6 +285,7 @@ mod tests {
     use kaaval_dns::{DnsConfig, DnsServer};
     use kaaval_policy::PolicySnapshot;
     use kaaval_storage::Store;
+    use std::net::{Ipv4Addr, SocketAddr};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
 
@@ -384,7 +389,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let web_srv = tokio::spawn(async move {
-            let _ = axum::serve(listener, build_router(state)).await;
+            let _ = crate::serve_listener(listener, build_router(state)).await;
         });
 
         // POST blocked.example -> 200 application/dns-message with NXDOMAIN (rcode 3).
@@ -434,6 +439,74 @@ mod tests {
         web_srv.abort();
         dns_handle.shutdown();
         let _ = dns_task.await;
+    }
+
+    /// Blocks every client and records which ones the resolver was asked about.
+    #[derive(Default)]
+    struct BlockAndRecord(std::sync::Mutex<Vec<SocketAddr>>);
+
+    impl kaaval_dns::ProfileResolver for BlockAndRecord {
+        fn profile_for_client(&self, _: SocketAddr) -> Option<kaaval_core::ProfileId> {
+            None
+        }
+        fn is_client_blocked(&self, client: SocketAddr) -> bool {
+            self.0.lock().unwrap().push(client);
+            true
+        }
+    }
+
+    /// NK-1122: device policy must see the connected client, not the dashboard's own address.
+    #[tokio::test]
+    async fn doh_queries_use_the_connected_client_address() {
+        let seen = Arc::new(BlockAndRecord::default());
+        let server = DnsServer::bind_with(
+            DnsConfig::loopback(0, vec!["127.0.0.1:9".parse().unwrap()]),
+            PolicySnapshot::allow_all(),
+            seen.clone(),
+            Arc::new(kaaval_dns::SystemClock),
+        )
+        .await
+        .unwrap();
+        let state = Arc::new(WebState::with_dependencies(
+            Store::open_in_memory().unwrap(),
+            DEFAULT_SESSION_TTL,
+            false,
+            Arc::new(kaaval_dns::SystemClock),
+            Some(server.handle()),
+        ));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = build_router(Arc::clone(&state));
+        let web = tokio::spawn(crate::serve_listener(listener, app));
+
+        let query = b64url_nopad(&build_query_wire("site.example"));
+        let request = format!(
+            "GET /dns-query?dns={query} HTTP/1.1\r\nHost: {addr}\r\nX-Forwarded-For: 192.0.2.1\r\nConnection: close\r\n\r\n"
+        );
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let client = stream.local_addr().unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).await.unwrap();
+        assert!(split_http(&raw).0.starts_with("HTTP/1.1 200"));
+        {
+            let seen = seen.0.lock().unwrap();
+            assert!(
+                !seen.is_empty() && seen.iter().all(|a| *a == client),
+                "{seen:?}"
+            );
+        }
+        web.abort();
+
+        // Without a recorded address the query is refused instead of treated as local.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let web = tokio::spawn(async move {
+            let _ = axum::serve(listener, build_router(state)).await;
+        });
+        let raw = send_raw(addr, request.as_bytes()).await;
+        assert!(split_http(&raw).0.starts_with("HTTP/1.1 500"));
+        web.abort();
     }
 
     #[test]
