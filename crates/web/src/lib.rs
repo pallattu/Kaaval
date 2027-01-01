@@ -580,6 +580,7 @@ impl WebState {
                 let _ = endpoint_routes::sync_definitions_from_manifest(
                     &state,
                     routes_v2::DEFAULT_DEFS_MANIFEST_URL,
+                    None,
                 )
                 .await;
                 tokio::time::sleep(interval).await;

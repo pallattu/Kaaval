@@ -103,8 +103,6 @@ pub(crate) struct EndpointDefsRemoteForm {
     csrf_token: String,
     url: String,
     ca_path: String,
-    revision: u64,
-    sha256: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -1146,8 +1144,28 @@ pub(crate) async fn endpoint_defs_update_submit(
     }
 }
 
-/// Download and atomically activate malware definitions over CA-pinned HTTPS (`NK-952`),
-/// keeping the previous database active on any download, TLS, checksum, or format failure.
+/// Keys trusted for downloaded definitions: the built-in ones, unless the operator sets
+/// `KAAVAL_DEFS_PUBKEY_HEX` (comma-separated) to trust their own instead.
+fn trusted_definition_keys(configured: Option<&str>) -> Vec<String> {
+    let own: Vec<String> = configured
+        .unwrap_or_default()
+        .split(',')
+        .map(|key| key.trim().to_owned())
+        .filter(|key| !key.is_empty())
+        .collect();
+    if own.is_empty() {
+        kaaval_updater::DEFINITION_PUBLIC_KEYS
+            .iter()
+            .map(|key| (*key).to_owned())
+            .collect()
+    } else {
+        own
+    }
+}
+
+/// Download and atomically activate malware definitions over CA-pinned HTTPS (`NK-952`).
+/// They must be signed by a trusted key and unexpired (`NK-1132`). The previous database stays
+/// active on any download, TLS, signature, checksum, or format failure.
 pub(crate) async fn update_definitions_from_https(
     state: &WebState,
     url: &str,
@@ -1167,47 +1185,12 @@ pub(crate) async fn update_definitions_from_https(
         expires_unix,
     };
     let updater = kaaval_updater::DefinitionUpdater::new(&active_path);
-    let trusted_pubkeys: Vec<String> = std::env::var("KAAVAL_DEFS_PUBKEY_HEX")
-        .ok()
-        .map(|s| {
-            s.split(',')
-                .map(|p| p.trim().to_owned())
-                .filter(|p| !p.is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
+    let keys = trusted_definition_keys(std::env::var("KAAVAL_DEFS_PUBKEY_HEX").ok().as_deref());
+    let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
     let now_unix = state.wall_clock.unix_secs();
-    let outcome = if !trusted_pubkeys.is_empty() {
-        let key_refs: Vec<&str> = trusted_pubkeys.iter().map(String::as_str).collect();
-        if expires_unix.is_some() {
-            updater
-                .apply_signed_update_at(&payload, &manifest, signature_hex, &key_refs, now_unix)
-                .map_err(|e| format!("Update rejected; previous definitions kept: {e}"))?
-        } else {
-            let sig = signature_hex.unwrap_or("");
-            let matched = key_refs
-                .iter()
-                .find(|k| {
-                    kaaval_updater::ed25519::verify_ed25519_hex(k, &manifest.signing_payload(), sig)
-                })
-                .copied()
-                .unwrap_or(key_refs[0]);
-            updater
-                .apply_signed_update(&payload, &manifest, signature_hex, matched)
-                .map_err(|e| format!("Update rejected; previous definitions kept: {e}"))?
-        }
-    } else {
-        if let Some(exp) = expires_unix {
-            if now_unix >= exp {
-                return Err(format!(
-                    "Update rejected; previous definitions kept: definition manifest expired (expires_unix={exp}, now_unix={now_unix})"
-                ));
-            }
-        }
-        updater
-            .apply_update(&payload, &manifest)
-            .map_err(|e| format!("Update rejected; previous definitions kept: {e}"))?
-    };
+    let outcome = updater
+        .apply_signed_update_at(&payload, &manifest, signature_hex, &key_refs, now_unix)
+        .map_err(|e| format!("Update rejected; previous definitions kept: {e}"))?;
     let now = now_unix.to_string();
     if let Ok(mut store) = state.store.lock() {
         let _ = store.set_setting(ENDPOINT_DEFS_LAST_UPDATE_SETTING, &now);
@@ -1328,11 +1311,15 @@ fn defs_already_settled(
 pub(crate) async fn sync_definitions_from_manifest(
     state: &WebState,
     manifest_url: &str,
+    ca_cert_path: Option<&std::path::Path>,
 ) -> Result<DefsSyncOutcome, String> {
     let active_path = endpoint_defs_path(state)
         .ok_or_else(|| "Local definition storage is not configured.".to_owned())?;
-    let ca_bundle = crate::https_feed::default_system_ca_bundle()
-        .ok_or_else(|| "No system TLS CA bundle found on this computer.".to_owned())?;
+    let ca_bundle = match ca_cert_path {
+        Some(path) => path,
+        None => crate::https_feed::default_system_ca_bundle()
+            .ok_or_else(|| "No system TLS CA bundle found on this computer.".to_owned())?,
+    };
     let manifest_bytes =
         crate::https_feed::fetch_https_feed_with_ca(manifest_url, ca_bundle, None).await?;
     let manifest_text = std::str::from_utf8(&manifest_bytes)
@@ -1375,7 +1362,12 @@ pub(crate) async fn endpoint_defs_check_submit(
     if !crate::constant_time_eq(session.csrf_token.as_bytes(), form.csrf_token.as_bytes()) {
         return Redirect::to("/endpoint?error=Session+check+failed").into_response();
     }
-    match sync_definitions_from_manifest(&state, DEFAULT_DEFS_MANIFEST_URL).await {
+    let result = sync_definitions_from_manifest(&state, DEFAULT_DEFS_MANIFEST_URL, None).await;
+    defs_sync_response(result)
+}
+
+fn defs_sync_response(result: Result<DefsSyncOutcome, String>) -> Response {
+    match result {
         Ok(DefsSyncOutcome::UpToDate { revision }) => Redirect::to(&format!(
             "/endpoint?flash={}",
             pct_encode(&format!("Definitions are up to date (rev {revision})."))
@@ -1416,26 +1408,10 @@ pub(crate) async fn endpoint_defs_remote_submit(
     if !crate::constant_time_eq(session.csrf_token.as_bytes(), form.csrf_token.as_bytes()) {
         return Redirect::to("/endpoint?error=Session+check+failed").into_response();
     }
-    match update_definitions_from_https(
-        &state,
-        form.url.trim(),
-        std::path::Path::new(form.ca_path.trim()),
-        form.revision,
-        form.sha256.trim(),
-        None,
-        None,
-    )
-    .await
-    {
-        Ok(outcome) => {
-            let msg = format!(
-                "Definitions updated remotely to revision {} ({} rules).",
-                outcome.active_revision, outcome.rule_count
-            );
-            Redirect::to(&format!("/endpoint?flash={}", pct_encode(&msg))).into_response()
-        }
-        Err(err) => Redirect::to(&format!("/endpoint?error={}", pct_encode(&err))).into_response(),
-    }
+    let ca_path = Some(form.ca_path.trim())
+        .filter(|path| !path.is_empty())
+        .map(std::path::Path::new);
+    defs_sync_response(sync_definitions_from_manifest(&state, form.url.trim(), ca_path).await)
 }
 
 pub(crate) async fn endpoint_defs_rollback_submit(
@@ -1602,8 +1578,45 @@ pub(crate) async fn endpoint_quarantine_delete_submit(
 
 #[cfg(test)]
 mod definition_hold_tests {
-    use super::{defs_already_settled, DefsSyncOutcome};
+    use super::{defs_already_settled, trusted_definition_keys, DefsSyncOutcome};
     use kaaval_updater::{sha256_hex, DefinitionUpdater, UpdateManifest};
+
+    #[test]
+    fn downloads_trust_the_built_in_key_unless_the_operator_sets_their_own() {
+        for unset in [None, Some(""), Some(" , ")] {
+            assert_eq!(
+                trusted_definition_keys(unset),
+                kaaval_updater::DEFINITION_PUBLIC_KEYS
+            );
+        }
+        assert_eq!(trusted_definition_keys(Some(" aa, bb ")), ["aa", "bb"]);
+    }
+
+    #[test]
+    fn the_published_definitions_are_signed_with_a_built_in_key() {
+        let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../site/data");
+        let text = std::fs::read_to_string(data.join("kaaval-defs.json")).unwrap();
+        let remote = super::parse_defs_manifest(&text).unwrap();
+        let payload = std::fs::read(data.join("kaaval.kvsig")).unwrap();
+        let dir = std::env::temp_dir().join(format!("kaaval-defs-live-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let manifest = UpdateManifest {
+            revision: remote.revision,
+            sha256_hex: remote.sha256,
+            format: remote.format,
+            expires_unix: remote.expires_unix,
+        };
+        DefinitionUpdater::new(&dir.join("kaaval.kvsig"))
+            .apply_signed_update_at(
+                &payload,
+                &manifest,
+                remote.ed25519_signature.as_deref(),
+                kaaval_updater::DEFINITION_PUBLIC_KEYS,
+                remote.expires_unix.unwrap() - 1,
+            )
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn automatic_updates_wait_for_a_newer_revision_after_a_rollback() {

@@ -101,6 +101,9 @@ class BuildDefsTests(unittest.TestCase):
                 capture_output=True,
             )
 
+    def test_reads_the_keys_built_into_the_app(self) -> None:
+        self.assertEqual([len(key) for key in build_defs.app_trusted_keys()], [64])
+
     def test_release_check_requires_a_matching_unexpired_signature(self) -> None:
         if not shutil.which("openssl"):
             self.skipTest("openssl not available")
@@ -123,7 +126,7 @@ class BuildDefsTests(unittest.TestCase):
 
             def problems(now: int = expires - 1, **changes: object) -> list[str]:
                 out.write_text(build_defs.json.dumps({**manifest, **changes}), encoding="utf-8")
-                return build_defs.verify_release(db, out, now)
+                return build_defs.verify_release(db, out, now, [manifest.get("ed25519PublicKey", "")])
 
             self.assertIn("not signed", problems()[0])
             try:
@@ -132,6 +135,10 @@ class BuildDefsTests(unittest.TestCase):
                 self.skipTest("openssl cannot sign raw Ed25519 input")
             manifest.update(ed25519PublicKey=pub, ed25519Signature=sig)
             self.assertEqual(problems(), [])
+            self.assertEqual(
+                build_defs.verify_release(db, out, expires - 1),
+                ["manifest is signed with a key the app does not trust"],
+            )
             self.assertIn("no future expiry", problems(now=expires)[0])
             self.assertIn("signature is invalid", problems(expiresUnix=expires + 1)[0])
             db.write_bytes(payload + b"h\t" + b"b" * 64 + b"\n")

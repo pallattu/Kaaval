@@ -30,10 +30,17 @@
 
 ## Checks before publishing
 
-- Definitions need a valid Ed25519 signature, a matching SHA-256 and revision, and a future expiry. Each manifest expires after seven days.
+- Definitions need a valid Ed25519 signature from a key built into the app, a matching SHA-256 and revision, and a future expiry. Each manifest expires after seven days.
 - The Threat Radar site must pass `tests/verify_site.py`.
 - A failed job publishes nothing, so the last data stays live. GitHub emails the owner about failed scheduled runs.
 
 To stop publishing, set `KAAVAL_PUBLISH_DATA` to `false`.
 
-Clients verify signatures only when `KAAVAL_DEFS_PUBKEY_HEX` is set. Shipping the public key with the app is tracked in NK-1132.
+## The signing key in the app
+
+The public key is built into the app as `DEFINITION_PUBLIC_KEYS` in `crates/updater/src/lib.rs`. Downloaded definitions without a valid signature from it, or without a future expiry, are rejected and the previous ones stay active. Releases before this change check only the checksum and expiry.
+
+- **Replace the key:** add the new public key next to the old one and release the app. After most installs have updated, change the `KAAVAL_DEFS_SIGNING_KEY_PEM` secret, then remove the old key in a later release. The publish job refuses a key that is not in the list.
+- **Lost key:** installs cannot accept new definitions until they update to a release with a new key.
+- **Your own definitions server:** set `KAAVAL_DEFS_PUBKEY_HEX` to your public key. It replaces the built-in key, and several keys are separated by commas.
+- **Local files:** installing a file by hand, in the dashboard or with the command line, checks only the checksum you enter.

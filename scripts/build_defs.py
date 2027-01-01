@@ -44,7 +44,16 @@ def fetch_text(url: str, attempts: int = 3) -> str:
     raise AssertionError("unreachable")
 
 
-def verify_release(db_path: Path, manifest_path: Path, now_unix: int) -> list[str]:
+def app_trusted_keys() -> list[str]:
+    """Read the public keys built into the app, so unusable definitions are never published."""
+    source = (Path(__file__).resolve().parent.parent / "crates/updater/src/lib.rs").read_text(encoding="utf-8")
+    block = source.split("pub const DEFINITION_PUBLIC_KEYS", 1)[1].split(";", 1)[0]
+    return re.findall(r'"([0-9a-f]{64})"', block)
+
+
+def verify_release(
+    db_path: Path, manifest_path: Path, now_unix: int, trusted_keys: list[str] | None = None
+) -> list[str]:
     """List reasons why a built database and manifest must not be published."""
     payload = db_path.read_bytes()
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -63,6 +72,8 @@ def verify_release(db_path: Path, manifest_path: Path, now_unix: int) -> list[st
     if len(pub) != 32 or len(sig) != 64:
         problems.append("manifest is not signed; set KAAVAL_DEFS_SIGNING_KEY_PEM")
         return problems
+    if pub.hex() not in (app_trusted_keys() if trusted_keys is None else trusted_keys):
+        problems.append("manifest is signed with a key the app does not trust")
     with tempfile.TemporaryDirectory(prefix="kaaval-verify-") as tmp:
         key, msg, sig_file = (Path(tmp) / name for name in ("pub.der", "msg", "sig"))
         key.write_bytes(bytes.fromhex("302a300506032b6570032100") + pub)

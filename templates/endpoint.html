@@ -223,7 +223,7 @@
 
 <section class="panel">
   <h2>Definitions &amp; rollback</h2>
-  <p class="hint">Definitions update independently of the Kaaval app and home network blocklists. Kaaval checks the manifest over HTTPS, verifies the checksum before activating, and keeps the previous working database if anything fails.</p>
+  <p class="hint">Definitions update independently of the Kaaval app and home network blocklists. Kaaval checks the manifest over HTTPS, verifies the signature, expiry, and checksum before activating, and keeps the previous working database if anything fails.</p>
   {% if endpoint_configured %}
   <div class="btn-row spacer-top">
     <form method="post" action="/endpoint/defs/check" class="inline-form">
@@ -241,7 +241,8 @@
     <summary>Advanced manual update</summary>
     <form method="post" action="/endpoint/defs/update" class="compact-form spacer-top">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <label for="def-payload">Local verified definition file</label>
+      <p class="hint">A local file is checked only against the checksum you enter, not a signature. Use one only from a source you trust.</p>
+      <label for="def-payload">Local definition file</label>
       <input id="def-payload" name="payload_path" type="text" placeholder="/path/to/definitions" required>
       <label for="def-revision">Revision number</label>
       <input id="def-revision" name="revision" type="number" min="1" required>
@@ -253,14 +254,11 @@
     </form>
     <form method="post" action="/endpoint/defs/remote" class="compact-form spacer-top">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <label for="def-url">Verified HTTPS update URL (optional)</label>
-      <input id="def-url" name="url" type="url" value="https://kaaval.pallattu.dev/data/kaaval.kvsig" placeholder="https://kaaval.pallattu.dev/data/kaaval.kvsig" required>
-      <label for="def-ca">Trusted CA certificate file path</label>
-      <input id="def-ca" name="ca_path" type="text" placeholder="/path/to/ca.pem" required>
-      <label for="def-remote-rev">Expected revision number</label>
-      <input id="def-remote-rev" name="revision" type="number" min="1" required>
-      <label for="def-remote-sha">Expected SHA-256 checksum</label>
-      <input id="def-remote-sha" name="sha256" type="text" placeholder="64-character hex checksum" required>
+      <label for="def-url">HTTPS manifest address</label>
+      <input id="def-url" name="url" type="url" value="https://kaaval.pallattu.dev/data/kaaval-defs.json" required>
+      <label for="def-ca">Trusted CA certificate file path (optional)</label>
+      <input id="def-ca" name="ca_path" type="text" placeholder="Uses this computer's certificates when empty">
+      <p class="hint">The manifest must be signed by a key Kaaval trusts and must not be expired.</p>
       <div class="btn-row spacer-top">
         <button class="btn btn-secondary" type="submit">Download and verify update</button>
       </div>

@@ -14,6 +14,13 @@ use std::path::{Path, PathBuf};
 pub use kaaval_signatures::sha256_hex;
 use kaaval_signatures::{SignatureDb, FORMAT_MAGIC};
 
+/// Public halves of the keys that sign published definitions (`NK-1132`).
+///
+/// To rotate, release an app that lists both keys before signing with the new one.
+/// `scripts/build_defs.py` reads this list and refuses to publish with any other key.
+pub const DEFINITION_PUBLIC_KEYS: &[&str] =
+    &["5dca2c45a4339e02719fedec036ae2fb223ff11880a7ea7469310d82f8048c37"];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateManifest {
     pub revision: u64,
@@ -156,23 +163,6 @@ impl DefinitionUpdater {
         SignatureDb::load_file(&self.active_path)
             .ok()
             .map(|db| db.revision)
-    }
-
-    /// Verify an Ed25519 manifest signature against `trusted_pubkey_hex` before applying.
-    pub fn apply_signed_update(
-        &self,
-        payload: &[u8],
-        manifest: &UpdateManifest,
-        signature_hex: Option<&str>,
-        trusted_pubkey_hex: &str,
-    ) -> Result<UpdateOutcome, UpdateError> {
-        let Some(sig) = signature_hex.map(str::trim).filter(|s| !s.is_empty()) else {
-            return Err(UpdateError::SignatureMissing);
-        };
-        if !ed25519::verify_ed25519_hex(trusted_pubkey_hex, &manifest.signing_payload(), sig) {
-            return Err(UpdateError::SignatureInvalid);
-        }
-        self.apply_update(payload, manifest)
     }
 
     /// Verify a signed manifest against any trusted key (key rotation) and enforce
@@ -408,54 +398,64 @@ mod tests {
     }
 
     #[test]
-    fn signed_update_rejects_missing_or_bad_signature_and_accepts_valid_ed25519() {
+    fn signed_update_requires_a_trusted_signature_and_a_future_expiry() {
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
         let active = tmp_path("signed");
         let updater = DefinitionUpdater::new(&active);
-        let pk = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
-        let sig = "054172de74d0df6737bd841ecfbed7fd15e6acd8b3f93bfc5f13e74474f4aef470ab01408af5a891953820ade57ba2ceb5dacc03564b29fa7eed3c348d307f02";
+        let key = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
+        let public = hex(key.public_key().as_ref());
         let v1 = b"KVSIG1\nrevision=1\nrule\tKVL-U1\thigh\tTest\t4142\n";
-        let m1 = UpdateManifest {
+        let manifest = |expires_unix| UpdateManifest {
             revision: 1,
             sha256_hex: sha256_hex(v1),
             format: "KVSIG1".to_owned(),
-            expires_unix: None,
+            expires_unix,
+        };
+        let sign = |m: &UpdateManifest| hex(key.sign(&m.signing_payload()).as_ref());
+        let apply = |m: &UpdateManifest, sig: Option<&str>, keys: &[&str], now| {
+            updater.apply_signed_update_at(v1, m, sig, keys, now)
         };
 
+        let good = manifest(Some(100));
+        let sig = sign(&good);
+        for missing in [None, Some(" ")] {
+            assert_eq!(
+                apply(&good, missing, &[&public], 99),
+                Err(UpdateError::SignatureMissing)
+            );
+        }
+        // A valid signature from a key that is not trusted, no keys, or changed fields.
+        for (m, keys) in [
+            (&good, DEFINITION_PUBLIC_KEYS),
+            (&good, &[]),
+            (&manifest(Some(101)), &[public.as_str()]),
+        ] {
+            assert_eq!(
+                apply(m, Some(&sig), keys, 99),
+                Err(UpdateError::SignatureInvalid)
+            );
+        }
         assert_eq!(
-            updater.apply_signed_update(v1, &m1, None, pk),
-            Err(UpdateError::SignatureMissing)
+            apply(&good, Some(&sig), &[&public], 100),
+            Err(UpdateError::ManifestExpired {
+                expires_unix: 100,
+                now_unix: 100
+            })
         );
+        let endless = manifest(None);
         assert_eq!(
-            updater.apply_signed_update(v1, &m1, Some(&"00".repeat(64)), pk),
-            Err(UpdateError::SignatureInvalid)
+            apply(&endless, Some(&sign(&endless)), &[&public], 99),
+            Err(UpdateError::ManifestExpired {
+                expires_unix: 0,
+                now_unix: 99
+            })
         );
         assert_eq!(updater.current_revision(), None);
 
-        let outcome = updater
-            .apply_signed_update(v1, &m1, Some(sig), pk)
-            .expect("valid signed update");
+        // Any trusted key is enough, so keys can be rotated.
+        let outcome = apply(&good, Some(&sig), &["00", &public], 99).expect("valid signed update");
         assert_eq!(outcome.active_revision, 1);
-        assert_eq!(updater.current_revision(), Some(1));
-
-        // TUF-style v2 expiration enforcement and key rotation check.
-        let m_exp = UpdateManifest {
-            revision: 2,
-            sha256_hex: sha256_hex(v1),
-            format: "KVSIG1".to_owned(),
-            expires_unix: Some(1_700_000_000),
-        };
-        assert!(m_exp.signing_payload().starts_with(b"kaaval-defs-v2\n"));
-        assert!(String::from_utf8(m_exp.signing_payload())
-            .unwrap()
-            .contains("expires_unix=1700000000\n"));
-        assert_eq!(
-            updater.apply_signed_update_at(v1, &m1, Some(sig), &["00", pk], 1_700_000_000),
-            Err(UpdateError::ManifestExpired {
-                expires_unix: 0,
-                now_unix: 1_700_000_000
-            })
-        );
-
         if let Some(dir) = active.parent() {
             let _ = fs::remove_dir_all(dir);
         }
