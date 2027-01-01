@@ -1,11 +1,15 @@
 {
   "format": "KVSIG1",
-  "revision": 1,
-  "updated": "2026-12-21T07:17:31Z",
-  "sha256": "57ed762f9f2a4d53fa5d4c7c9632e46e7a2b904c9c4bf65244f38213d56f902a",
-  "byteLength": 3350223,
+  "revision": 2027010115,
+  "updated": "2027-01-01T15:24:07Z",
+  "sha256": "6b5ad6d9991c10dbdf6016778415879c0dd84612155e894dcd8e77a110235cc7",
+  "byteLength": 3350232,
   "ruleCount": 50001,
   "source": "romainmarcoux/malicious-hash (MIT) + EICAR test hash",
   "license": "MIT",
-  "url": "https://kaaval.pallattu.dev/data/kaaval.kvsig"
+  "url": "https://kaaval.pallattu.dev/data/kaaval.kvsig",
+  "expires": "2027-01-08T15:24:07Z",
+  "expiresUnix": 1799421847,
+  "ed25519PublicKey": "5dca2c45a4339e02719fedec036ae2fb223ff11880a7ea7469310d82f8048c37",
+  "ed25519Signature": "d2c4593e70a7c42ec1f9320a40496de59b674eb4c4d99c002f33c99267414244100ccb742227fc5f579803209204a5380fcb779be1c881e2076299685a050c0c"
 }
