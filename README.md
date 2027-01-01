@@ -96,7 +96,7 @@ For headless Linux (`systemd`), see [packaging/systemd/kaaval.service](packaging
 | Mode | Where it runs | What it can do |
 | --- | --- | --- |
 | DNS filtering | One Mac, Linux PC, or Raspberry Pi | Apply domain rules to clients that use its resolver. Begin with one test device. |
-| Redundant DNS | Two or more reachable computers | Serve the same rules from each peer. Clients may use either server. |
+| Redundant DNS | Two or more reachable computers | Serve the same domain rules, profiles, default action and threat lists from each peer. Device assignments, schedules, service groups, rewrites and Safe Search are not synchronized yet, so set those on each peer. Clients may use either server. |
 | Gateway | Linux on the traffic path | Enforce internet pauses and quotas for traffic routed through it. |
 | Redundant gateway | Two wired Linux gateways | Move the gateway address to a healthy peer. Some connections may need to reconnect. |
 

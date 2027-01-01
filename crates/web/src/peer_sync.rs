@@ -5,11 +5,12 @@
 //! fingerprint in constant time, reads bearer credentials from callers/env (never CLI argv),
 //! validates all incoming rules before mutating SQLite, and refuses policy revision downgrades.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use kaaval_core::{Action, DomainPattern, ProfileId, Rule, RuleId, RuleScope};
+use kaaval_policy::ProfilePolicy;
 use kaaval_storage::Store;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{verify_tls12_signature, verify_tls13_signature, WebPkiSupportedAlgorithms};
@@ -52,6 +53,8 @@ pub struct RemotePeerSnapshot {
     pub revision: u64,
     pub default_action: String,
     pub rules: Vec<RemotePeerRule>,
+    /// Household profiles as `<id>\t<allow|block>` lines. Absent from older primaries.
+    pub profiles_tsv: Option<String>,
     pub lists_tsv: Option<String>,
     pub security_exceptions_tsv: Option<String>,
 }
@@ -341,6 +344,42 @@ fn parse_json_u64(raw: &str, key: &str) -> Option<u64> {
     digits.parse::<u64>().ok()
 }
 
+fn parse_peer_action(raw: &str) -> Option<Action> {
+    match raw {
+        "allow" => Some(Action::Allow),
+        "block" => Some(Action::Block),
+        _ => None,
+    }
+}
+
+pub(crate) fn serialize_peer_profiles(profiles: &[ProfilePolicy]) -> String {
+    profiles
+        .iter()
+        .map(|p| {
+            let action = match p.default_action {
+                Action::Allow => "allow",
+                Action::Block => "block",
+            };
+            format!("{}\t{action}\n", p.id)
+        })
+        .collect()
+}
+
+fn parse_peer_profiles(raw: &str) -> Result<Vec<ProfilePolicy>, String> {
+    raw.lines()
+        .map(|line| {
+            line.split_once('\t')
+                .and_then(|(id, action)| {
+                    Some(ProfilePolicy {
+                        id: ProfileId::new(id)?,
+                        default_action: parse_peer_action(action)?,
+                    })
+                })
+                .ok_or_else(|| "Malformed profiles_tsv payload in peer snapshot.".to_owned())
+        })
+        .collect()
+}
+
 /// Parse the JSON payload returned by `GET /api/peer/snapshot`.
 pub fn parse_peer_snapshot_json(raw: &str) -> Result<RemotePeerSnapshot, String> {
     let schema_version = parse_json_u64(raw, "schema_version")
@@ -425,6 +464,7 @@ pub fn parse_peer_snapshot_json(raw: &str) -> Result<RemotePeerSnapshot, String>
         });
     }
 
+    let profiles_tsv = parse_top_level_json_string(raw, "profiles_tsv");
     let lists_tsv = parse_top_level_json_string(raw, "lists_tsv");
     let security_exceptions_tsv = parse_top_level_json_string(raw, "security_exceptions_tsv");
 
@@ -434,6 +474,7 @@ pub fn parse_peer_snapshot_json(raw: &str) -> Result<RemotePeerSnapshot, String>
         revision,
         default_action,
         rules,
+        profiles_tsv,
         lists_tsv,
         security_exceptions_tsv,
     })
@@ -484,7 +525,7 @@ pub async fn post_peer_checkin_pinned(
     Ok(())
 }
 
-/// Validate all remote rules before mutating SQLite, enforcing monotonic revisions.
+/// Validate the whole snapshot, then apply it in one transaction, enforcing monotonic revisions.
 pub fn apply_remote_snapshot_to_store(
     store: &mut Store,
     snapshot: &RemotePeerSnapshot,
@@ -508,6 +549,13 @@ pub fn apply_remote_snapshot_to_store(
             snapshot.revision
         ));
     }
+    let default_action = parse_peer_action(&snapshot.default_action)
+        .ok_or_else(|| format!("Invalid default action '{}'.", snapshot.default_action))?;
+    let remote_profiles = snapshot
+        .profiles_tsv
+        .as_deref()
+        .map(parse_peer_profiles)
+        .transpose()?;
     let security_digest =
         if snapshot.lists_tsv.is_some() || snapshot.security_exceptions_tsv.is_some() {
             let lists_part = snapshot.lists_tsv.as_deref().unwrap_or("");
@@ -529,7 +577,13 @@ pub fn apply_remote_snapshot_to_store(
             None => true,
             Some(digest) => last_security_hash.as_deref() == Some(digest.as_str()),
         };
-        if security_unchanged {
+        // Backups synced by older versions may hold this revision without its default action.
+        let default_unchanged = store
+            .load_active_snapshot()
+            .map_err(|e| format!("Failed loading local policy snapshot: {e}"))?
+            .household_default()
+            == default_action;
+        if security_unchanged && default_unchanged {
             return Ok(PeerSyncOutcome {
                 primary_node_id: snapshot.node_id.clone(),
                 applied_revision: snapshot.revision,
@@ -555,16 +609,12 @@ pub fn apply_remote_snapshot_to_store(
     }
 
     let mut validated = Vec::with_capacity(snapshot.rules.len());
-    let mut incoming_ids = BTreeSet::new();
     for r in &snapshot.rules {
         let id = RuleId::new(&r.id).ok_or_else(|| format!("Invalid rule id '{}'.", r.id))?;
         let pattern = DomainPattern::parse(&r.pattern)
             .map_err(|e| format!("Invalid rule pattern '{}': {e}", r.pattern))?;
-        let action = match r.action.as_str() {
-            "allow" => Action::Allow,
-            "block" => Action::Block,
-            other => return Err(format!("Invalid rule action '{other}'.")),
-        };
+        let action = parse_peer_action(&r.action)
+            .ok_or_else(|| format!("Invalid rule action '{}'.", r.action))?;
         let scope = if r.scope == "household" {
             RuleScope::Household
         } else {
@@ -573,7 +623,6 @@ pub fn apply_remote_snapshot_to_store(
                     .ok_or_else(|| format!("Invalid profile scope '{}'.", r.scope))?,
             )
         };
-        incoming_ids.insert(id.clone());
         validated.push(Rule {
             id,
             scope,
@@ -583,44 +632,52 @@ pub fn apply_remote_snapshot_to_store(
         });
     }
 
-    let existing_rules = store
-        .load_active_snapshot()
-        .map_err(|e| format!("Failed loading local policy snapshot: {e}"))?
-        .rules()
-        .to_vec();
-    for existing in existing_rules {
-        if !incoming_ids.contains(&existing.id) {
-            store
-                .delete_rule(&existing.id)
-                .map_err(|e| format!("Failed removing stale rule '{}': {e}", existing.id))?;
+    // Keep profiles that exist only here: devices on this host may be assigned to them.
+    let mut profiles: BTreeMap<ProfileId, ProfilePolicy> = store
+        .load_profiles()
+        .map_err(|e| format!("Failed loading local profiles: {e}"))?
+        .into_iter()
+        .map(|p| (p.id.clone(), p))
+        .collect();
+    for profile in remote_profiles.into_iter().flatten() {
+        profiles.insert(profile.id.clone(), profile);
+    }
+    if snapshot.profiles_tsv.is_none() {
+        // Older primaries send profile rules without the profiles they refer to.
+        for rule in &validated {
+            if let RuleScope::Profile(id) = &rule.scope {
+                profiles.entry(id.clone()).or_insert_with(|| ProfilePolicy {
+                    id: id.clone(),
+                    default_action,
+                });
+            }
         }
     }
-    for rule in validated {
-        store
-            .upsert_rule(rule)
-            .map_err(|e| format!("Failed saving synced rule: {e}"))?;
+
+    let revision = snapshot.revision.to_string();
+    let synced_at = now_unix.to_string();
+    let mut settings: Vec<(&str, &str)> = vec![
+        (LAST_PEER_SYNC_REV_SETTING, &revision),
+        (LAST_PEER_SYNC_UNIX_SETTING, &synced_at),
+    ];
+    if let Some(raw_lists) = &snapshot.lists_tsv {
+        settings.push((crate::security_store::IMPORTED_LISTS_SETTING, raw_lists));
     }
-    if let Some(ref raw_lists) = snapshot.lists_tsv {
-        store
-            .set_setting(crate::security_store::IMPORTED_LISTS_SETTING, raw_lists)
-            .map_err(|e| format!("Failed saving synced threat lists: {e}"))?;
+    if let Some(raw_exc) = &snapshot.security_exceptions_tsv {
+        settings.push((crate::security_store::SECURITY_EXCEPTIONS_SETTING, raw_exc));
     }
-    if let Some(ref raw_exc) = snapshot.security_exceptions_tsv {
-        store
-            .set_setting(crate::security_store::SECURITY_EXCEPTIONS_SETTING, raw_exc)
-            .map_err(|e| format!("Failed saving synced security exceptions: {e}"))?;
+    if let Some(digest) = &security_digest {
+        settings.push((LAST_PEER_SYNC_SECURITY_HASH_SETTING, digest));
     }
-    if let Some(ref digest) = security_digest {
-        store
-            .set_setting(LAST_PEER_SYNC_SECURITY_HASH_SETTING, digest)
-            .map_err(|e| format!("Failed recording sync security hash: {e}"))?;
-    }
+    // One transaction: a rejected snapshot leaves the last working policy untouched.
     store
-        .set_setting(LAST_PEER_SYNC_REV_SETTING, &snapshot.revision.to_string())
-        .map_err(|e| format!("Failed recording sync revision: {e}"))?;
-    store
-        .set_setting(LAST_PEER_SYNC_UNIX_SETTING, &now_unix.to_string())
-        .map_err(|e| format!("Failed recording sync timestamp: {e}"))?;
+        .commit_snapshot_with_settings(
+            default_action,
+            profiles.into_values().collect(),
+            validated,
+            &settings,
+        )
+        .map_err(|e| format!("Failed applying synced policy: {e}"))?;
 
     Ok(PeerSyncOutcome {
         primary_node_id: snapshot.node_id.clone(),
@@ -720,6 +777,22 @@ K+ths5OUE2iBcKDCct/8bYGdiMd4QogiVGG4LMb+WIxqqlzMV5AVBMOe
                     note: None,
                 })
                 .unwrap();
+            let kids = ProfileId::new("kids").unwrap();
+            store
+                .upsert_profile(ProfilePolicy {
+                    id: kids.clone(),
+                    default_action: Action::Allow,
+                })
+                .unwrap();
+            store
+                .upsert_rule(Rule {
+                    id: RuleId::new("synced-kids").unwrap(),
+                    scope: RuleScope::Profile(kids),
+                    pattern: DomainPattern::parse("kids-block.example").unwrap(),
+                    action: Action::Block,
+                    note: None,
+                })
+                .unwrap();
         }
         // Pre-enroll backup peer so /api/peer/checkin updates its applied revision.
         {
@@ -781,7 +854,7 @@ K+ths5OUE2iBcKDCct/8bYGdiMd4QogiVGG4LMb+WIxqqlzMV5AVBMOe
             .await
             .expect("pinned sync succeeds");
         assert!(out1.updated);
-        assert_eq!(out1.rule_count, 1);
+        assert_eq!(out1.rule_count, 2);
 
         // Verify primary enrollment registry recorded the backup peer's synced revision.
         {
@@ -852,10 +925,127 @@ K+ths5OUE2iBcKDCct/8bYGdiMd4QogiVGG4LMb+WIxqqlzMV5AVBMOe
             .expect("catch-up sync succeeds");
         assert!(out2.updated);
         assert!(out2.applied_revision > out1.applied_revision);
-        assert_eq!(out2.rule_count, 2);
+        assert_eq!(out2.rule_count, 3);
 
         primary_srv2.abort();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn snapshot_with(revision: u64, rules: &[(&str, &str, &str)]) -> RemotePeerSnapshot {
+        RemotePeerSnapshot {
+            schema_version: 1,
+            node_id: "primary".to_owned(),
+            revision,
+            default_action: "allow".to_owned(),
+            rules: rules
+                .iter()
+                .map(|(id, pattern, scope)| RemotePeerRule {
+                    id: (*id).to_owned(),
+                    pattern: (*pattern).to_owned(),
+                    action: "block".to_owned(),
+                    scope: (*scope).to_owned(),
+                })
+                .collect(),
+            profiles_tsv: Some(String::new()),
+            lists_tsv: None,
+            security_exceptions_tsv: None,
+        }
+    }
+
+    fn rule_ids(store: &Store) -> Vec<String> {
+        store
+            .load_active_snapshot()
+            .unwrap()
+            .rules()
+            .iter()
+            .map(|r| r.id.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn sync_applies_profiles_profile_rules_and_default_action() {
+        let mut store = Store::open_in_memory().unwrap();
+        let local_only = ProfilePolicy {
+            id: ProfileId::new("local-only").unwrap(),
+            default_action: Action::Allow,
+        };
+        store.upsert_profile(local_only.clone()).unwrap();
+
+        let mut snap = snapshot_with(5, &[("kid", "kid.example", "kids")]);
+        snap.default_action = "block".to_owned();
+        snap.profiles_tsv = Some("kids\tblock\n".to_owned());
+        apply_remote_snapshot_to_store(&mut store, &snap, 1).unwrap();
+
+        let active = store.load_active_snapshot().unwrap();
+        assert_eq!(active.household_default(), Action::Block);
+        assert_eq!(rule_ids(&store), ["kid"]);
+        let profiles = store.load_profiles().unwrap();
+        assert!(profiles.contains(&local_only));
+        assert!(profiles.contains(&ProfilePolicy {
+            id: ProfileId::new("kids").unwrap(),
+            default_action: Action::Block,
+        }));
+
+        // The same revision is a no-op unless the local default action has drifted.
+        assert!(
+            !apply_remote_snapshot_to_store(&mut store, &snap, 2)
+                .unwrap()
+                .updated
+        );
+        let rules = active.rules().to_vec();
+        store
+            .commit_snapshot(Action::Allow, profiles, rules)
+            .unwrap();
+        assert!(
+            apply_remote_snapshot_to_store(&mut store, &snap, 3)
+                .unwrap()
+                .updated
+        );
+    }
+
+    #[test]
+    fn rejected_sync_keeps_the_last_working_policy() {
+        let mut store = Store::open_in_memory().unwrap();
+        let good = snapshot_with(5, &[("old", "old.example", "household")]);
+        apply_remote_snapshot_to_store(&mut store, &good, 1).unwrap();
+
+        let unknown_profile = snapshot_with(
+            6,
+            &[
+                ("new", "new.example", "household"),
+                ("kid", "kid.example", "kids"),
+            ],
+        );
+        let duplicate = snapshot_with(
+            6,
+            &[
+                ("a", "same.example", "household"),
+                ("b", "same.example", "household"),
+            ],
+        );
+        let mut bad_profiles = snapshot_with(6, &[]);
+        bad_profiles.profiles_tsv = Some("kids\tmaybe\n".to_owned());
+        for bad in [unknown_profile, duplicate, bad_profiles] {
+            assert!(apply_remote_snapshot_to_store(&mut store, &bad, 2).is_err());
+            assert_eq!(rule_ids(&store), ["old"]);
+            assert_eq!(
+                store
+                    .get_setting(LAST_PEER_SYNC_REV_SETTING)
+                    .unwrap()
+                    .as_deref(),
+                Some("5")
+            );
+        }
+    }
+
+    #[test]
+    fn older_primary_without_profiles_still_syncs_profile_rules() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut snap = snapshot_with(5, &[("kid", "kid.example", "kids")]);
+        snap.profiles_tsv = None;
+        apply_remote_snapshot_to_store(&mut store, &snap, 1).unwrap();
+        assert_eq!(rule_ids(&store), ["kid"]);
+        assert_eq!(store.load_profiles().unwrap().len(), 1);
     }
 
     struct ManualWallClock(std::sync::atomic::AtomicI64);
@@ -949,6 +1139,7 @@ K+ths5OUE2iBcKDCct/8bYGdiMd4QogiVGG4LMb+WIxqqlzMV5AVBMOe
             revision: 4,
             default_action: "allow".to_owned(),
             rules: Vec::new(),
+            profiles_tsv: None,
             lists_tsv: Some("corrupted-not-tsv".to_owned()),
             security_exceptions_tsv: Some(String::new()),
         };

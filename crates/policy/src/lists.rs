@@ -2,8 +2,37 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
+use std::net::IpAddr;
 
-use kaaval_core::{DomainError, DomainName};
+use kaaval_core::DomainName;
+
+/// Feeds may contain at most one malformed line per this many entries. A higher share suggests
+/// the download is not a domain list at all (for example, an HTML error page).
+const FEED_ENTRIES_PER_TOLERATED_BAD_LINE: usize = 100;
+
+/// Names that standard hosts files map locally. They are never blocklist entries.
+const LOCAL_HOSTS_NAMES: &[&str] = &[
+    "localhost",
+    "localhost.localdomain",
+    "local",
+    "broadcasthost",
+    "ip6-localhost",
+    "ip6-loopback",
+    "ip6-localnet",
+    "ip6-mcastprefix",
+    "ip6-allnodes",
+    "ip6-allrouters",
+    "ip6-allhosts",
+];
+
+/// True for an IP address, including a scoped one such as `fe80::1%lo0`.
+fn is_ip_address(raw: &str) -> bool {
+    raw.split('%')
+        .next()
+        .unwrap_or(raw)
+        .parse::<IpAddr>()
+        .is_ok()
+}
 
 /// Category of an optional curated list.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -41,6 +70,8 @@ impl ValidatedList {
     ///
     /// Lines starting with `#` are ignored. Blank lines are ignored. In hosts-file
     /// lines (`0.0.0.0 bad.example` or `127.0.0.1 bad.example`), the IP prefix is skipped.
+    /// Standard hosts boilerplate (`::1 localhost`, `ff02::1 ip6-allnodes`) and bare IP
+    /// addresses are not domains to block and are ignored.
     /// If any non-comment line is malformed, import fails cleanly so the caller can
     /// retain the previous known-good version.
     pub fn parse(
@@ -48,10 +79,32 @@ impl ValidatedList {
         raw_text: &str,
         exceptions: impl IntoIterator<Item = DomainName>,
     ) -> Result<Self, ListImportError> {
+        Self::parse_lines(metadata, raw_text, exceptions, false)
+    }
+
+    /// Like [`Self::parse`], but skips a small share of malformed lines so one bad upstream
+    /// entry cannot disable a whole downloaded feed.
+    pub fn parse_feed(
+        metadata: ListMetadata,
+        raw_text: &str,
+        exceptions: impl IntoIterator<Item = DomainName>,
+    ) -> Result<Self, ListImportError> {
+        Self::parse_lines(metadata, raw_text, exceptions, true)
+    }
+
+    fn parse_lines(
+        metadata: ListMetadata,
+        raw_text: &str,
+        exceptions: impl IntoIterator<Item = DomainName>,
+        tolerate_bad_lines: bool,
+    ) -> Result<Self, ListImportError> {
         if metadata.license.trim().is_empty() {
             return Err(ListImportError::MissingLicense);
         }
         let mut domains = BTreeSet::new();
+        let mut entries = 0usize;
+        let mut bad_lines = 0usize;
+        let mut first_error = None;
         for (idx, line) in raw_text.lines().enumerate() {
             let line_no = idx + 1;
             let without_comment = line.split('#').next().unwrap_or("").trim();
@@ -66,17 +119,39 @@ impl ValidatedList {
                         line: line_no,
                         reason: "hosts entry missing domain name".to_owned(),
                     })?
+                } else if is_ip_address(first) {
+                    continue;
                 } else {
                     first
                 }
             };
-            let domain = DomainName::parse(candidate).map_err(|err: DomainError| {
-                ListImportError::InvalidLine {
-                    line: line_no,
-                    reason: err.to_string(),
+            if is_ip_address(candidate)
+                || LOCAL_HOSTS_NAMES
+                    .iter()
+                    .any(|name| candidate.eq_ignore_ascii_case(name))
+            {
+                continue;
+            }
+            entries += 1;
+            match DomainName::parse(candidate) {
+                Ok(domain) => {
+                    domains.insert(domain);
                 }
-            })?;
-            domains.insert(domain);
+                Err(err) => {
+                    bad_lines += 1;
+                    first_error.get_or_insert(ListImportError::InvalidLine {
+                        line: line_no,
+                        reason: err.to_string(),
+                    });
+                }
+            }
+        }
+        if let Some(err) = first_error {
+            if !tolerate_bad_lines
+                || bad_lines.saturating_mul(FEED_ENTRIES_PER_TOLERATED_BAD_LINE) > entries
+            {
+                return Err(err);
+            }
         }
         if domains.is_empty() {
             return Err(ListImportError::EmptyList);
@@ -297,7 +372,7 @@ pub fn validate_and_apply_feed_update(
         max_age_secs: source.max_age_secs,
     };
     let validated =
-        ValidatedList::parse(meta, text, exceptions).map_err(FeedUpdateError::Import)?;
+        ValidatedList::parse_feed(meta, text, exceptions).map_err(FeedUpdateError::Import)?;
     if validated.len() < source.min_domains.max(1) {
         return Err(FeedUpdateError::BelowMinimum {
             found: validated.len(),
@@ -338,6 +413,41 @@ MALWARE.EXAMPLE. # inline comment
         assert!(list.matches(&DomainName::parse("malware.example").unwrap()));
         assert!(!list.is_stale(4000));
         assert!(list.is_stale(5000));
+    }
+
+    #[test]
+    fn hosts_file_boilerplate_is_ignored_and_underscore_names_import() {
+        let raw = "\
+127.0.0.1 localhost
+127.0.0.1 localhost.localdomain
+127.0.0.1 local
+255.255.255.255 broadcasthost
+::1 ip6-localhost
+fe80::1%lo0 localhost
+ff00::0 ip6-localnet
+ff02::1 ip6-allnodes
+0.0.0.0 0.0.0.0
+192.0.2.7
+0.0.0.0 ads.example
+0.0.0.0 under_score.example
+";
+        let list = ValidatedList::parse(meta(1, "MIT", 1), raw, []).unwrap();
+        let names: Vec<&str> = list.domains().iter().map(DomainName::as_str).collect();
+        assert_eq!(names, ["ads.example", "under_score.example"]);
+    }
+
+    #[test]
+    fn feeds_skip_rare_bad_lines_but_reject_mostly_malformed_payloads() {
+        let mut raw: String = (0..199).map(|i| format!("d{i}.example\n")).collect();
+        raw.push_str("bad..example\n");
+        assert!(ValidatedList::parse(meta(1, "MIT", 1), &raw, []).is_err());
+        let list = ValidatedList::parse_feed(meta(1, "MIT", 1), &raw, []).unwrap();
+        assert_eq!(list.len(), 199);
+
+        raw.push_str("worse..example\nworst..example\n");
+        assert!(ValidatedList::parse_feed(meta(1, "MIT", 1), &raw, []).is_err());
+        let html = "<!DOCTYPE html>\n<html>\n<body>gone.example</body>\n</html>\n";
+        assert!(ValidatedList::parse_feed(meta(1, "MIT", 1), html, []).is_err());
     }
 
     #[test]

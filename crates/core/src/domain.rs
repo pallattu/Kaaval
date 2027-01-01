@@ -57,6 +57,8 @@ pub struct DomainName(String);
 
 impl DomainName {
     /// Validate and normalize a domain name string (Unicode or ASCII, optional single trailing dot).
+    ///
+    /// Underscores are accepted because real DNS names use them (`_dmarc`, `_sip._tcp`).
     pub fn parse(raw: &str) -> Result<Self, DomainError> {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -119,7 +121,7 @@ impl DomainName {
                 });
             }
             for ch in label.chars() {
-                if !ch.is_ascii_lowercase() && !ch.is_ascii_digit() && ch != '-' {
+                if !ch.is_ascii_lowercase() && !ch.is_ascii_digit() && ch != '-' && ch != '_' {
                     return Err(DomainError::InvalidCharacter {
                         label: label.to_owned(),
                         ch,
@@ -129,6 +131,49 @@ impl DomainName {
         }
 
         Ok(Self(ascii.to_owned()))
+    }
+
+    /// Build a canonical name from the raw labels of a DNS query, excluding the root label.
+    ///
+    /// DNS permits names that are not valid hostnames. This also accepts labels with leading or
+    /// trailing hyphens and `/` (RFC 2317 reverse zones) so policy is evaluated for them. Dots
+    /// inside a label stay rejected because they would make label boundaries ambiguous.
+    pub fn from_query_labels<'a>(
+        labels: impl IntoIterator<Item = &'a [u8]>,
+    ) -> Result<Self, DomainError> {
+        let mut name = String::new();
+        for raw in labels {
+            let label: String = raw
+                .iter()
+                .map(|b| char::from(b.to_ascii_lowercase()))
+                .collect();
+            if label.is_empty() {
+                return Err(DomainError::EmptyLabel);
+            }
+            if raw.len() > MAX_LABEL_LEN {
+                return Err(DomainError::LabelTooLong {
+                    len: raw.len(),
+                    label,
+                });
+            }
+            if let Some(ch) = label
+                .chars()
+                .find(|c| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_' | '/'))
+            {
+                return Err(DomainError::InvalidCharacter { label, ch });
+            }
+            if !name.is_empty() {
+                name.push('.');
+            }
+            name.push_str(&label);
+        }
+        if name.is_empty() {
+            return Err(DomainError::Empty);
+        }
+        if name.len() > MAX_DOMAIN_LEN {
+            return Err(DomainError::TooLong { len: name.len() });
+        }
+        Ok(Self(name))
     }
 
     /// Borrow the canonical ASCII domain string without a trailing dot.
@@ -277,7 +322,7 @@ mod tests {
             Err(DomainError::InvalidHyphenPlacement { .. })
         ));
         assert!(matches!(
-            DomainName::parse("bad_char.example"),
+            DomainName::parse("bad!char.example"),
             Err(DomainError::InvalidCharacter { .. })
         ));
         assert!(matches!(
@@ -299,6 +344,53 @@ mod tests {
         assert!(too_long.len() > MAX_DOMAIN_LEN);
         assert!(matches!(
             DomainName::parse(&too_long),
+            Err(DomainError::TooLong { .. })
+        ));
+    }
+
+    #[test]
+    fn accepts_underscore_service_names() {
+        for raw in [
+            "_sip._tcp.example.com",
+            "_DMARC.example.com",
+            "my_host.example",
+        ] {
+            assert_eq!(
+                DomainName::parse(raw).unwrap().as_str(),
+                raw.to_ascii_lowercase()
+            );
+        }
+        let wild = DomainPattern::parse("*.example.com").unwrap();
+        assert!(wild.matches(&DomainName::parse("_sip._tcp.example.com").unwrap()));
+    }
+
+    #[test]
+    fn query_labels_accept_non_hostname_names_without_hiding_label_boundaries() {
+        let parse = |labels: &[&[u8]]| DomainName::from_query_labels(labels.iter().copied());
+        assert_eq!(
+            parse(&[b"R1---sn-", b"Example", b"com"]).unwrap().as_str(),
+            "r1---sn-.example.com"
+        );
+        assert_eq!(
+            parse(&[b"0/26", b"2", b"0", b"192", b"in-addr", b"arpa"])
+                .unwrap()
+                .as_str(),
+            "0/26.2.0.192.in-addr.arpa"
+        );
+        assert_eq!(
+            parse(&[b"xn--mnchen-3ya", b"de"]).unwrap(),
+            DomainName::parse("münchen.de").unwrap()
+        );
+        assert_eq!(parse(&[]), Err(DomainError::Empty));
+        for bad in [b"a.b".as_slice(), b"a b", b"a\nb", b"\xff"] {
+            assert!(matches!(
+                parse(&[bad, b"example"]),
+                Err(DomainError::InvalidCharacter { .. })
+            ));
+        }
+        let long = [b'a'; 63];
+        assert!(matches!(
+            parse(&[&long, &long, &long, &long]),
             Err(DomainError::TooLong { .. })
         ));
     }

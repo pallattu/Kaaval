@@ -738,3 +738,59 @@ fn cache_skips_zero_ttl_and_evicts_when_bounded() {
     assert!(cache.get(&k2, start + Duration::from_secs(11)).is_some());
     assert!(cache.get(&k3, start + Duration::from_secs(11)).is_some());
 }
+
+#[tokio::test]
+async fn forwards_and_filters_underscore_and_other_non_hostname_queries() {
+    let upstream = FakeUpstream::start(FakeUpstreamBehavior::default()).await;
+    let policy = PolicySnapshot::new(
+        1,
+        Action::Allow,
+        [],
+        [Rule {
+            id: RuleId::new("block").unwrap(),
+            scope: RuleScope::Household,
+            pattern: DomainPattern::parse("*.blocked.example").unwrap(),
+            action: Action::Block,
+            note: None,
+        }],
+    )
+    .unwrap();
+    let server = DnsServer::bind(DnsConfig::loopback(0, vec![upstream.addr]), policy)
+        .await
+        .unwrap();
+    let handle = server.handle();
+    let addr = handle.local_addr();
+    let task = tokio::spawn(server.serve());
+
+    for (name, qtype) in [
+        ("_sip._tcp.school.example.", RecordType::SRV),
+        ("_dmarc.school.example.", RecordType::TXT),
+        ("my_host.school.example.", RecordType::A),
+        ("r1---sn-.school.example.", RecordType::A),
+    ] {
+        let raw = send_udp(
+            addr,
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            &make_query(1, name, qtype),
+        )
+        .await;
+        let msg = Message::from_bytes(&raw).unwrap();
+        assert_eq!(msg.metadata.response_code, ResponseCode::NoError, "{name}");
+        assert!(blocked_upstream_seen(&upstream, name), "{name}");
+    }
+
+    // Unusual names must not slip past a rule for their parent domain.
+    for name in ["_x.blocked.example.", "x-.blocked.example."] {
+        let raw = send_udp(
+            addr,
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            &make_query(2, name, RecordType::A),
+        )
+        .await;
+        assert!(Message::from_bytes(&raw).unwrap().answers.is_empty());
+        assert!(!blocked_upstream_seen(&upstream, name), "{name}");
+    }
+
+    handle.shutdown();
+    let _ = task.await;
+}

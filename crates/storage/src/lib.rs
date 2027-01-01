@@ -191,6 +191,17 @@ impl Store {
         profiles: Vec<ProfilePolicy>,
         rules: Vec<Rule>,
     ) -> Result<PolicySnapshot, StorageError> {
+        self.commit_snapshot_with_settings(household_default, profiles, rules, &[])
+    }
+
+    /// Like [`Self::commit_snapshot`], but also writes `settings` in the same transaction.
+    pub fn commit_snapshot_with_settings(
+        &mut self,
+        household_default: Action,
+        profiles: Vec<ProfilePolicy>,
+        rules: Vec<Rule>,
+        settings: &[(&str, &str)],
+    ) -> Result<PolicySnapshot, StorageError> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -248,6 +259,14 @@ impl Store {
                 validated.rules().len() as i64,
             ],
         )?;
+
+        for (key, value) in settings {
+            tx.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, value],
+            )?;
+        }
 
         tx.commit()?;
         Ok(validated)

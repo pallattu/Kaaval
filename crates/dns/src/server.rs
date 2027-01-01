@@ -1159,7 +1159,7 @@ async fn process_packet(
     }
 
     let query = request.queries[0].clone();
-    let domain = match DomainName::parse(&query.name.to_utf8()) {
+    let domain = match DomainName::from_query_labels(query.name.iter()) {
         Ok(d) => d,
         Err(_) => {
             state
