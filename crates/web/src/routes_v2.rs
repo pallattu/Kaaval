@@ -6790,11 +6790,12 @@ impl PrivateTempDir {
     fn create() -> std::io::Result<Self> {
         let name = format!("kaaval-backup-{}", crate::random_token_hex());
         let path = std::env::temp_dir().join(name);
-        let mut builder = std::fs::DirBuilder::new();
+        // Creating it fails if the path exists, so nobody else can prepare it.
         #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        // Fails if the path exists, so nobody else can prepare it.
-        builder.create(&path)?;
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+            .create(&path)?;
+        #[cfg(not(unix))]
+        std::fs::create_dir(&path)?;
         Ok(Self(path))
     }
 }
