@@ -1,0 +1,2 @@
+# Signed and checksummed files must stay byte-identical on every platform.
+/site/data/** -text
