@@ -1,7 +1,7 @@
 {
   "schemaVersion": "1.0.0-draft",
   "catalogMode": "live",
-  "generatedAt": "2027-01-01T15:24:03Z",
+  "generatedAt": "2027-01-02T12:45:47Z",
   "notice": "Automated snapshot from public attributed security feeds.",
   "sources": [
     {
@@ -24,7 +24,7 @@
       "id": "osv",
       "name": "OSV.dev",
       "status": "ok",
-      "lastRefresh": "2027-01-01T15:24:03Z",
+      "lastRefresh": "2027-01-02T12:45:47Z",
       "freshness": "Fresh",
       "url": "https://osv.dev/"
     },
@@ -32,7 +32,7 @@
       "id": "openssf-mal",
       "name": "OpenSSF Malicious Packages",
       "status": "ok",
-      "lastRefresh": "2027-01-01T15:24:03Z",
+      "lastRefresh": "2027-01-02T12:45:47Z",
       "freshness": "Fresh",
       "url": "https://github.com/ossf/malicious-packages"
     }
